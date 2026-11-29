@@ -2,7 +2,7 @@
 from dataclasses import asdict
 import json
 import os
-import subprocess
+import shutil
 import sys
 import unittest
 from unittest.mock import patch
@@ -44,19 +44,40 @@ class BatchExecutionTests(unittest.TestCase):
 
     def test_timeout_keeps_finished_prefix_and_retry_uses_its_receipt(self):
         config, plan = self.plan()
-        first = pipeline.extract(config, plan, limit=1, worker_timeout=30)['attempts'][0]
-        real_popen = subprocess.Popen
-        def hung_worker(command, **kwargs):
-            # The first item is already complete. Simulate a native hang on item
-            # two after the worker durably reported that finished prefix.
-            progress = self.output / command[command.index('--progress')+1]
-            digest = command[command.index('--expected-plan')+1]
-            body = json.dumps({'plan_sha256': digest, 'worker_start': 0, 'attempts': [first]})
-            script = 'import pathlib,sys,time; pathlib.Path(sys.argv[1]).write_text(sys.argv[2]); time.sleep(60)'
-            return real_popen([sys.executable, '-B', '-c', script, str(progress), body], **kwargs)
-        with patch('archive_research.pipeline.subprocess.Popen', side_effect=hung_worker):
-            interrupted = pipeline.extract(config, plan, chunk_size=2, worker_timeout=1)
-        self.assertEqual([a['state'] for a in interrupted['attempts']], ['complete', 'worker_timeout'])
+        sentinel_dirs = [self.output / name for name in ('.page-unrelated', '.worker-scratch-unrelated')]
+        for directory in sentinel_dirs:
+            directory.mkdir()
+            (directory / 'keep.txt').write_text('unrelated')
+        marker = self.base / 'scratch-paths.json'
+        tools = self.base / 'tools'
+        tools.mkdir()
+        pdftotext = tools / 'pdftotext'
+        real_pdftotext = shutil.which('pdftotext')
+        pdftotext.write_text(f'''#!{sys.executable}
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+if '-bbox-layout' in sys.argv and sys.argv[-2] == {str(self.input / 'second.pdf')!r}:
+    root = Path({str(self.output)!r})
+    paths = sorted(str(path) for path in root.glob('.worker-scratch-*/.page-*/*.png'))
+    Path({str(marker)!r}).write_text(json.dumps(paths))
+    time.sleep(60)
+os.execv({real_pdftotext!r}, [{real_pdftotext!r}, *sys.argv[1:]])
+''')
+        pdftotext.chmod(0o700)
+        # Pause on item two, after rendering its scratch and publishing item one.
+        with patch.dict(os.environ, {'PATH': str(tools) + os.pathsep + os.environ['PATH']}):
+            timed_out = pipeline.extract(config, plan, chunk_size=2, worker_timeout=3)
+        self.assertEqual([a['state'] for a in timed_out['attempts']], ['complete', 'worker_timeout'])
+        scratch_paths = json.loads(marker.read_text())
+        self.assertEqual([os.path.basename(path) for path in scratch_paths], ['processed.png', 'render.png'])
+        self.assertCountEqual(self.output.glob('.worker-scratch-*'), [sentinel_dirs[1]])
+        self.assertCountEqual(self.output.glob('.page-*'), [sentinel_dirs[0]])
+        for directory in sentinel_dirs:
+            self.assertEqual((directory / 'keep.txt').read_text(), 'unrelated')
         resumed = pipeline.extract(config, plan, chunk_size=2, worker_timeout=30)
         self.assertTrue(resumed['attempts'][0]['reused'])
         self.assertEqual(resumed['attempts'][1]['state'], 'complete')

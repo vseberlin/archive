@@ -421,6 +421,45 @@ after checking their manifest digest. It preserves existing identities and model
 information and reruns no model. The workbench checks original and preview
 bindings before serving either side. An offline original is shown as unavailable.
 
+### First-pass plans from unit catalogues
+
+`archive-research plan --roots ROOTS --spec SPEC.json` writes sharded
+`archive-research-plan-1` files from a unit's `CATALOG.csv` through
+`units.selected_members` (so only its qualified unit mappings). It runs no
+recognition and performs no recursive discovery. Page kind comes from file
+signatures; geometry from `preparation.inspect_page`. Records with unresolved
+order, missing witnesses, size disagreement, unsupported files or more than
+`max_pages_per_member` pages are listed in `<prefix>-manifest.json` and skipped.
+
+```json
+{"format": "archive-research-plan-spec-1", "metadata_adopted": false,
+ "root": "archive", "unit": "units/wf-sender", "identity_namespace": "EXISTING-NAMESPACE",
+ "material": "historical_newspaper", "output_prefix": "wf-sender-pass1",
+ "models": {"layout": {"...": "fingerprinted Source"}},
+ "languages": "deu+eng", "shard_size": 1000}
+```
+
+`material` is `clean_print`, `historical_newspaper`, `rd_reports` (with their OCR
+profiles) or `photo` (`visual`, optional `faces`; no OCR profile). Default
+extractors per material can be narrowed with `extractors`. A model-bound extractor
+without its optional model is skipped and reported. Selecting `visual` requires
+`models.visual`. A detector-only photo plan selects `object-regions` and supplies
+`models.object-regions`.
+`roles` defaults to `preservation_master`, with surrogates used only for records
+without a master (`surrogate_fallback`). One recipe per distinct
+extractor/kind/settings signature is built before writing, so an incomplete
+extraction environment fails early; `--no-validate` skips this on a planning host.
+Omit `record_keys` to consider the whole catalogue, or supply a list of distinct
+keys to limit the selection. An empty list selects zero records. The manifest
+counts only records and pages that produced tasks and gives a reason for each
+excluded record. A zero-task plan writes the manifest with an empty shard list.
+
+Run each numbered shard with the ordinary `extract --plan`. If a write stops
+before the manifest appears, rerun the same command. The planner verifies the
+existing shards byte for byte before writing missing shards and then the
+manifest. A conflicting or extra shard stops the retry. A completed manifest
+reserves its prefix. Choose a new prefix for a new plan.
+
 ## Source regions and local evidence packets
 
 An `ocr` task can additionally contain `region`, serialized with the existing
@@ -524,6 +563,25 @@ CPU environment uses `requirements-visual.txt`, disables MKLDNN and retains
 are fingerprinted. A successful empty OCR word list means visual processing, not
 that the image contains no text. Center-crop preprocessing can omit edge details;
 index source-bound detail crops separately.
+
+`object-regions` runs Grounding DINO on a selected page, photograph or source
+region. Select it explicitly in a photo plan. Bind `models.object-regions`
+(or `settings.model` on a direct task) to a mapping of canonical model filenames
+to local, SHA-256-fingerprinted Source records. Supply `config.json`,
+`model.safetensors`, `preprocessor_config.json` and `tokenizer.json` with the
+checkpoint’s tokenizer sidecars. The Linux worker uses the local Transformers
+CPU runtime and a verified read-only file descriptor under `/proc/self/fd` for
+the weights. The optional `settings.prompts` list holds short phrases such as
+`lathe` and `nameplate`. The adapter defaults to a whole view plus overlapping
+tiles. Set `views` to `whole` for overview alone. `tile` and `overlap` use
+prepared-image pixels, and `max_tiles` excludes the overview.
+
+The receipt records the source box, phrase, score and view for each proposal,
+the requested and processed view counts, and cross-view duplicate links.
+Use `feature.views` for the overview-only comparison and `feature.regions` for
+merged proposals. A completed pass can return zero boxes. A configured tile
+cap produces a reusable partial result, and a time-limited partial pass is
+eligible for retry. Preserve the source image for reviewing all candidates.
 
 `pdf-layout` tasks use installed Poppler to locate embedded raster placements and
 native text on one selected PDF page. Returned crops retain original page regions,

@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import signal
+import tempfile
 import time
 
 from .config import extraction_roots
@@ -18,6 +19,10 @@ from .evidence import build_packet, evidence_image, read_evidence, refresh_packe
 from .profiles import research_profiles
 from .retrieval import build_index, refresh_index, text_search, visual_search
 from .storage import lock, target, write_json
+
+
+WORKER_SCRATCH_ENV = 'ARCHIVE_RESEARCH_WORKER_SCRATCH'
+WORKER_SCRATCH_PREFIX = '.worker-scratch-'
 
 
 def read_json(path):
@@ -68,11 +73,18 @@ def extract(roots_file, plan_file, *, work='artifacts', summary='run-summary.jso
                 'Invalid worker selection')
         root = roots.root(work, 'work')
         target(root, progress)
+        scratch_name = os.environ.get(WORKER_SCRATCH_ENV)
+        scratch_root = root
+        if scratch_name is not None:
+            scratch_root = root / scratch_name
+            require(scratch_name.startswith(WORKER_SCRATCH_PREFIX) and scratch_root.parent == root
+                    and scratch_root.resolve() == scratch_root and scratch_root.is_dir(),
+                    'Invalid worker scratch directory')
         value = {'plan_sha256': digest, 'worker_start': worker_start, 'attempts': []}
         encoders = {}
         for task in plan['tasks'][worker_start:worker_start+worker_count]:
             try:
-                outcome = extract_one(roots, work, task, encoders=encoders)
+                outcome = extract_one(roots, work, task, encoders=encoders, scratch_root=scratch_root)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 outcome = {'state': 'worker_error', 'error': str(error)[:1500]}
             value['attempts'].append({'id': task['id'], **outcome})
@@ -104,25 +116,28 @@ def extract(roots_file, plan_file, *, work='artifacts', summary='run-summary.jso
                        '--work', work, '--expected-plan', digest, '--worker-start', str(i),
                        '--worker-count', str(chunk_count), '--progress', progress_name]
             start = time.monotonic()
-            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       text=True, start_new_session=True)
             timed_out = False
-            try:
-                _, stderr = process.communicate(timeout=worker_timeout)
-            except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+            # The supervisor can clean up even when SIGKILL bypasses the worker's cleanup.
+            with tempfile.TemporaryDirectory(prefix=WORKER_SCRATCH_PREFIX, dir=root) as scratch:
+                env = {**os.environ, WORKER_SCRATCH_ENV: Path(scratch).name}
+                process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           text=True, start_new_session=True, env=env)
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass  # Worker exited at the timeout/interrupt boundary.
-                _, stderr = process.communicate()
-                if isinstance(error, KeyboardInterrupt):
-                    partial = read_json(target(root, progress_name))
-                    value['attempts'].extend(partial['attempts'])
-                    value['interrupted'] = True
-                    with lock(root):
-                        write_json(root, summary, value)
-                    raise
-                timed_out = True
+                    _, stderr = process.communicate(timeout=worker_timeout)
+                except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass  # Worker exited at the timeout/interrupt boundary.
+                    _, stderr = process.communicate()
+                    if isinstance(error, KeyboardInterrupt):
+                        partial = read_json(target(root, progress_name))
+                        value['attempts'].extend(partial['attempts'])
+                        value['interrupted'] = True
+                        with lock(root):
+                            write_json(root, summary, value)
+                        raise
+                    timed_out = True
             partial = read_json(target(root, progress_name))
             require(partial['plan_sha256'] == digest and partial['worker_start'] == i, 'Worker progress differs')
             expected_ids = [task['id'] for task in plan['tasks'][i:i+chunk_count]]

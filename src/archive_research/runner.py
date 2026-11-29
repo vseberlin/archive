@@ -25,6 +25,7 @@ FEATURE_ADAPTERS['ruled-table']='extractors.ruled_table'
 FEATURE_ADAPTERS['spelling']='extractors.spelling'
 FEATURE_ADAPTERS['handwriting']='extractors.handwriting'
 FEATURE_ADAPTERS['handwriting-decode']='extractors.handwriting_decode'
+FEATURE_ADAPTERS['object-regions'] = 'extractors.object_regions'
 
 
 def page_from_record(value):
@@ -62,7 +63,7 @@ def tessdata_fingerprints(languages):
 
 def retryable(value, recipe):
     """Unfinished work (deadline, error) is retried; deterministic limits are reused."""
-    if recipe.extractor == 'faces':
+    if recipe.extractor in ('faces', 'object-regions'):
         coverage = value.get('feature', {}).get('coverage', {})
         return not coverage.get('scan_complete') and coverage.get('stopped') != 'budget'
     discovery = value.get('discovery')
@@ -180,7 +181,7 @@ def cached(roots, work, key, page, recipe, region=None):
     return value
 
 
-def extract_one(roots, work, task, *, encoders=None):
+def extract_one(roots, work, task, *, encoders=None, scratch_root=None):
     from .profiles import resolve_ocr_task
     task = resolve_ocr_task(task)
     page = page_from_record(task['page'])
@@ -244,7 +245,7 @@ def extract_one(roots, work, task, *, encoders=None):
                 result_records.retain(roots, work, json.loads(previous_bytes), original_bytes=previous_bytes)
             settings = recipe.record()['parameters']['settings']
             discovery, extra_artifacts, feature = None, [], None
-            with tempfile.TemporaryDirectory(prefix='.page-', dir=root) as temporary:
+            with tempfile.TemporaryDirectory(prefix='.page-', dir=scratch_root or root) as temporary:
                 image, transform, rotation = render(roots, page, Path(temporary), root, dpi=settings['dpi'],
                                                      clockwise=settings['clockwise'], region=region)
                 if settings.get('normalization') == 'local-red-v1':
@@ -274,6 +275,13 @@ def extract_one(roots, work, task, *, encoders=None):
                     raw, feature = extract(image,page,transform,roots,recipe)
                     words = []; suffix, kind = '.faces.json', 'face-region-detections'
                     note = 'Face regions only; identities are not inferred; detection coverage is not recall.'
+                elif task['extractor'] == 'object-regions':
+                    from .extractors.object_regions import extract
+                    raw, feature = extract(image, page, transform, roots, recipe,
+                                           encoders=encoders, scratch=Path(temporary))
+                    words = []
+                    suffix, kind = '.object-regions.json', 'object-region-detections'
+                    note = 'Prompted object boxes are candidates for source review.'
                 elif task['extractor'] == 'spelling':
                     from .extractors.spelling import extract
                     raw,words,feature,extra_artifacts=extract(image,page,transform,roots,recipe,Path(temporary),key,work,encoders)
@@ -369,12 +377,14 @@ def extract_one(roots, work, task, *, encoders=None):
                     stamps[name] = storage.stamp(path)
             roots.source(page.source)
             limitations = (note, 'Coverage is this explicitly requested page/frame, not the whole object.')
-            if not words and task['extractor'] not in ('visual','faces','scientific-region','scientific-table'):
+            if not words and task['extractor'] not in ('visual','faces','object-regions','scientific-region','scientific-table'):
                 limitations += ('No words returned; this does not establish that the page is blank.',)
             if region is not None:
                 limitations += ('Selected region only; retained image is a crop, not the complete page.',)
             status = 'complete' if words else 'partial'
             if task['extractor'] == 'visual': status = 'complete'
+            if task['extractor'] == 'object-regions' and feature['coverage']['scan_complete']:
+                status = 'complete'
             if task['extractor'] in ('pdf-layout', 'scan-layout', 'document-layout', 'document-text','ruled-table','spelling','handwriting','handwriting-decode'): status = 'partial'  # Semantic coverage is deliberately incomplete.
             if discovery and (not discovery['coverage']['scan_complete'] or
                               any(r['status'] != 'text_extracted' for r in discovery['regions'])):
@@ -422,5 +432,5 @@ def load_plan(path, expected_sha256=None):
         page_from_record(task['page'])
         if task.get('region') is not None:
             Region(**task['region'])
-            require(task['extractor'] in ('ocr','visual','faces','scientific-region','scientific-table','ruled-table','spelling'), 'Unsupported region extractor')
+            require(task['extractor'] in ('ocr','visual','faces','object-regions','scientific-region','scientific-table','ruled-table','spelling'), 'Unsupported region extractor')
     return value
