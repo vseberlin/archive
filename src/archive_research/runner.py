@@ -26,6 +26,9 @@ FEATURE_ADAPTERS['spelling']='extractors.spelling'
 FEATURE_ADAPTERS['handwriting']='extractors.handwriting'
 FEATURE_ADAPTERS['handwriting-decode']='extractors.handwriting_decode'
 FEATURE_ADAPTERS['object-regions'] = 'extractors.object_regions'
+FEATURE_ADAPTERS['object-outlines'] = 'extractors.object_outlines'
+FEATURE_ADAPTERS['sift-features'] = 'extractors.sift_features'
+FEATURE_ADAPTERS['dinov3'] = 'extractors.dinov3'
 
 
 def page_from_record(value):
@@ -175,6 +178,9 @@ def cached(roots, work, key, page, recipe, region=None):
     if recipe.extractor=='ocr' and recipe.record()['parameters']['settings'].get('character_boxes'):
         require(len(result.artifacts)==3 and {a.kind for a in result.artifacts}==
                 {'processed-page','machine-ocr-alto','machine-ocr-character-hocr'},'Incomplete character OCR artifacts')
+    elif recipe.extractor == 'sift-features':
+        require(len(result.artifacts) == 2 and {a.kind for a in result.artifacts} ==
+                {'processed-page', 'sift-feature-arrays'}, 'Incomplete SIFT artifacts')
     else:
         require(len(result.artifacts) >= 2 if recipe.extractor in ('text-regions', 'line-ocr', *FEATURE_ADAPTERS) else len(result.artifacts) == 2,
                 'Incomplete cached artifacts')
@@ -193,7 +199,13 @@ def extract_one(roots, work, task, *, encoders=None, scratch_root=None):
     with storage.lock(root):
         try:
             roots.source(page.source)
-            if task['extractor'] in FEATURE_ADAPTERS:
+            if task['extractor'] == 'object-outlines':
+                from .extractors.object_outlines import validate_page
+                from .receipts import validate_outline_origin
+                settings = recipe.record()['parameters']['settings']
+                validate_page(page, settings)
+                validate_outline_origin(roots, work, page, settings)
+            elif task['extractor'] in FEATURE_ADAPTERS:
                 adapter = importlib.import_module('.'+FEATURE_ADAPTERS[task['extractor']], __package__)
                 adapter.validate_inputs(roots, work, task, recipe)
             if task['extractor']=='ocr' and 'caption_origin' in task.get('settings',{}):
@@ -258,18 +270,24 @@ def extract_one(roots, work, task, *, encoders=None, scratch_root=None):
                     data, transform = prepare_ocr_image(image, transform,
                         method=settings['image_preparation'], dpi=settings['dpi'])
                     image = storage.write(root, key+'.ocr-input.png', data)
-                if task['extractor'] == 'visual':
-                    from .extractors.visual_features import extract, Encoder, space_id
+                if task['extractor'] in ('visual', 'dinov3'):
+                    from .extractors.visual_features import space_id
                     encoder = None
                     if encoders is not None:
                         space = space_id(recipe)
                         if space not in encoders:
                             encoders.clear()  # One model at a time in a bounded worker.
-                            encoders[space] = Encoder(roots, recipe)
+                            encoders[space] = adapter.Encoder(roots, recipe)
                         encoder = encoders[space]
-                    raw, feature = extract(image, roots, recipe, **({'encoder': encoder} if encoder else {}))
+                    raw, feature = adapter.extract(image, roots, recipe, encoder=encoder, page=page, transform=transform)
                     words = []; suffix, kind = '.visual.json', 'normalized-visual-embedding'
                     note = 'Local visual features for retrieval; no identification or OCR claim.'
+                elif task['extractor'] == 'sift-features':
+                    from .extractors.sift_features import extract
+                    raw, feature = extract(image, page, transform, recipe)
+                    words = []
+                    suffix, kind = '.sift.npz', 'sift-feature-arrays'
+                    note = 'Local keypoints and descriptors for geometric comparison.'
                 elif task['extractor'] == 'faces':
                     from .extractors.faces import extract
                     raw, feature = extract(image,page,transform,roots,recipe)
@@ -282,6 +300,12 @@ def extract_one(roots, work, task, *, encoders=None, scratch_root=None):
                     words = []
                     suffix, kind = '.object-regions.json', 'object-region-detections'
                     note = 'Prompted object boxes are candidates for source review.'
+                elif task['extractor'] == 'object-outlines':
+                    from .extractors.object_outlines import extract
+                    raw, feature = extract(image, page, recipe, Path(temporary))
+                    words = []
+                    suffix, kind = '.object-outlines.json', 'object-outline-proposal'
+                    note = 'Visible outline proposal from one supplied box. Obscured boundaries require source review.'
                 elif task['extractor'] == 'spelling':
                     from .extractors.spelling import extract
                     raw,words,feature,extra_artifacts=extract(image,page,transform,roots,recipe,Path(temporary),key,work,encoders)
@@ -377,12 +401,12 @@ def extract_one(roots, work, task, *, encoders=None, scratch_root=None):
                     stamps[name] = storage.stamp(path)
             roots.source(page.source)
             limitations = (note, 'Coverage is this explicitly requested page/frame, not the whole object.')
-            if not words and task['extractor'] not in ('visual','faces','object-regions','scientific-region','scientific-table'):
+            if not words and task['extractor'] not in ('visual','dinov3','faces','object-regions','object-outlines','sift-features','scientific-region','scientific-table'):
                 limitations += ('No words returned; this does not establish that the page is blank.',)
             if region is not None:
                 limitations += ('Selected region only; retained image is a crop, not the complete page.',)
             status = 'complete' if words else 'partial'
-            if task['extractor'] == 'visual': status = 'complete'
+            if task['extractor'] in ('visual', 'dinov3', 'object-outlines', 'sift-features'): status = 'complete'
             if task['extractor'] == 'object-regions' and feature['coverage']['scan_complete']:
                 status = 'complete'
             if task['extractor'] in ('pdf-layout', 'scan-layout', 'document-layout', 'document-text','ruled-table','spelling','handwriting','handwriting-decode'): status = 'partial'  # Semantic coverage is deliberately incomplete.
@@ -429,8 +453,14 @@ def load_plan(path, expected_sha256=None):
     for task in value['tasks']:
         from .profiles import resolve_ocr_task
         resolve_ocr_task(task)  # Fail before launching a batch with an invalid preset.
-        page_from_record(task['page'])
+        page = page_from_record(task['page'])
+        if task['extractor'] == 'object-outlines':
+            from .extractors.object_outlines import validate_page
+            from .receipts import validate_outline_provenance
+            settings = recipe_for(task).record()['parameters']['settings']
+            validate_page(page, settings)
+            validate_outline_provenance(settings)
         if task.get('region') is not None:
             Region(**task['region'])
-            require(task['extractor'] in ('ocr','visual','faces','object-regions','scientific-region','scientific-table','ruled-table','spelling'), 'Unsupported region extractor')
+            require(task['extractor'] in ('ocr','visual','dinov3','sift-features','faces','object-regions','scientific-region','scientific-table','ruled-table','spelling'), 'Unsupported region extractor')
     return value

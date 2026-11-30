@@ -59,6 +59,25 @@ def base_entry(key, kind, source, mapping, fields, evidence, *, availability='av
             'vector': None, 'space': None, 'metadata_adopted': False}
 
 
+def receipt_blocks(row, extractor):
+    if extractor in ('ocr', 'document-text', 'handwriting', 'handwriting-decode'):
+        return row.get('feature', {}).get('text_blocks', [])
+    return []
+
+
+def receipt_line_separators(words):
+    previous = None
+    has_text = False
+    for word in words:
+        box = word.get('region', {})
+        new_line = (previous and abs(box.get('y', 0) - previous.get('y', 0)) >
+                    max(box.get('height', 0), previous.get('height', 0)) * .5)
+        separator = '\n' if new_line else ' ' if has_text else ''
+        yield separator
+        has_text = has_text or bool(separator or word['text'])
+        previous = box
+
+
 def receipt_entry(roots, work, key, mapping):
     # Artifact verification belongs here at explicit refresh, not in queries.
     row, result, digest = read_current(roots, work, key, verify_source=False)
@@ -71,17 +90,13 @@ def receipt_entry(roots, work, key, mapping):
         reason = str(error)
         availability = 'changed' if reason.startswith('Source changed') else 'unavailable'
     words = row['words']
-    lines = ''
-    previous = None
-    for word in words:
-        box = word.get('region', {})
-        new_line = previous and abs(box.get('y', 0) - previous.get('y', 0)) > max(box.get('height', 0), previous.get('height', 0)) * .5
-        lines += ('\n' if new_line else ' ' if lines else '') + word['text']
-        previous = box
-    blocks=row.get('feature',{}).get('text_blocks',[]) if result.recipe.extractor in ('ocr','document-text','handwriting','handwriting-decode') else []
+    blocks = receipt_blocks(row, result.recipe.extractor)
     if blocks:
         # Preserve block boundaries so dehyphenation cannot join separate blocks.
-        lines='\n\n'.join('\n'.join(line['text'] for line in block['lines']) for block in blocks)
+        lines = '\n\n'.join('\n'.join(line['text'] for line in block['lines']) for block in blocks)
+    else:
+        lines = ''.join(separator + word['text']
+                        for separator, word in zip(receipt_line_separators(words), words))
     fields = {'text': lines if blocks else ' '.join(w['text'] for w in words), 'positioned_lines': lines}
     spelling=row.get('feature',{}) if result.recipe.extractor=='spelling' else None
     if spelling:fields['corrected_text']=spelling['corrected_text']
@@ -113,7 +128,7 @@ def receipt_entry(roots, work, key, mapping):
         entry['evidence']['text_blocks'] = [
             {'index': block['index'], 'region': block['region'], 'text': block['text']}
             for block in blocks if block['text'].strip()]
-    if result.recipe.extractor == 'visual':
+    if result.recipe.extractor in ('visual', 'dinov3'):
         from .extractors.visual_features import space_id
         artifact = next(a for a in result.artifacts if a.kind == 'normalized-visual-embedding')
         feature = json.loads(roots.artifact(artifact).read_text())
@@ -476,7 +491,7 @@ def query_names(text):
 def match_snippet(content, spans, limit=500):
     """Center on the densest local evidence, retaining original spelling."""
     if not spans:
-        return '', []
+        return '', [], []
     counts = Counter(); right = 0; best = 0; most = 0
     for left, (term, start, _) in enumerate(spans):
         while right < len(spans) and spans[right][2] - start <= limit - 80:
@@ -494,9 +509,10 @@ def match_snippet(content, spans, limit=500):
     end = min(len(content), start + limit - 2)
     prefix = '…' if start else ''
     snippet = prefix + content[start:end] + ('…' if end < len(content) else '')
+    source_spans = sorted({(a, b) for _, a, b in spans if a >= start and b <= end})
     highlights = [{'start': a - start + len(prefix), 'end': b - start + len(prefix)}
-                  for _, a, b in spans if a >= start and b <= end]
-    return snippet, highlights
+                  for a, b in source_spans]
+    return snippet, highlights, source_spans
 
 
 def snippet_parts(snippet, highlights):
@@ -644,7 +660,9 @@ def query_validated(value, text, *, limit=20, offset=0, kinds=None, unit=None, f
         matched_fields = list(evidence_spans)
         best_field = max(matched_fields, key=lambda f: (len({t for t, _, _ in evidence_spans[f]}),
                           any(d['author_position'] for d in details if d['field'] == f), f == 'text')) if matched_fields else None
-        snippet, highlights = match_snippet(entry['fields'][best_field], sorted(set(evidence_spans[best_field]), key=lambda s: s[1])) if best_field else ('', [])
+        snippet, highlights, source_spans = match_snippet(
+            entry['fields'][best_field], sorted(set(evidence_spans[best_field]), key=lambda s: s[1])
+        ) if best_field else ('', [], [])
         hits.append({'target': entry['key'], 'object_uid': entry['object_uid'], 'kind': entry['kind'],
                      'title': entry['fields'].get('title', ''),
                      'inventory': entry['fields'].get('inventory', ''),
@@ -653,6 +671,7 @@ def query_validated(value, text, *, limit=20, offset=0, kinds=None, unit=None, f
                      'match_reasons': reasons, 'matched_fields': matched_fields,
                      'snippet': snippet, 'snippet_field': best_field, 'snippet_highlights': highlights,
                      'snippet_parts': snippet_parts(snippet, highlights),
+                     **({'source_spans': source_spans} if entry['kind'] == 'extraction' else {}),
                      'matched_terms': matched, 'missing_terms': missing, 'term_matches': details,
                      'evidence': entry['evidence'], 'availability': entry['availability'],
                      'review': entry.get('review'), 'identity_confirmed': False})

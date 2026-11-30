@@ -1,0 +1,663 @@
+{% extends 'research_web/base.html' %}
+{% load l10n %}
+{% block title %}{% if case %}{{ case.title }} · {% endif %}Roof trace evaluation{% endblock %}
+{% block extra_head %}
+<style>
+.trace-cases,.trace-tools,.trace-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px}
+#trace-editor [hidden]{display:none}
+.trace-cases{margin-bottom:10px}.trace-tools{margin:10px 0}
+.trace-tools button,.trace-issues button{background:#fff;color:#19453f;border:1px solid #849d98;padding:5px 11px}
+.trace-tools button[aria-pressed=true]{background:#21665d;color:white;border-color:#21665d}
+.trace-tools button:disabled,.trace-actions button:disabled{opacity:.5;cursor:default}
+.trace-heading{margin-bottom:8px}.trace-instruction{max-width:80ch;margin:0 0 10px}
+.trace-view{display:block;width:100%;height:clamp(270px,64vh,760px);background:#353937;border:1px solid #52605a;touch-action:none;user-select:none;cursor:crosshair}
+.trace-view[data-tool=pan]{cursor:grab}.trace-view[data-dragging=true]{cursor:grabbing}.trace-view[data-saved=true]:not([data-tool=pan]){cursor:default}
+.trace-view polyline,.trace-view circle{vector-effect:non-scaling-stroke}.trace-view polyline{fill:none;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.trace-shadow{stroke:#161d19;stroke-width:5.5}.trace-visible{stroke:#78ffe5;stroke-width:2.5}
+.trace-hidden{stroke:#ffe687;stroke-width:2.5;stroke-dasharray:6 5}.trace-predicted{stroke:#ff92cf;stroke-width:2.5;stroke-dasharray:9 4}
+.trace-miss{stroke:#ffb164;stroke-width:5;opacity:.85}.trace-hidden-claim{stroke:#ff6871;stroke-width:5;opacity:.85}
+.trace-handle{fill:#183332;stroke:#fff;stroke-width:1.5;cursor:move}.trace-handle.selected{fill:#ffb164;stroke:#183332}.trace-handle.open{fill:#ffe687;stroke:#183332}
+.trace-focus{fill:none;stroke:#fff;stroke-width:3;pointer-events:none}
+.trace-status{min-height:1.55em;margin:8px 0;color:var(--muted)}.trace-status[data-error=true]{color:#963329}
+.trace-legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin:8px 0;font-size:14px}.trace-legend span::before{content:"";display:inline-block;vertical-align:middle;width:1.7em;margin-right:.45em;border-top:3px solid}
+.trace-legend .key-visible::before{border-color:#16826e}.trace-legend .key-hidden::before{border-color:#816000;border-top-style:dashed}
+.trace-legend .key-predicted::before{border-color:#b03079;border-top-style:dashed}.trace-legend .key-miss::before{border-color:#ba4f09}.trace-legend .key-hidden-claim::before{border-color:#bd2639}
+.trace-results select{width:auto;margin:5px 0 12px}.trace-results dt,.trace-results dd{margin:0}.trace-results dl{grid-template-columns:max-content 1fr}
+.trace-issues{padding-left:1.4em}.trace-issues li{margin-bottom:7px}
+@media(max-width:560px){.trace-results dl{grid-template-columns:1fr}.trace-view{height:55vh}}
+</style>
+{% endblock %}
+{% block content %}
+{% if case %}
+<nav aria-label="Evaluation cases" class="trace-cases">
+  <a href="{% url 'roof_trace' %}">All roof trace cases</a>
+  {% for entry in cases %}
+    {% if entry.id != case.id %}
+      <a href="{% url 'roof_trace_case' entry.id %}">{{ entry.title }}{% if entry.role == 'occlusion' %} · Foliage follow-up{% endif %}</a>
+    {% endif %}
+  {% endfor %}
+</nav>
+<h1 class="trace-heading">{{ case.title }}</h1>
+{% if case.role == 'occlusion' %}
+<p class="trace-instruction" id="trace-instructions">For each foliage gap, click where the roof disappears and where it reappears. If foliage hides it up to the photo edge, click just inside that edge. Each pair marks a separate gap. Leave the hidden roof contour untraced. Drag a point to adjust it, use Ctrl+wheel to zoom and Shift+drag to pan.</p>
+{% else %}
+<p class="trace-instruction" id="trace-instructions">Click the actual roof edge to add points, including any visible chimney sides and top. When the edge disappears into foliage, stop at the last visible point, choose <strong>Mark hidden span</strong>, then click the far end of the gap. Drag a point to adjust it. Use Ctrl+wheel to zoom and Shift+drag to pan.</p>
+{% endif %}
+<div id="trace-editor" data-role="{{ case.role }}" data-width="{{ case.width|unlocalize }}" data-height="{{ case.height|unlocalize }}" data-binding="{{ binding }}" data-user="{{ user.pk }}" data-case="{{ case.id }}" data-image="{% url 'roof_trace_image' case.id %}?binding={{ binding|urlencode }}" data-save="{% url 'roof_trace_save' case.id %}" data-compare="{% url 'roof_trace_compare' case.id %}?binding={{ binding|urlencode }}">
+  {% csrf_token %}
+  <div class="trace-tools" role="group" aria-label="Trace editing tools">
+    <button type="button" id="trace-draw" aria-pressed="{% if case.role == 'occlusion' %}false{% else %}true{% endif %}" {% if case.role == 'occlusion' %}hidden{% endif %} disabled>Draw roof</button>
+    <button type="button" id="trace-hidden" aria-pressed="{% if case.role == 'occlusion' %}true{% else %}false{% endif %}" disabled>Mark hidden span</button>
+    <button type="button" id="trace-new" {% if case.role == 'occlusion' %}hidden{% endif %} disabled>Start separate span</button>
+    <button type="button" id="trace-undo" disabled>Undo</button>
+    <button type="button" id="trace-remove" disabled>Remove point</button>
+  </div>
+  <div class="trace-tools" role="group" aria-label="Photograph controls">
+    <button type="button" id="trace-pan" aria-pressed="false">Pan</button>
+    <button type="button" id="trace-in" aria-label="Zoom in">Zoom in</button>
+    <button type="button" id="trace-out" aria-label="Zoom out">Zoom out</button>
+    <button type="button" id="trace-top">Zoom to top</button>
+    <button type="button" id="trace-fit">Fit photograph</button>
+    <button type="button" id="trace-overlay" aria-pressed="true">Show lines</button>
+  </div>
+  <svg class="trace-view" id="trace-view" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {{ case.width|unlocalize }} {{ case.height|unlocalize }}" tabindex="0" role="group" aria-label="Source photograph and roof trace" aria-describedby="trace-instructions">
+    <image id="trace-image" width="{{ case.width|unlocalize }}" height="{{ case.height|unlocalize }}" />
+    <g id="trace-layers">
+      <g id="trace-prediction"></g>
+      <g id="trace-human"></g>
+      <g id="trace-mismatch"></g>
+      <g id="trace-handles"></g>
+    </g>
+  </svg>
+  <noscript><p><a href="{% url 'roof_trace_image' case.id %}?binding={{ binding|urlencode }}">Open the source photograph</a>. Tracing requires JavaScript.</p></noscript>
+  <div class="trace-legend" aria-label="Line legend">
+    {% if case.role != 'occlusion' %}<span class="key-visible">Your visible roof</span>{% endif %}
+    <span class="key-hidden">Your hidden {% if case.role == 'occlusion' %}spans{% else %}span{% endif %}</span>
+    <span class="key-predicted" data-compare-key hidden>Predicted roof</span>
+    {% if case.role != 'occlusion' %}<span class="key-miss" data-compare-key hidden>Missed visible roof</span>{% endif %}
+    <span class="key-hidden-claim" data-compare-key hidden>Prediction in hidden {% if case.role == 'occlusion' %}spans{% else %}span{% endif %}</span>
+  </div>
+  <p id="trace-status" class="trace-status" role="status">Loading photograph…</p>
+  <div class="trace-actions">
+    <button type="button" id="trace-save" aria-describedby="trace-save-note" disabled>{% if case.role == 'occlusion' %}Save hidden spans{% else %}Save human trace{% endif %}</button>
+    <span class="helptext" id="trace-save-note">Saving locks {% if case.role == 'occlusion' %}these spans{% else %}this trace{% endif %} for comparison.</span>
+    <button type="button" id="trace-reveal" hidden disabled>Reveal prediction</button>
+    {% if case.role == 'practice' %}
+      {% for entry in cases %}
+        {% if entry.role == 'fresh' %}<a id="trace-next" href="{% url 'roof_trace_case' entry.id %}" hidden>Next independent trace</a>{% endif %}
+      {% endfor %}
+    {% endif %}
+  </div>
+  <section class="card trace-results" id="trace-results" aria-labelledby="trace-result-heading" hidden>
+    <h2 id="trace-result-heading">Prediction comparison</h2>
+    <div id="trace-profile-control" hidden><label for="trace-profiles">Prediction</label><select id="trace-profiles"></select></div>
+    <dl id="trace-metrics"></dl>
+    <p id="trace-issue-note"></p>
+    <ol class="trace-issues" id="trace-issues"></ol>
+  </section>
+</div>
+{{ trace|json_script:'trace-saved' }}
+<script>
+(() => {
+  'use strict';
+  const find = id => document.getElementById(`trace-${id}`);
+  const editor = find('editor');
+  const occlusion = editor.dataset.role === 'occlusion';
+  const source = find('view');
+  const width = Number(editor.dataset.width);
+  const height = Number(editor.dataset.height);
+  const maxSpans = 128;
+  const csrf = editor.querySelector('[name=csrfmiddlewaretoken]').value;
+  const draftKey = `roof-trace:v1:${editor.dataset.user}:${editor.dataset.case}:${editor.dataset.binding}`;
+  const readJson = id => JSON.parse(find(id).textContent);
+  const saved = readJson('saved');
+  const buttons = Object.fromEntries(['draw', 'hidden', 'new', 'undo', 'remove', 'pan', 'overlay', 'save', 'reveal'].map(id => [id, find(id)]));
+  const groups = Object.fromEntries(['human', 'prediction', 'mismatch', 'handles'].map(id => [id, find(id)]));
+  const makeSvg = (tag, attributes) => {
+    const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+    return element;
+  };
+  const line = (group, points, className) => group.append(makeSvg('polyline', {
+    points: points.map(point => point.join(',')).join(' '), class: className,
+  }));
+  const copy = value => JSON.parse(JSON.stringify(value));
+  const samePoint = (first, second) => first[0] === second[0] && first[1] === second[1];
+  const clamp = (number, min, max) => Math.max(min, Math.min(number, max));
+  const validPoint = point => Array.isArray(point) && point.length === 2 &&
+    point.every(Number.isFinite) && point[0] >= 0 && point[0] < width && point[1] >= 0 && point[1] < height;
+  function validDraft(draft) {
+    const segments = draft?.segments;
+    if (!Array.isArray(segments) || !segments.every(segment => ['visible', 'hidden'].includes(segment?.kind) &&
+      Array.isArray(segment.points) && segment.points.length && segment.points.every(validPoint))) return false;
+    if (!occlusion) return true;
+    return segments.length <= maxSpans && segments.every(({kind, points}) => kind === 'hidden' &&
+      (points.length === 1 || (points.length === 2 && points[0][0] !== points[1][0])));
+  }
+  let storageAvailable = true;
+  let restored = null;
+  if (!saved) {
+    try {
+      const draft = JSON.parse(localStorage.getItem(draftKey));
+      if (validDraft(draft) && draft.segments.length) restored = draft;
+    } catch (_) {
+      storageAvailable = false;
+    }
+  }
+  let geometry = copy(saved || restored || {segments: []});
+  let isSaved = Boolean(saved);
+  let ready = false;
+  let busy = false;
+  let tool = occlusion ? 'hidden' : (geometry.segments.at(-1)?.points.length === 1 ? geometry.segments.at(-1).kind : 'visible');
+  let previousTool = tool;
+  let separate = false;
+  let selected = null;
+  let selectedSpan = null;
+  let gesture = null;
+  let comparison = null;
+  let selectedIssue = null;
+  let view = {x: 0, y: 0, scale: 1};
+  const undoStack = [];
+
+  function status(message, error = false) {
+    find('status').textContent = message;
+    find('status').dataset.error = String(error);
+  }
+
+  function draftStatus(message) {
+    status(storageAvailable ? message : `${message} Browser draft storage is unavailable. Save before leaving this page.`);
+  }
+
+  function persist() {
+    try {
+      if (geometry.segments.length) localStorage.setItem(draftKey, JSON.stringify(geometry));
+      else localStorage.removeItem(draftKey);
+      storageAvailable = true;
+    } catch (_) {
+      storageAvailable = false;
+    }
+  }
+
+  function complete() {
+    if (occlusion) return geometry.segments.length > 0 && validDraft(geometry) &&
+      geometry.segments.every(segment => segment.points.length === 2);
+    return geometry.segments.some(segment => segment.kind === 'visible' && segment.points.length >= 2) &&
+      geometry.segments.every(segment => segment.points.length >= 2 &&
+        segment.points.slice(1).every((point, index) => !samePoint(point, segment.points[index])));
+  }
+
+  function refreshButtons() {
+    const editing = ready && !isSaved && !busy;
+    for (const [id, kind] of [['draw', 'visible'], ['hidden', 'hidden'], ['pan', 'pan']]) {
+      buttons[id].setAttribute('aria-pressed', String(tool === kind));
+    }
+    for (const id of ['draw', 'hidden', 'new', 'undo', 'remove']) buttons[id].disabled = !editing;
+    buttons.draw.disabled ||= occlusion;
+    buttons.new.disabled ||= occlusion;
+    buttons.undo.disabled ||= !undoStack.length;
+    buttons.remove.disabled ||= !selected;
+    buttons.save.hidden = isSaved;
+    find('save-note').hidden = isSaved;
+    buttons.save.disabled = !editing || !complete();
+    buttons.reveal.hidden = !isSaved || Boolean(comparison);
+    buttons.reveal.disabled = !ready || busy || !isSaved;
+    source.dataset.tool = tool;
+    source.dataset.saved = String(isSaved);
+  }
+
+  function drawHuman() {
+    groups.human.replaceChildren();
+    groups.handles.replaceChildren();
+    const points = new Map();
+    for (const [index, segment] of geometry.segments.entries()) {
+      if (segment.points.length > 1) {
+        if (segment.kind === 'visible') line(groups.human, segment.points, 'trace-shadow');
+        line(groups.human, segment.points, `trace-${segment.kind}`);
+      }
+      for (const point of segment.points) {
+        const key = occlusion ? `${index}:${point.join(',')}` : point.join(',');
+        points.set(key, {point, index});
+      }
+    }
+    if (!isSaved && !busy) {
+      const screenScale = source.getScreenCTM()?.a || 1;
+      const open = occlusion ? openSpanIndex() : -1;
+      for (const {point, index} of points.values()) {
+        const active = selected && samePoint(point, selected) && (!occlusion || index === selectedSpan);
+        const handle = makeSvg('circle', {
+          cx: point[0], cy: point[1], r: 5 / screenScale, 'data-point': point.join(','),
+          class: `trace-handle${active ? ' selected' : ''}${index === open ? ' open' : ''}`,
+        });
+        if (occlusion) handle.setAttribute('data-span', index);
+        groups.handles.append(handle);
+      }
+    }
+    refreshButtons();
+  }
+
+  function remember() {
+    undoStack.push(copy(geometry));
+    if (undoStack.length > 40) undoStack.shift();
+  }
+
+  function openSpanIndex() {
+    if (selectedSpan !== null && geometry.segments[selectedSpan]?.points.length === 1) return selectedSpan;
+    return geometry.segments.findIndex(segment => segment.points.length === 1);
+  }
+
+  function hiddenSpanStatus() {
+    const unfinished = geometry.segments.filter(segment => segment.points.length === 1).length;
+    const count = geometry.segments.length - unfinished;
+    const marked = `${count} hidden ${count === 1 ? 'span' : 'spans'} marked.`;
+    if (unfinished) return `${marked} Finish the highlighted span.`;
+    if (count === maxSpans) return `${marked} Adjust endpoints or save.`;
+    return count ? `${marked} Start another span or save.` : 'Click the first end of a hidden span.';
+  }
+
+  function draftChanged(message = occlusion ? hiddenSpanStatus() : 'Draft kept in this browser. Save when you have finished tracing.') {
+    persist();
+    draftStatus(message);
+    drawHuman();
+  }
+
+  function chooseTool(kind) {
+    if (kind === 'pan') {
+      if (tool === 'pan') tool = previousTool;
+      else {
+        previousTool = tool;
+        tool = kind;
+      }
+    } else {
+      const last = geometry.segments.at(-1);
+      if (last?.points.length === 1 && last.kind !== kind) {
+        status('Finish the current span or undo its first point before switching tools.', true);
+        return;
+      }
+      tool = kind;
+      if (buttons.overlay.getAttribute('aria-pressed') === 'false') buttons.overlay.click();
+      if (occlusion) draftStatus(hiddenSpanStatus());
+      else if (kind === 'visible') draftStatus('Click along the visible roof edge.');
+      else if (!last || separate) draftStatus('Click the two ends of the hidden span.');
+      else if (last.points.length === 1) draftStatus('Click the far end of the hidden span.');
+      else draftStatus('The hidden span starts at your last point. Click the far end, or choose Start separate span.');
+    }
+    refreshButtons();
+  }
+
+  function appendPoint(point) {
+    if (occlusion) {
+      appendHiddenEndpoint(point);
+      return;
+    }
+    const last = geometry.segments.at(-1);
+    if (last && !separate && samePoint(last.points.at(-1), point)) return;
+    remember();
+    if (last?.kind === tool && !separate && (tool === 'visible' || last.points.length === 1)) last.points.push(point);
+    else geometry.segments.push({kind: tool, points: last && !separate ? [last.points.at(-1), point] : [point]});
+    selected = point;
+    separate = false;
+    if (tool === 'hidden' && geometry.segments.at(-1).points.length >= 2) {
+      tool = 'visible';
+      draftChanged('Hidden span marked. Continue along the visible roof or save if the trace is complete.');
+    } else if (geometry.segments.at(-1).points.length === 1) {
+      draftChanged('First point placed. Click the next point to draw this span.');
+    } else {
+      draftChanged();
+    }
+  }
+
+  function appendHiddenEndpoint(point) {
+    const index = openSpanIndex();
+    if (index === -1 && geometry.segments.length >= maxSpans) {
+      status(`You can mark up to ${maxSpans} hidden spans. Adjust endpoints or save.`, true);
+      return;
+    }
+    if (index >= 0 && geometry.segments[index].points[0][0] === point[0]) {
+      status('Place the second endpoint at a different horizontal position.', true);
+      return;
+    }
+    remember();
+    if (index >= 0) geometry.segments[index].points.push(point);
+    else geometry.segments.push({kind: 'hidden', points: [point]});
+    selected = point;
+    selectedSpan = index >= 0 ? index : geometry.segments.length - 1;
+    draftChanged();
+  }
+
+  function undo() {
+    if (isSaved || busy || gesture || !undoStack.length) return;
+    geometry = undoStack.pop();
+    if (geometry.segments.at(-1)?.points.length === 1) tool = geometry.segments.at(-1).kind;
+    separate = false;
+    selected = null;
+    selectedSpan = null;
+    draftChanged(occlusion ? `Last edit undone. ${hiddenSpanStatus()}` : 'Last edit undone.');
+  }
+
+  function removePoint() {
+    if (isSaved || busy || gesture || !selected) return;
+    remember();
+    if (occlusion) {
+      const segment = geometry.segments[selectedSpan];
+      segment.points = segment.points.filter(point => !samePoint(point, selected));
+      selected = segment.points[0] || null;
+      if (!selected) {
+        geometry.segments.splice(selectedSpan, 1);
+        selectedSpan = null;
+      }
+      draftChanged(`Point removed. ${hiddenSpanStatus()}`);
+      return;
+    }
+    for (const segment of geometry.segments) segment.points = segment.points.filter(point => !samePoint(point, selected));
+    geometry.segments = geometry.segments.filter(segment => segment.points.length);
+    if (geometry.segments.at(-1)?.points.length === 1) tool = geometry.segments.at(-1).kind;
+    separate = false;
+    selected = null;
+    draftChanged('Point removed. Undo if you want to restore it.');
+  }
+
+  function coordinates(event) {
+    return new DOMPoint(event.clientX, event.clientY).matrixTransform(source.getScreenCTM().inverse());
+  }
+
+  function imagePoint(point) {
+    return [Math.round(clamp(point.x, 0, width - 1) * 100) / 100, Math.round(clamp(point.y, 0, height - 1) * 100) / 100];
+  }
+
+  function drawView() {
+    source.setAttribute('viewBox', `${view.x} ${view.y} ${width / view.scale} ${height / view.scale}`);
+    find('out').disabled = view.scale <= 1;
+    find('in').disabled = view.scale >= 12;
+    find('fit').disabled = view.scale <= 1;
+    drawHuman();
+  }
+
+  function setView(x, y, scale) {
+    view = {x: clamp(x, 0, width - width / scale), y: clamp(y, 0, height - height / scale), scale};
+    drawView();
+  }
+
+  function zoom(factor, point = {x: view.x + width / view.scale / 2, y: view.y + height / view.scale / 2}) {
+    const scale = clamp(view.scale * factor, 1, 12);
+    const ratio = view.scale / scale;
+    setView(point.x - (point.x - view.x) * ratio, point.y - (point.y - view.y) * ratio, scale);
+  }
+
+  source.addEventListener('pointerdown', event => {
+    if (!ready || busy || gesture || ![0, 1].includes(event.button)) return;
+    const pan = tool === 'pan' || event.shiftKey || event.button === 1;
+    if (!pan && (isSaved || buttons.overlay.getAttribute('aria-pressed') === 'false')) return;
+    const point = coordinates(event);
+    if (!pan && !validPoint([point.x, point.y])) return;
+    event.preventDefault();
+    source.focus({preventScroll: true});
+    const handle = event.target.dataset.point;
+    gesture = {
+      id: event.pointerId, mode: pan ? 'pan' : handle ? 'handle' : 'add',
+      x: event.clientX, y: event.clientY, start: {...view}, moved: false,
+      original: handle ? handle.split(',').map(Number) : null,
+      span: occlusion && handle ? Number(event.target.dataset.span) : null,
+    };
+    if (gesture.mode === 'handle') {
+      selected = gesture.original;
+      selectedSpan = gesture.span;
+    }
+    if (pan) source.dataset.dragging = 'true';
+    source.setPointerCapture(event.pointerId);
+  });
+
+  source.addEventListener('pointermove', event => {
+    if (event.pointerId !== gesture?.id) return;
+    const dx = event.clientX - gesture.x;
+    const dy = event.clientY - gesture.y;
+    if (!gesture.moved && Math.hypot(dx, dy) < 4) return;
+    if (gesture.mode === 'handle' && !gesture.moved) gesture.before = copy(geometry);
+    gesture.moved = true;
+    if (gesture.mode === 'pan') {
+      const scale = source.getScreenCTM().a;
+      setView(gesture.start.x - dx / scale, gesture.start.y - dy / scale, view.scale);
+    } else if (gesture.mode === 'handle') {
+      const point = imagePoint(coordinates(event));
+      if (occlusion && gesture.before.segments[gesture.span].points.some(vertex =>
+        !samePoint(vertex, gesture.original) && vertex[0] === point[0])) return;
+      geometry = {segments: gesture.before.segments.map((segment, index) => {
+        const move = !occlusion || index === gesture.span;
+        return {
+          kind: segment.kind,
+          points: segment.points.map(vertex => move && samePoint(vertex, gesture.original) ? point : vertex),
+        };
+      })};
+      selected = point;
+      drawHuman();
+    }
+  });
+
+  function endGesture(event) {
+    if (event.pointerId !== gesture?.id) return;
+    const finished = gesture;
+    gesture = null;
+    delete source.dataset.dragging;
+    if (event.type === 'pointercancel') {
+      if (finished.before) geometry = finished.before;
+      selected = null;
+      selectedSpan = null;
+      drawHuman();
+    } else if (finished.mode === 'handle' && finished.moved) {
+      if (occlusion && samePoint(selected, finished.original)) {
+        drawHuman();
+        return;
+      }
+      undoStack.push(finished.before);
+      if (undoStack.length > 40) undoStack.shift();
+      draftChanged();
+    } else if (finished.mode === 'add' && !finished.moved) {
+      const point = coordinates(event);
+      if (validPoint([point.x, point.y])) appendPoint(imagePoint(point));
+    } else {
+      drawHuman();
+    }
+  }
+
+  source.addEventListener('pointerup', endGesture);
+  source.addEventListener('pointercancel', endGesture);
+  source.addEventListener('wheel', event => {
+    if (!event.ctrlKey || gesture) return;
+    event.preventDefault();
+    zoom(event.deltaY < 0 ? 1.25 : 0.8, coordinates(event));
+  }, {passive: false});
+  window.addEventListener('resize', drawHuman);
+
+  buttons.draw.addEventListener('click', () => chooseTool('visible'));
+  buttons.hidden.addEventListener('click', () => chooseTool('hidden'));
+  buttons.pan.addEventListener('click', () => chooseTool('pan'));
+  buttons.new.addEventListener('click', () => {
+    if (geometry.segments.at(-1)?.points.length === 1) {
+      status('Finish the current span or undo its first point before starting another.', true);
+      return;
+    }
+    separate = true;
+    selected = null;
+    if (tool === 'pan') chooseTool('pan');
+    draftStatus('Click the first point of the separate span.');
+    drawHuman();
+  });
+  buttons.undo.addEventListener('click', undo);
+  buttons.remove.addEventListener('click', removePoint);
+  buttons.overlay.addEventListener('click', () => {
+    const show = buttons.overlay.getAttribute('aria-pressed') === 'false';
+    buttons.overlay.setAttribute('aria-pressed', String(show));
+    find('layers').style.display = show ? '' : 'none';
+  });
+  find('in').addEventListener('click', () => zoom(1.45));
+  find('out').addEventListener('click', () => zoom(1 / 1.45));
+  const focusTop = () => {
+    if (occlusion) setView(0, 0, 2);
+    else setView(width / 3, 0, 3);
+  };
+  find('top').addEventListener('click', focusTop);
+  find('fit').addEventListener('click', () => setView(0, 0, 1));
+  editor.addEventListener('keydown', event => {
+    if (event.target.tagName === 'SELECT') return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+      event.preventDefault();
+      undo();
+    }
+    if (event.key === 'Delete' && selected) {
+      event.preventDefault();
+      removePoint();
+    }
+  });
+
+  async function request(url, options) {
+    const response = await fetch(url, {cache: 'no-store', ...options});
+    const payload = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null;
+    if (!response.ok || !payload) throw new Error(payload?.error || `The server returned ${response.status}. Reload the page if the session expired.`);
+    return payload;
+  }
+
+  buttons.save.addEventListener('click', async () => {
+    if (!ready || busy || isSaved || gesture || !complete()) return;
+    busy = true;
+    drawHuman();
+    status('Saving your trace…');
+    try {
+      const payload = await request(editor.dataset.save, {
+        method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrf},
+        body: JSON.stringify({binding: editor.dataset.binding, geometry}),
+      });
+      geometry = payload.trace;
+      isSaved = true;
+      selected = null;
+      selectedSpan = null;
+      try { localStorage.removeItem(draftKey); } catch (_) { /* The server now holds the trace. */ }
+      showSavedStatus();
+    } catch (error) {
+      status(error.message, true);
+    } finally {
+      busy = false;
+      drawHuman();
+    }
+  });
+
+  function drawComparison() {
+    selectedIssue = null;
+    const profile = comparison.profiles[Number(find('profiles').value)];
+    const score = comparison.scores.find(item => item.profile_id === profile.id);
+    for (const group of [groups.prediction, groups.mismatch, find('metrics'), find('issues')]) group.replaceChildren();
+    for (const path of profile.roof) line(groups.prediction, path, 'trace-predicted');
+    const precision = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
+    const pixels = value => `${precision.format(value)} px`;
+    const measure = (label, value) => {
+      const term = document.createElement('dt');
+      const description = document.createElement('dd');
+      term.textContent = label;
+      description.textContent = value;
+      find('metrics').append(term, description);
+    };
+    if (!occlusion) {
+      measure('Mean distance from visible roof', score.mean_distance_px === null ? 'No prediction' : pixels(score.mean_distance_px));
+      measure(`Visible roof within ${pixels(score.tolerance_px)}`, `${precision.format(score.within_tolerance_pct)}%`);
+      measure('Missed visible roof', `${pixels(score.missed_length_px)} of ${pixels(score.visible_length_px)}`);
+    }
+    measure(occlusion ? 'Hidden spans claimed (horizontal)' : 'Hidden span claimed (horizontal)',
+      `${pixels(score.hidden_claimed_px)} of ${pixels(score.hidden_span_px)}`);
+    find('issue-note').textContent = score.issues.length ? 'Select a mismatch to zoom to it.' :
+      occlusion ? 'The prediction did not claim any part of the marked spans.' : 'No mismatches at this tolerance.';
+    for (const issue of score.issues) {
+      line(groups.mismatch, issue.line, issue.kind === 'miss' ? 'trace-miss' : 'trace-hidden-claim');
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = issue.message;
+      button.addEventListener('click', () => {
+        selectedIssue?.remove();
+        const scale = Math.max(view.scale, 4);
+        setView(issue.point[0] - width / scale / 2, issue.point[1] - height / scale / 2, scale);
+        selectedIssue = makeSvg('circle', {cx: issue.point[0], cy: issue.point[1], r: 10 / source.getScreenCTM().a, class: 'trace-focus'});
+        groups.mismatch.append(selectedIssue);
+        if (buttons.overlay.getAttribute('aria-pressed') === 'false') buttons.overlay.click();
+        source.scrollIntoView({block: 'nearest'});
+      });
+      item.append(button);
+      find('issues').append(item);
+    }
+  }
+
+  buttons.reveal.addEventListener('click', async () => {
+    if (!isSaved || busy || comparison) return;
+    busy = true;
+    refreshButtons();
+    status('Loading comparison…');
+    try {
+      comparison = await request(editor.dataset.compare);
+      for (const [index, profile] of comparison.profiles.entries()) find('profiles').add(new Option(profile.label, index));
+      find('profile-control').hidden = comparison.profiles.length < 2;
+      drawComparison();
+      if (buttons.overlay.getAttribute('aria-pressed') === 'false') buttons.overlay.click();
+      find('results').hidden = false;
+      for (const entry of editor.querySelectorAll('[data-compare-key]')) entry.hidden = false;
+      if (find('next')) find('next').hidden = false;
+      status('Prediction revealed. Compare the lines on the source or select a mismatch below.');
+    } catch (error) {
+      comparison = null;
+      find('profiles').replaceChildren();
+      status(error.message, true);
+    } finally {
+      busy = false;
+      refreshButtons();
+    }
+  });
+  find('profiles').addEventListener('change', drawComparison);
+
+  function showSavedStatus() {
+    const count = geometry.segments.length;
+    const label = occlusion ? `${count} hidden ${count === 1 ? 'span' : 'spans'}` : 'Human trace';
+    status(`${label} saved. Select Reveal prediction to compare.`);
+  }
+
+  find('image').addEventListener('load', () => {
+    ready = true;
+    if (isSaved) showSavedStatus();
+    else if (occlusion) draftStatus(hiddenSpanStatus());
+    else if (restored) draftStatus('Browser draft restored. Continue tracing or save when finished.');
+    else draftStatus('Click the photograph to start tracing. Use the zoom controls for narrow details.');
+    if (occlusion) focusTop();
+    else drawView();
+  });
+  const imageError = () => status('The source photograph could not be loaded. Reload the case to try again.', true);
+  find('image').addEventListener('error', imageError);
+
+  async function loadPhoto() {
+    try {
+      const response = await fetch(editor.dataset.image, {cache: 'no-store'});
+      if (!response.ok) throw new Error('Photograph unavailable');
+      const url = URL.createObjectURL(await response.blob());
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      if (image.naturalWidth !== width || image.naturalHeight !== height) {
+        URL.revokeObjectURL(url);
+        status('The photograph dimensions changed. Reload the case before tracing.', true);
+        return;
+      }
+      find('image').setAttribute('href', url);
+    } catch (_) {
+      imageError();
+    }
+  }
+  loadPhoto();
+})();
+</script>
+{% else %}
+<h1>Roof trace evaluation</h1>
+<p>Trace the visible roof on the practice photograph first. Save your trace, then reveal the extractor prediction and compare it against the source. Continue with the fresh photograph.</p>
+{% for entry in cases %}
+  <article class="card">
+    <h2><a href="{% url 'roof_trace_case' entry.id %}">{{ entry.title }}</a></h2>
+    <p>{% if entry.role == 'practice' %}Practice{% elif entry.role == 'occlusion' %}Foliage follow-up · Mark hidden spans{% else %}Independent trace{% endif %}{% if entry.locked %} · {% if entry.role == 'occlusion' %}Hidden spans saved{% else %}Human trace saved{% endif %}{% endif %}</p>
+  </article>
+{% empty %}
+  <p>No roof trace cases available.</p>
+{% endfor %}
+{% endif %}
+{% endblock %}

@@ -4,8 +4,9 @@
 <p class="locator">Member {{ row.page.member }} · {{ row.page.kind }} index {{ row.page.index }}{% if row.page.logical_page %} · logical page {{ row.page.logical_page }}{% endif %}{% if row.page.printed_label %} · printed {{ row.page.printed_label }}{% endif %}</p>
 {% if row.result.region %}<p class="notice">Selected detail crop. Open the original source below for full-page context.</p>{% endif %}
 {% if word %}<p>Machine-text hit: <strong>{{ word.text }}</strong>{% if word.confidence != None %} · machine score {{ word.confidence|floatformat:2 }}{% endif %}. Check against the source image.</p>{% endif %}
-<figure class="citation-figure"><img src="{% url 'extraction_media' row.key %}?revision={{ revision }}" alt="Bound processed source page {{ row.id }}">
-{% if region %}<span class="citation-region" style="left:{{ region.x|floatformat:3 }}%;top:{{ region.y|floatformat:3 }}%;width:{{ region.width|floatformat:3 }}%;height:{{ region.height|floatformat:3 }}%" aria-hidden="true"></span>{% endif %}
+{% if passage %}<p{% if not passage_regions %} id="matched-passage"{% endif %}>Matched machine text{% for match in passage %}{% if forloop.first %} {% else %} · {% endif %}<mark>{{ match }}</mark>{% endfor %}. {% if passage_regions %}Check against the source image.{% else %}No source image position is available for this match.{% endif %}</p>{% endif %}
+<figure class="citation-figure"><img src="{% url 'extraction_media' row.key %}?revision={{ revision }}" alt="Bound processed source page {{ row.id }}"{% if row.result.transform %} width="{{ row.result.transform.width }}" height="{{ row.result.transform.height }}"{% endif %}>
+{% for region in regions %}<span class="citation-region"{% if forloop.first and passage_regions %} id="matched-passage"{% endif %} style="left:{{ region.x|floatformat:3 }}%;top:{{ region.y|floatformat:3 }}%;width:{{ region.width|floatformat:3 }}%;height:{{ region.height|floatformat:3 }}%" aria-hidden="true"></span>{% endfor %}
 </figure>
 <p><a href="{% url 'extraction_source' row.key %}?revision={{ revision }}{% if row.page.kind == 'pdf' %}#page={{ row.page.index }}{% endif %}" target="_blank" rel="noopener">Open bound original source</a></p>
 {% for case in cases %}<p><a href="{% url 'case' case.key %}">Existing comparison: {{ case.title }}</a></p>{% endfor %}

@@ -1,4 +1,5 @@
 """Read existing page receipts for the pilot; never run processors in requests."""
+from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
@@ -89,7 +90,8 @@ def lookup(key, revision):
         roots.source(result.page.source, verify_hash=bool(result.page.source.sha256))
         return roots, {'id': key, 'key': key, 'result': result, 'page': asdict(result.page),
                        'receipt': receipt, 'words': receipt['words'], 'available': True,
-                       'state': result.status, 'error': '', 'text': entry['fields']['text']}, revision
+                       'state': result.status, 'error': '', 'text': entry['fields']['text'],
+                       'search_fields': entry['fields']}, revision
     roots, rows, current = snapshot()
     require(revision and revision == current, 'Extraction results changed; reload the search')
     row = next((r for r in rows if r['key'] == key), None)
@@ -112,13 +114,93 @@ def search(query):
 
 
 def word_region(row, number):
-    from archive_research import Region
-    from archive_research.geometry import processed_region
     require(type(number) is int and 0 <= number < len(row['words']), 'Word outside extraction result')
     word = row['words'][number]
-    region = Region(**word['region'])
+    return word, display_box(row, word['region'])
+
+
+def display_box(row, box):
+    from archive_research import Region
+    from archive_research.geometry import processed_region
+
+    region = Region(**box)
     shown = processed_region(region, row['result'].transform, row['result'].page)
-    return word, {name: getattr(shown, name)*100 for name in ('x', 'y', 'width', 'height')}
+    return {name: getattr(shown, name)*100 for name in ('x', 'y', 'width', 'height')}
+
+
+def positioned_segments(row, field):
+    """Reproduce the indexed field and retain only explicit receipt geometry."""
+    from archive_research.search_projection import receipt_blocks, receipt_line_separators
+
+    blocks = receipt_blocks(row['receipt'], row['result'].recipe.extractor)
+    if not blocks:
+        words = row['words']
+        separators = (receipt_line_separators(words) if field == 'positioned_lines'
+                      else (' ' if i else '' for i in range(len(words))))
+        for separator, word in zip(separators, words):
+            yield separator, None
+            yield word['text'], word.get('region')
+        return
+
+    lines = defaultdict(list)
+    for word in row['words']:
+        if {'block_index', 'line_index', 'word_index'} <= word.keys():
+            lines[word['block_index'], word['line_index']].append(word)
+    for index, block in enumerate(blocks):
+        if index:
+            yield '\n\n', None
+        for line_index, line in enumerate(block['lines']):
+            if line_index:
+                yield '\n', None
+            words = sorted(lines[block['index'], line_index], key=lambda word: word['word_index'])
+            if words and ' '.join(word['text'] for word in words) == line['text']:
+                for word_index, word in enumerate(words):
+                    if word_index:
+                        yield ' ', None
+                    yield word['text'], word.get('region')
+            else:
+                # Handwriting and some retained receipts only locate the whole line.
+                yield line['text'], line.get('region')
+
+
+def search_passage(row, locator):
+    """Place the displayed ranked matches on the verified source, where possible."""
+    if not locator or len(locator) > 4000:
+        return [], []
+    field, _, coordinates = locator.partition(':')
+    content = row.get('search_fields', {}).get(field)
+    if not content or not re.fullmatch(r'[0-9]{1,9}-[0-9]{1,9}(?:,[0-9]{1,9}-[0-9]{1,9})*', coordinates):
+        return [], []
+    spans = sorted({tuple(map(int, pair.split('-'))) for pair in coordinates.split(',')})
+    if (not all(0 <= start < end <= len(content) for start, end in spans)
+            or max(end for _, end in spans) - spans[0][0] > 500):
+        return [], []
+    matches = [content[start:end] for start, end in spans]
+    if field not in ('text', 'positioned_lines'):
+        return matches, []
+    segments = list(positioned_segments(row, field))
+    if ''.join(text for text, _ in segments) != content:
+        return matches, []
+
+    regions = []
+    offset = span_index = 0
+    for text, box in segments:
+        end = offset + len(text)
+        while span_index < len(spans) and spans[span_index][1] <= offset:
+            span_index += 1
+        if span_index == len(spans):
+            break
+        if box and offset < end and spans[span_index][0] < end:
+            try:
+                region = display_box(row, box)
+            except (ValueError, TypeError):
+                # The selected result can be available without usable image geometry.
+                pass
+            else:
+                if region not in regions:
+                    regions.append(region)
+        offset = end
+    return matches, regions
 
 
 def preview_bytes(roots, row):

@@ -9,7 +9,12 @@ from ..contracts import Recipe, Source, encoded, require
 def recipe_for(task):
     from ..runner import tool_version
     settings = {'dpi': 150, 'clockwise': 0, 'threads': 2, 'region_origin': None, 'framing': 'letterbox', **task.get('settings', {})}
-    require(set(settings) == {'dpi', 'clockwise', 'threads', 'model', 'region_origin', 'framing'}, 'Bind an explicit local visual model')
+    allowed = {'dpi', 'clockwise', 'threads', 'model', 'region_origin', 'framing'}
+    if 'view_geometry' in settings:
+        require(settings['view_geometry'] is True and settings['framing'] == 'letterbox',
+                'Visual view geometry requires letterbox framing')
+        allowed.add('view_geometry')
+    require(set(settings) == allowed, 'Bind an explicit local visual model')
     require(type(settings['threads']) is int and 1 <= settings['threads'] <= 8, 'Invalid thread count')
     require(settings['framing'] in ('letterbox', 'center'), 'Unknown visual framing')
     model = Source(**settings['model'])
@@ -29,7 +34,7 @@ def validate_inputs(roots, work, task, recipe):
     from ..runner import page_from_record
     from ..contracts import Region
     settings=recipe.record()['parameters']['settings']; model_path(roots,settings)
-    origin=settings['region_origin']
+    origin=settings.get('region_origin')
     if origin is not None:
         require(set(origin) in ({'key','figure','receipt_sha256'}, {'key','figure','receipt_sha256','evidence_sha256'},
                                {'key','block','receipt_sha256'}, {'key','block','receipt_sha256','evidence_sha256'}),'Invalid region origin')
@@ -106,7 +111,30 @@ def space_id(recipe):
     return hashlib.sha256(encoded(space).encode()).hexdigest()
 
 
-def extract(image_path, roots, recipe, encoder=None):
+def view_geometry(page, transform, encoder_size):
+    """Map the unpadded portion of the encoder input to original page edge coordinates."""
+    from PIL import Image, ImageOps
+    from ..geometry import source_region
+
+    width, height = transform.width, transform.height
+    # Use the installed pad operation itself for its resize and centering rounding.
+    with Image.new('1', (width, height), 1) as mask:
+        with ImageOps.pad(mask, (encoder_size, encoder_size), method=Image.Resampling.NEAREST,
+                          color=0) as framed:
+            left, top, right, bottom = framed.getbbox()
+    sx, sy = width / (right - left), height / (bottom - top)
+    a, b, c, d, e, f = transform.to_source
+    region = source_region((0, 0, width, height), transform, page)
+    return {'source_units': page.units,
+            'source_box_xyxy': [region.x * page.width, region.y * page.height,
+                                (region.x + region.width) * page.width, (region.y + region.height) * page.height],
+            'source_fraction_xy': [region.width, region.height],
+            'encoder_size': [encoder_size, encoder_size], 'encoder_content_xyxy': [left, top, right, bottom],
+            'encoder_to_source': [a*sx, b*sy, c - a*sx*left - b*sy*top,
+                                  d*sx, e*sy, f - d*sx*left - e*sy*top]}
+
+
+def extract(image_path, roots, recipe, encoder=None, *, page=None, transform=None):
     from PIL import Image
     encoder = encoder or Encoder(roots, recipe)
     require(space_id(encoder.recipe) == space_id(recipe), 'Shared encoder belongs to another vector space')
@@ -120,4 +148,7 @@ def extract(image_path, roots, recipe, encoder=None):
               'framing': config['preprocessing']['crop'], 'identity_confirmed': False,
               'limitations': ['Similarity is a retrieval lead, not identity.',
                               'Small details need source-region views; whole-image scaling reduces their size.']}
+    if recipe.record()['parameters']['settings'].get('view_geometry'):
+        require(page is not None and transform is not None, 'Source geometry required for this view')
+        result['view_geometry'] = view_geometry(page, transform, config['preprocessing']['size'])
     return (encoded(result)+'\n').encode(), result

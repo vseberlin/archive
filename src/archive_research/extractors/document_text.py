@@ -3,6 +3,7 @@
 The explicit order is a proposal, not an accuracy claim. An optional fingerprinted
 annotation records checked article groups and caption links without naming faces.
 """
+from collections import defaultdict
 from dataclasses import asdict
 import json
 import importlib.metadata
@@ -16,6 +17,29 @@ from .document_layout import text_selection
 from .document_evaluation import inside
 
 NS='http://www.loc.gov/standards/alto/ns-v4#'
+REGIONAL_WORD_DEDUPLICATION = 'exact-text-source-box-iou-0.8-v1'
+
+
+def regional_word_duplicates(words):
+    """Map duplicate input positions to retained positions in assembly order."""
+    retained = defaultdict(list)
+    duplicates = {}
+    for index, word in enumerate(words):
+        block = word['block_index']
+        box = word['region']
+        x, y, width, height = (box[key] for key in ('x', 'y', 'width', 'height'))
+        matches = retained[word['text']]
+        for prior, prior_block, px, py, pw, ph in matches:
+            if prior_block == block:
+                continue
+            intersection = (max(0, min(x + width, px + pw) - max(x, px))
+                            * max(0, min(y + height, py + ph) - max(y, py)))
+            if intersection and intersection >= .8 * (width * height + pw * ph - intersection):
+                duplicates[index] = prior
+                break
+        else:
+            matches.append((index, block, x, y, width, height))
+    return duplicates
 
 
 def geometric_order(blocks, text_scope=None):
@@ -94,10 +118,13 @@ def recipe_for(task):
             'Select one OCR receipt per text block')
     if 'annotation' in settings:
         require(len(Source(**settings['annotation']).sha256)==64, 'Fingerprint layout annotation')
-    return Recipe.create('document-text','2',settings=settings,preparation=RENDER_POLICY,
+    rd = task.get('ocr_profile', {}).get('name') == 'rd_reports'
+    assembly = {'regional_word_deduplication': REGIONAL_WORD_DEDUPLICATION} if rd else {}
+    return Recipe.create('document-text','3' if rd else '2',settings=settings,preparation=RENDER_POLICY,
                          dependencies={'Pillow':importlib.metadata.version('Pillow'),
                                        'pdftoppm':tool_version(['pdftoppm','-v'])},
-                         output='page-alto-v4-and-structured-text', reading_order_verified=False)
+                         output='page-alto-v4-and-structured-text', reading_order_verified=False,
+                         **assembly)
 
 
 def inputs(roots,work,page,settings,profile=None):
@@ -166,8 +193,31 @@ def validate_inputs(roots,work,task,recipe):
     inputs(roots,work,page_from_record(task['page']),parameters['settings'],parameters.get('ocr_profile'))
 
 
-def compose(page,transform,blocks,readings,order,annotation=None,text_scope=None):
+def compose(page,transform,blocks,readings,order,annotation=None,text_scope=None,*,regional_word_deduplication=None):
     """Rebuild hierarchy and IDs; transform every line and word through source space."""
+    require(regional_word_deduplication in (None, REGIONAL_WORD_DEDUPLICATION),
+            'Unknown regional word deduplication method')
+    positioned = []
+    crop_lines = {}
+    def local(node): return node.tag.rsplit('}',1)[-1]
+    for index in order:
+        raw, crop_transform, _ = readings[index]
+        lines = crop_lines[index] = []
+        def mapped(node):
+            return source_region(tuple(float(node.attrib[k]) for k in ('HPOS','VPOS','WIDTH','HEIGHT')),
+                                 crop_transform,page)
+        for line in (n for n in ET.fromstring(raw).iter() if local(n)=='TextLine'):
+            line_words = [n for n in line if local(n)=='String' and n.get('CONTENT','').strip()]
+            if not line_words:
+                continue
+            start = len(positioned)
+            for word_index, word in enumerate(line_words):
+                positioned.append({'text': word.attrib['CONTENT'], 'region': asdict(mapped(word)),
+                                   'block_index': index, 'line_index': len(lines),
+                                   'word_index': word_index, 'raw_confidence': word.get('WC')})
+            lines.append((mapped(line), range(start, len(positioned))))
+    duplicates = regional_word_duplicates(positioned) if regional_word_deduplication else {}
+
     ET.register_namespace('',NS)
     def sub(parent,tag,**attrs): return ET.SubElement(parent,'{'+NS+'}'+tag,{k:str(v) for k,v in attrs.items()})
     root=ET.Element('{'+NS+'}alto',SCHEMAVERSION='4.4')
@@ -182,27 +232,25 @@ def compose(page,transform,blocks,readings,order,annotation=None,text_scope=None
         return dict(zip(('HPOS','VPOS','WIDTH','HEIGHT'),
                         (round(r.x*transform.width,3),round(r.y*transform.height,3),
                          round(r.width*transform.width,3),round(r.height*transform.height,3))))
-    def local(node):return node.tag.rsplit('}',1)[-1]
     words=[]; text_blocks=[]
     for index in order:
-        block=blocks[index]; raw,crop_transform,origin=readings[index]
+        block=blocks[index]; origin=readings[index][2]
         bid=f'block-{index}'
         sub(ordered,'ElementRef',ID=f'order-{index}',REF=bid)
         b=sub(space,'TextBlock',ID=bid,**coords(Region(**block['region'])))
         lines=[]
-        for line in (n for n in ET.fromstring(raw).iter() if local(n)=='TextLine'):
-            line_words=[n for n in line if local(n)=='String' and n.get('CONTENT','').strip()]
+        for lr, positions in crop_lines[index]:
+            line_words = [positioned[i] for i in positions if i not in duplicates]
             if not line_words: continue
-            def mapped(n):return source_region(tuple(float(n.attrib[k]) for k in ('HPOS','VPOS','WIDTH','HEIGHT')),crop_transform,page)
-            lid=f'{bid}-line-{len(lines)}'; lr=mapped(line)
+            lid=f'{bid}-line-{len(lines)}'
             l=sub(b,'TextLine',ID=lid,**coords(lr)); values=[]
             for wi,word in enumerate(line_words):
-                wr=mapped(word); text=word.attrib['CONTENT'];values.append(text)
-                attrs={'CONTENT':text,**({'WC':word.attrib['WC']} if 'WC' in word.attrib else {})}
-                sub(l,'String',ID=f'{lid}-word-{wi}',**coords(wr),**attrs)
-                words.append({'text':text,'region':asdict(wr),
+                text=word['text']; confidence=word['raw_confidence']; values.append(text)
+                attrs={'CONTENT':text,**({'WC':confidence} if confidence is not None else {})}
+                sub(l,'String',ID=f'{lid}-word-{wi}',**coords(Region(**word['region'])),**attrs)
+                words.append({'text':text,'region':word['region'],
                     'block_index':index, 'line_index':len(lines), 'word_index':wi,
-                    'confidence':float(word.attrib['WC']) if 'WC' in word.attrib else None})
+                    'confidence':float(confidence) if confidence is not None else None})
             lines.append({'text':' '.join(values),'region':asdict(lr)})
         text_blocks.append({'index':index,'label':block['label'],'region':block['region'],'lines':lines,
                             'text':'\n'.join(l['text'] for l in lines),'ocr_origin':origin})
@@ -214,6 +262,18 @@ def compose(page,transform,blocks,readings,order,annotation=None,text_scope=None
              'reading_order_basis':'explicit annotation' if annotation else 'geometric proposal; unreviewed',
              'annotation':annotation or {},'coverage':{'detected_text_blocks':len(order),
                  'nonempty_text_blocks':sum(bool(b['text']) for b in text_blocks), 'full_page_accuracy_qualified':False}}
+    if regional_word_deduplication:
+        def crop_position(word):
+            return {key: word[key] for key in ('block_index', 'line_index', 'word_index')}
+        feature['regional_word_deduplication'] = {
+            'method': regional_word_deduplication,
+            'suppressed_words': [
+                {'text': positioned[i]['text'], 'region': positioned[i]['region'],
+                 'ocr_position': crop_position(positioned[i]),
+                 'duplicate_of_ocr_position': crop_position(positioned[prior])}
+                for i, prior in duplicates.items()
+            ],
+        }
     if text_scope is not None:
         feature['text_scope']=text_scope
         feature['unassembled_parts']=text_selection(blocks,text_scope)[1]
@@ -222,9 +282,11 @@ def compose(page,transform,blocks,readings,order,annotation=None,text_scope=None
 
 
 def extract(page,transform,roots,recipe,work,key):
-    settings=recipe.record()['parameters']['settings']
-    blocks,readings,annotation=inputs(roots,work,page,settings,recipe.record()['parameters'].get('ocr_profile'))
-    raw,words,feature=compose(page,transform,blocks,readings,settings['block_order'],annotation,settings.get('text_scope'))
+    parameters=recipe.record()['parameters']
+    settings=parameters['settings']
+    blocks,readings,annotation=inputs(roots,work,page,settings,parameters.get('ocr_profile'))
+    raw,words,feature=compose(page,transform,blocks,readings,settings['block_order'],annotation,settings.get('text_scope'),
+                              regional_word_deduplication=parameters.get('regional_word_deduplication'))
     if settings.get('order_method'):
         feature['reading_order_basis']='horizontal-first whitespace cuts between coherent regions; unreviewed'
         feature['order_method']=settings['order_method']

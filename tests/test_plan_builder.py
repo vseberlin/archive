@@ -101,6 +101,58 @@ class PlanBuilderTests(unittest.TestCase):
         self.assertEqual(plan['tasks'][0]['extractor'], 'object-regions')
         self.assertEqual(plan['tasks'][0]['settings']['model'], bundle)
 
+    def test_multiscale_photo_plan_covers_edges_and_keeps_whole_view(self):
+        model = {'root': 'archive', 'path': 'weights', 'size_bytes': 0, 'mtime_ns': 0,
+                 'unit': 'models', 'object_id': 'clip', 'representation': 'weights', 'sha256': 'a' * 64}
+        manifest = self.run_cli(self.spec(material='photo', record_keys=['REC-IMG'], extractors=['visual'],
+                                          models={'visual': model}, visual_multiscale=True))
+        tasks = load_plan(self.work / manifest['shards'][0]['name'])['tasks']
+        self.assertEqual(len(tasks), 10)
+        self.assertNotIn('region', tasks[0])
+        self.assertTrue(all(task['settings']['view_geometry'] for task in tasks))
+        self.assertEqual([(t['region']['x'], t['region']['y']) for t in tasks[1:]],
+                         [(x, y) for y in (0, .25, .5) for x in (0, .25, .5)])
+        self.assertTrue(all((t['region']['width'], t['region']['height']) == (.5, .5) for t in tasks[1:]))
+
+    def test_dinov3_and_openclip_plan_the_same_tiles_with_separate_weights(self):
+        model = {'root': 'archive', 'path': 'weights', 'size_bytes': 0, 'mtime_ns': 0,
+                 'unit': 'models', 'object_id': 'clip', 'representation': 'weights', 'sha256': 'a' * 64}
+        dino = {**model, 'object_id': 'dino', 'path': 'dino-weights', 'sha256': 'b' * 64}
+        args = dict(material='photo', record_keys=['REC-IMG'], extractors=['visual', 'dinov3'],
+                    visual_multiscale=True)
+        with self.assertRaisesRegex(ValueError, 'models.dinov3'):
+            self.run_cli(self.spec(**args, models={'visual': model}))
+        manifest = self.run_cli(self.spec(**args, models={'visual': model, 'dinov3': dino}))
+        tasks = load_plan(self.work / manifest['shards'][0]['name'])['tasks']
+        clip_tasks = [t for t in tasks if t['extractor'] == 'visual']
+        dino_tasks = [t for t in tasks if t['extractor'] == 'dinov3']
+        self.assertEqual(len(dino_tasks), 10)
+        self.assertEqual([t.get('region') for t in dino_tasks], [t.get('region') for t in clip_tasks])
+        self.assertTrue(all(t['settings']['model'] == dino for t in dino_tasks))
+
+    def test_tiny_visual_tiles_omit_duplicate_rounded_extents(self):
+        from types import SimpleNamespace
+        from archive_research.plan_builder import visual_tiles
+        self.assertEqual(list(visual_tiles(SimpleNamespace(width=1, height=1, units='pixels'))), [])
+
+    def test_visual_frame_maps_padded_rotated_odd_crop_to_source(self):
+        from types import SimpleNamespace
+        from PIL import Image, ImageOps
+        from archive_research.contracts import Transform
+        from archive_research.extractors.visual_features import view_geometry
+        page = SimpleNamespace(width=113, height=149, units='pixels')
+        frame = view_geometry(page, Transform(51, 77, (0, 1, 3, -1, 0, 131)), 224)
+        with Image.new('RGB', (51, 77), 'white') as photo:
+            rendered = ImageOps.pad(photo, (224, 224), color='black')
+            self.assertEqual(frame['encoder_content_xyxy'], list(rendered.getbbox()))
+        a, b, c, d, e, f = frame['encoder_to_source']
+        left, top, right, bottom = frame['encoder_content_xyxy']
+        for (x, y), (sx, sy) in [((left, top), (3, 131)), ((right, bottom), (80, 80))]:
+            self.assertAlmostEqual(a*x + b*y + c, sx)
+            self.assertAlmostEqual(d*x + e*y + f, sy)
+        for value, expected in zip(frame['source_box_xyxy'], [3, 80, 80, 131]):
+            self.assertAlmostEqual(value, expected)
+
     def test_pages_exclusions_and_shards(self):
         manifest = self.run_cli(self.spec(shard_size=2))
         reasons = {e['record_key']: e['reason'] for e in manifest['excluded']}

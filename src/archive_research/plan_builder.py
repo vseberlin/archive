@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 import re
 
-from .contracts import Source, encoded, require
+from .contracts import Region, Source, encoded, require
 from .storage import lock, target, write_json
 
 FORMAT = 'archive-research-plan-spec-1'
@@ -28,11 +28,11 @@ DEFAULT_EXTRACTORS = {
     'rd_reports': ['pdf-text', 'ocr', 'document-layout'],
     'photo': ['visual', 'faces'],
 }
-MODEL_FOR = {'document-layout': 'layout', 'visual': 'visual', 'faces': 'faces', 'object-regions': 'object-regions'}
+MODEL_FOR = {'document-layout': 'layout', 'visual': 'visual', 'dinov3': 'dinov3', 'faces': 'faces', 'object-regions': 'object-regions'}
 SPEC_KEYS = {'format', 'metadata_adopted', 'root', 'unit', 'identity_namespace', 'material',
              'output_prefix'}
 OPTIONAL_KEYS = {'record_keys', 'extractors', 'models', 'languages', 'roles',
-                 'surrogate_fallback', 'shard_size', 'max_pages_per_member'}
+                 'surrogate_fallback', 'shard_size', 'max_pages_per_member', 'visual_multiscale'}
 
 
 def file_kind(path):
@@ -58,10 +58,13 @@ def load_spec(value):
             'max_pages_per_member': 2000, **value}
     allowed = set(DEFAULT_EXTRACTORS[spec['material']])
     if spec['material'] == 'photo':
-        allowed.add('object-regions')
+        allowed.update(('object-regions', 'sift-features', 'dinov3'))
     require(spec['extractors'] and set(spec['extractors']) <= allowed and
             len(set(spec['extractors'])) == len(spec['extractors']),
             'Extractors must be a distinct subset of ' + ', '.join(sorted(allowed)))
+    if 'visual_multiscale' in spec:
+        require(type(spec['visual_multiscale']) is bool and {'visual', 'dinov3'}.intersection(spec['extractors']),
+                'visual_multiscale requires a boolean and the visual or dinov3 extractor')
     require(set(spec['roles']) <= set(ROLES) and spec['roles'], 'Unknown source role')
     require(type(spec['shard_size']) is int and 1 <= spec['shard_size'] <= 5000, 'Shard size outside 1–5000')
     require(type(spec['max_pages_per_member']) is int and spec['max_pages_per_member'] >= 1, 'Invalid page bound')
@@ -81,6 +84,8 @@ def load_spec(value):
     for extractor in spec['extractors']:
         if extractor == 'visual':
             require('visual' in models, 'Visual extraction needs models.visual')
+        if extractor == 'dinov3':
+            require('dinov3' in models, 'DINOv3 extraction needs models.dinov3')
         if extractor == 'object-regions':
             require(extractor in models, 'Object detection needs models.object-regions')
     prefix = spec['output_prefix']
@@ -127,6 +132,23 @@ def member_pages(roots, member, limit):
     return [inspect_page(roots, member.source, member.position, kind, i) for i in indices]
 
 
+def visual_tiles(page):
+    """Half-frame tiles with a quarter-frame stride, including both outer edges."""
+    import math
+    seen = {(0, 0, page.width, page.height)}
+    for row, y in enumerate((0., .25, .5)):
+        for column, x in enumerate((0., .25, .5)):
+            region = Region(x, y, .5, .5)
+            # For tiny raster pages, outward rounding may produce the same crop twice.
+            if page.units == 'pixels':
+                box = (math.floor(x * page.width), math.floor(y * page.height),
+                       math.ceil((x + .5) * page.width), math.ceil((y + .5) * page.height))
+                if box in seen:
+                    continue
+                seen.add(box)
+            yield f'tile-{row + 1}-{column + 1}', region
+
+
 def page_tasks(spec, record_key, page):
     material, models = spec['material'], spec['models']
     base = f'{record_key}/m{page.member}/{page.kind}{page.index}'
@@ -148,7 +170,13 @@ def page_tasks(spec, record_key, page):
             task['settings'] = settings
         if profile and extractor in ('pdf-text', 'ocr', 'document-layout'):
             task['ocr_profile'] = profile
-        tasks.append(task)
+        if extractor in ('visual','dinov3') and spec.get('visual_multiscale'):
+            settings['view_geometry'] = True
+            tasks.append(task)
+            for label, region in visual_tiles(page):
+                tasks.append({**task, 'id': f"{task['id']}/{label}", 'region': asdict(region)})
+        else:
+            tasks.append(task)
     return tasks, skipped
 
 

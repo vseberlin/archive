@@ -148,6 +148,7 @@ def extraction_citation(request, key):
     try:
         roots, row, revision = extraction.lookup(key, request.GET.get('revision'))
         word, region = extraction.word_region(row, int(request.GET['word'])) if 'word' in request.GET else (None, None)
+        passage, passage_regions = extraction.search_passage(row, request.GET.get('passage')) if word is None else ([], [])
         source_path = roots.source(row['result'].page.source)
         cases = [case for case in checked_cases() if any(
             all(view.get('source', {}).get(field) == row['page']['source'][field]
@@ -156,7 +157,8 @@ def extraction_citation(request, key):
             view.get('page_sequence') == (row['page']['index'] if row['page']['kind'] == 'pdf' else 1)
             for view in case.payload['views'] if view.get('source'))]
         return render(request, 'research_web/extraction_citation.html', {
-            'row': row, 'revision': revision, 'word': word, 'region': region, 'cases': cases})
+            'row': row, 'revision': revision, 'word': word, 'region': region, 'passage': passage,
+            'passage_regions': passage_regions, 'regions': [region] if region else passage_regions, 'cases': cases})
     except (OSError, ValueError, KeyError, TypeError) as error:
         return unavailable(request, error)
 
@@ -293,7 +295,9 @@ def index(request):
         real = [c for c in all_cases if not c.payload['synthetic']]
         show_demo = request.GET.get('demo') == '1'
         visible = [c for c in all_cases if c.payload['synthetic']] if show_demo else (real or all_cases)
-        return render(request, 'research_web/index.html', {'cases': visible, 'real_count': len(real), 'show_demo': show_demo})
+        return render(request, 'research_web/index.html', {'cases': visible, 'real_count': len(real), 'show_demo': show_demo,
+            'newspaper_evaluation': not show_demo and bool(settings.PROJECT.get('newspaper_evaluation_packet')),
+            'roof_trace_evaluation': not show_demo and bool(os.environ.get('ARCHIVE_ROOF_TRACE_PACKET'))})
     except (ReviewError, OSError, ValueError, KeyError, TypeError) as error:
         return unavailable(request, error)
 

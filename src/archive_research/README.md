@@ -443,7 +443,13 @@ order, missing witnesses, size disagreement, unsupported files or more than
 profiles) or `photo` (`visual`, optional `faces`; no OCR profile). Default
 extractors per material can be narrowed with `extractors`. A model-bound extractor
 without its optional model is skipped and reported. Selecting `visual` requires
-`models.visual`. A detector-only photo plan selects `object-regions` and supplies
+`models.visual`. Set `"visual_multiscale": true` to plan one whole view and up to nine
+half-width, half-height tiles with 50% overlap between adjacent tiles. Each view
+has its own ordinary visual receipt and can be selected for the existing index
+and search. The region is defined before encoder resizing. Its `view_geometry`
+records the rounded source bounds, source fraction, occupied encoder rectangle
+and pixel-edge affine map back to the page. Padding falls outside that rectangle.
+A detector-only photo plan selects `object-regions` and supplies
 `models.object-regions`.
 `roles` defaults to `preservation_master`, with surrogates used only for records
 without a master (`surrogate_fallback`). One recipe per distinct
@@ -544,6 +550,48 @@ The pilot's optional `research_packet = "local-packet.json"` project setting
 selects a flat filename under the configured extraction `artifacts` root.
 `/research/packet/` presents it read-only with original-source links and source
 regions. It never runs extraction, submits an assessment or saves a review.
+
+## DINOv3 whole-image and region vectors
+
+Select `dinov3` in a photo plan and supply `models.dinov3` with the source and SHA-256
+of the local `timm/vit_small_patch16_dinov3.lvd1689m` safetensors checkpoint. The
+extractor accepts the whole prepared image or an explicit source region. The
+existing `visual_multiscale` setting can apply the same tile regions to DINOv3
+and OpenCLIP. Figure crops can carry a verified layout receipt as their origin.
+
+Each view produces a 384-component unit vector from the CLS token. The image
+is letterboxed at 256 pixels with ImageNet normalization and runs on CPU. A
+receipt records the occupied encoder rectangle and its transform to the source.
+Image search compares vectors within their own encoder, weight and preprocessing
+space. OpenCLIP supplies the text-to-image path. The bounded DINOv3 recipe
+stores image vectors only. [Checkpoint and model card](https://huggingface.co/timm/vit_small_patch16_dinov3.lvd1689m)
+
+## Standalone SIFT features
+
+Select `sift-features` explicitly in a photo catalogue plan or an extraction task.
+The task supports a full page, a specified frame or a normalized source region.
+The default direct-orientation proxy has a maximum edge of 1,600 pixels. Set
+`settings.proxy_edge` to an integer from 256 to 4,096 to change the limit.
+The pilot used 800 pixels for printed halftone crops and 1,600 for the originals.
+
+Each complete receipt binds a compressed NPZ with `points` (N × 2), `descriptors`
+(N × 128) and `shape` (height, width). The first two arrays use float32.
+A featureless image completes with zero rows. The receipt records the proxy
+and prepared sizes in width–height order. Its six `processed_to_source`
+coefficients map OpenCV keypoint centers to the page's original top-left edge
+coordinate system, in source pixels or PDF points, through crop and rotation.
+
+Compare two existing receipts with the standard mutual SIFT match and RANSAC checks.
+
+```bash
+archive-research sift-match --roots roots.toml --source-key "$printed_crop_key" --target-key "$original_key"
+```
+
+The command checks the selected receipts and the two descriptor artifact hashes.
+It can run with only the work root available. Its homography maps source proxy
+coordinates to target proxy coordinates. Both source transforms and artifact
+hashes accompany the result. The legacy verifier uses the same array codec and
+matcher, with its existing stamped cache and preprocessing rules.
 
 ## Local visual features, PDF layout and bounded retrieval
 

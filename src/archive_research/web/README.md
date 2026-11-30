@@ -469,3 +469,19 @@ review/correction/export/restart flow were verified in an isolated cache runtime
 This is technical portability evidence on one workstation, not a second human's
 usability result or verification on different hardware. Real sample clearance,
 curator outcomes and independent operator/machine acceptance remain required.
+
+## Newspaper caption evaluation
+
+The homepage links to the configured, hash-verified blind evaluation packet when the project supplies one.
+
+## Roof tracing evaluation
+
+Set `ARCHIVE_ROOF_TRACE_PACKET` to an explicitly prepared manifest under the private trial’s `inputs` directory before launching the workbench. Open **Roof trace evaluation** on the homepage. The packet pairs a practice photograph with a different photograph for an independent reading.
+
+Click along the visible edge, adding corners around vertical chimney sides. Use **Mark hidden span** between the two points where the edge disappears and reappears. It also supports an obstruction at either end. **Start separate span** starts another section without scoring the space between. Ctrl+wheel zooms at the pointer. Shift+drag pans. Drag a vertex to correct it or choose **Undo**. Drafts are kept in this browser profile. **Save human trace** writes the first completed reference to a source-bound JSON file in the trial’s `outputs` directory. The saved reference reopens from disk. **Reveal prediction** then compares it with the frozen extractor output. The fresh case requires its own saved reference.
+
+Comparison measures the arc length of the human’s visible lines within or beyond the tolerance, and the horizontal width of predicted edges across explicitly marked hidden spans. Mean distance samples along the human line and uses the nearest predicted edge in native pixels. The comparison highlights out-of-tolerance and hidden-span claims. Selecting a mismatch zooms to its image location.
+
+Each manifest case specifies its id, role, title, native width and height, tolerance in native pixels, Master SHA-256, and the flat names and SHA-256 digests of its prepared full-size JPEG and frozen profile JSON. Use `python -m archive_research.web.roof_trace_profile MASK NATIVE_WIDTH NATIVE_HEIGHT PROFILE_JSON` in the existing image-processing environment to prepare the sky-facing profile of a registered, full-frame binary mask. The web request only needs the prepared files.
+
+For a focused follow-up on a reviewed practice photograph, set `ARCHIVE_ROOF_TRACE_OCCLUSION` to its case id at launch. The additional case accepts a separate pair of endpoints for each hidden span and reports the horizontal width claimed by the frozen prediction within their union. Reappearing roof between pairs is excluded from that measurement. Its case id and receipt name use the suffix `-hidden`. Existing references retain their original bindings.

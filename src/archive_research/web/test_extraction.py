@@ -1,8 +1,10 @@
 """Read-only search/citation behavior on prepared synthetic extraction receipts."""
 from dataclasses import asdict
 import hashlib
+from html import unescape
 import json
 from pathlib import Path
+import re
 import shutil
 import tempfile
 from unittest.mock import patch
@@ -63,6 +65,11 @@ class ExtractionTests(TestCase):
         self.assertEqual(response.status_code,200)
         return response.context['revision']
 
+    def first_evidence_link(self, response):
+        match = re.search(r'href="([^"]+)">Inspect source evidence</a>', response.content.decode())
+        self.assertIsNotNone(match)
+        return unescape(match.group(1))
+
     def test_login_staff_and_read_only_requests(self):
         for path in ['/research/',f'/research/pages/{self.key}/',f'/research/media/{self.key}/',f'/research/sources/{self.key}/']:
             self.assertEqual(Client().get(path).status_code,302)
@@ -91,14 +98,70 @@ class ExtractionTests(TestCase):
             with patch('archive_research.receipts.read_current', side_effect=AssertionError('query reopens corpus')):
                 response = self.client.get('/research/?q=ALPHA')
             self.assertContains(response, 'ALPHA')
-            revision = response.context['revision']
-            self.assertEqual(self.client.get(f'/research/pages/{self.key}/?revision={revision}').status_code, 200)
+            evidence_url = self.first_evidence_link(response)
+            citation = self.client.get(evidence_url)
+            self.assertContains(citation, '<mark>ALPHA</mark>')
+            self.assertContains(citation, 'class="citation-region"', count=1)
+            self.assertContains(citation, 'left:10.000%')
             path = self.output/(self.key+'.json')
             row = json.loads(path.read_text());row['words'][0]['text'] = 'changed'
             path.write_text(json.dumps(row))
             self.assertContains(self.client.get('/research/?q=ALPHA'), 'ALPHA')
-            self.assertEqual(self.client.get(f'/research/pages/{self.key}/?revision={revision}').status_code, 409)
+            self.assertEqual(self.client.get(evidence_url).status_code, 409)
         self.assertEqual((self.root/'records/assertions.jsonl').read_bytes(), self.history)
+
+    def test_aggregate_passage_reopens_occurrences_in_the_ranked_snippet(self):
+        from archive_research import Recipe, Roots
+        from archive_research.search_projection import build_projection
+
+        receipt = json.loads((self.output / (self.key + '.json')).read_text())
+        recipe = Recipe.create('ocr', '1', coverage={'page': 14})
+        key = recipe.cache_key(self.page)
+        receipt['result']['recipe'] = recipe.record()
+        receipt['words'] = []
+        blocks = []
+        for block_index, lines in enumerate([[('ALPHA', 'x' * 510)], [('BETA', 'ALPHA', 'ALPHA', 'ge-'), ('trennt',)]]):
+            block = {'index': block_index, 'region': {'x': .1, 'y': .1, 'width': .8, 'height': .7}, 'lines': []}
+            for line_index, words in enumerate(lines):
+                top = .1 + .3 * block_index + .12 * line_index
+                line_box = {'x': .1, 'y': top, 'width': .8, 'height': .07}
+                block['lines'].append({'text': ' '.join(words), 'region': line_box})
+                for word_index, word in enumerate(words):
+                    box = {**line_box, 'x': .1 * (word_index + 1), 'width': .08}
+                    receipt['words'].append({'text': word, 'region': box, 'confidence': None,
+                                             'block_index': block_index, 'line_index': line_index,
+                                             'word_index': word_index})
+            block['text'] = '\n'.join(line['text'] for line in block['lines'])
+            blocks.append(block)
+        receipt['feature'] = {'text_blocks': blocks}
+        (self.output / (key + '.json')).write_text(json.dumps(receipt))
+        roots = Roots.from_toml(self.root / 'roots.toml')
+        projection = build_projection(roots, 'artifacts', {'keys': [key]})
+        (self.output / 'search-index.json').write_text(json.dumps(projection))
+
+        with override_settings(PROJECT={**settings.PROJECT, 'research_index': 'search-index.json'}):
+            response = self.client.get('/research/', {'q': 'ALPHA BETA getrennt'})
+            evidence_url = self.first_evidence_link(response)
+            self.assertTrue(evidence_url.endswith('#matched-passage'))
+            citation = self.client.get(evidence_url)
+            self.assertEqual(citation.context['passage'], ['BETA', 'ALPHA', 'ALPHA', 'ge-\ntrennt'])
+            self.assertContains(citation, 'class="citation-region"', count=5)
+            self.assertContains(citation, 'class="citation-region" id="matched-passage"', count=1)
+            self.assertNotContains(citation, 'top:10.000%')
+            self.assertContains(citation, 'top:40.000%', count=4)
+            self.assertContains(citation, 'top:52.000%')
+            explicit = self.client.get(evidence_url.partition('#')[0] + '&word=0')
+            self.assertContains(explicit, 'class="citation-region"', count=1)
+            self.assertContains(explicit, 'top:10.000%')
+            self.assertNotContains(explicit, 'Matched machine text')
+
+            identifier = self.client.get('/research/', {'q': 'report'})
+            fallback = self.client.get(self.first_evidence_link(identifier))
+            self.assertContains(fallback, '<mark>report</mark>')
+            self.assertContains(fallback, '<p id="matched-passage">')
+            self.assertContains(fallback, 'No source image position is available for this match.')
+            self.assertNotContains(fallback, 'class="citation-region"')
+            self.assertContains(fallback, 'Open bound original source')
 
     def test_prepared_citation_uses_exact_base_while_findings_await_search(self):
         from archive_research import Roots, Source

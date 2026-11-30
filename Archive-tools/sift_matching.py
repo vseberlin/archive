@@ -2,7 +2,6 @@
 from collections import Counter
 from functools import lru_cache
 import hashlib
-import io
 import json
 from pathlib import Path
 import subprocess
@@ -16,7 +15,8 @@ from archive_common import atomic_write, elements_guard, plain_file, require
 from matching import comparison_buffer, stamp
 
 
-from archive_research.sift import DEFAULTS, runtime, compare_prepared, compare_features
+from archive_research.sift import (DEFAULTS, runtime, compare_prepared, compare_features,
+                                   decode_arrays, detect_arrays, encode_arrays)
 
 def load_profile(args):
     options = ('proxy_edge', 'ratio', 'min_inliers', 'min_inlier_ratio')
@@ -89,17 +89,9 @@ class Verifier:
             require(cache.parent == cache.parent.resolve(), 'SIFT cache directory must be canonical')
             plain_file(cache)
             try:
-                with self.np.load(cache, allow_pickle=False) as data:
-                    if json.loads(str(data['metadata'])) != meta:
-                        continue
-                    points, descriptors, shape = data['points'], data['descriptors'], data['shape']
-                    if (points.ndim != 2 or points.shape[1] != 2 or descriptors.shape != (len(points), 128)
-                            or points.dtype != self.np.float32 or descriptors.dtype != self.np.float32
-                            or shape.shape != (2,) or not self.np.isfinite(points).all()
-                            or not self.np.isfinite(descriptors).all()):
-                        continue
-                    self.counts['features_reused'] += 1
-                    return points, descriptors, shape
+                arrays = decode_arrays(self.np, cache, expected_metadata=meta)
+                self.counts['features_reused'] += 1
+                return arrays
             except (OSError, ValueError, KeyError, zipfile.BadZipFile):
                 continue
         image, _ = comparison_buffer(path, self.profile['proxy_edge'], prefer_thumbnail=False)
@@ -109,18 +101,11 @@ class Verifier:
         if 'inverted' in variant:
             gray = 255 - gray
         gray = self.np.ascontiguousarray(gray)
-        keypoints, descriptors = self.detector.detectAndCompute(gray, None)
-        points = self.np.array([k.pt for k in keypoints], dtype=self.np.float32).reshape(-1, 2)
-        if descriptors is None:
-            descriptors = self.np.empty((0, 128), dtype=self.np.float32)
+        arrays = detect_arrays(self.np, self.detector, gray)
         require(stamp(path) == observed, f'SIFT input changed during extraction: {path}')
-        shape = self.np.array(gray.shape)
-        buffer = io.BytesIO()
-        self.np.savez_compressed(buffer, metadata=json.dumps(meta, sort_keys=True),
-                                 points=points, descriptors=descriptors, shape=shape)
-        atomic_write(self.directory / (key + '.npz'), buffer.getvalue())
+        atomic_write(self.directory / (key + '.npz'), encode_arrays(self.np, arrays, metadata=meta))
         self.counts['features_extracted'] += 1
-        return points, descriptors, shape
+        return arrays
 
     compare = compare_features
 

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
 from archive_research import Root,Roots,Source
-from archive_research.contracts import Page,Region,Transform
+from archive_research.contracts import Page,Recipe,Region,Transform
 from archive_research.geometry import inverse_rotation,source_region
 from archive_research.preparation import crop_prepared,inspect_page,render
 from archive_research.prepared_views import prepared_view
@@ -182,6 +182,81 @@ class DocumentTextTests(unittest.TestCase):
         blocks=[{'index':i,'label':'plain text','pixel_box':box,'score':score,'ocr_eligible':True}
                 for i,(box,score) in enumerate([([0,0,100,200],.9),([0,0,100,100],.5),([105,0,100,200],.8)])]
         self.assertEqual(text_selection(blocks),([0,2],[{'block':1,'duplicate_of':0}]))
+
+    def test_rd_assembly_removes_overlapping_crop_reading_and_preserves_other_position(self):
+        from archive_research.extractors.document_text import REGIONAL_WORD_DEDUPLICATION, extract
+        from archive_research.runner import recipe_for
+
+        source = Source('test', 'test', 'image', 'source', 'page.png', 10, 1)
+        page = Page(source, 1, 'image', 0, 200, 100)
+        transform = Transform(200, 100, (1, 0, 0, 0, 1, 0))
+        crop4 = Transform(180, 70, (1, 0, 10, 0, 1, 10))
+        crop6 = Transform(110, 50, (1, 0, 20, 0, 1, 20))
+        blocks = [{'index': i, 'label': 'plain text', 'ocr_eligible': True, 'score': .9,
+                   'pixel_box': [10, 10, 180, 70],
+                   'region': asdict(source_region((0, 0, crop.width, crop.height), crop, page))}
+                  for i, crop in enumerate([crop4] * 6 + [crop6])]
+        organization = [('VER', 0, 12), ('Werk', 16, 17), ('für', 37, 12), ('Fernsehelektronik', 53, 45)]
+
+        def reading(lines):
+            root = ET.Element('alto')
+            for x, y, tokens in lines:
+                line = ET.SubElement(root, 'TextLine', HPOS=str(x), VPOS=str(y), WIDTH='100', HEIGHT='8')
+                for token, offset, width in tokens:
+                    ET.SubElement(line, 'String', CONTENT=token, HPOS=str(x + offset),
+                                  VPOS=str(y), WIDTH=str(width), HEIGHT='8', WC='.9')
+            return ET.tostring(root)
+
+        readings = {
+            4: (reading([(15, 15, organization)]), crop4, {'key': '4'}),
+            6: (reading([(5, 5.3, organization), (5, 25, organization), (5, 38, [('08/006', 0, 20)])]),
+                crop6, {'key': '6'}),
+        }
+        task = {'extractor': 'document-text', 'settings': {'layout_origin': {},
+                'ocr_origins': [{}, {}], 'block_order': [4, 6], 'order_method': 'geometric-cuts-v1'}}
+        baseline_recipe = recipe_for(task)
+        rd_recipe = recipe_for({**task, 'ocr_profile': {'name': 'rd_reports', 'version': 1}})
+        self.assertEqual(baseline_recipe.version, '2')
+        self.assertEqual(rd_recipe.version, '3')
+        old_parameters = rd_recipe.record()['parameters']
+        del old_parameters['regional_word_deduplication']
+        prior_rd_recipe = Recipe.create('document-text', '2', **old_parameters)
+        self.assertNotEqual(prior_rd_recipe.cache_key(page), rd_recipe.cache_key(page))
+        with patch('archive_research.extractors.document_text.inputs', return_value=(blocks, readings, {})):
+            _, baseline, baseline_feature, _ = extract(page, transform, None, baseline_recipe, None, 'test')
+            raw, words, feature, _ = extract(page, transform, None, rd_recipe, None, 'test')
+
+        organization_text = 'VER Werk für Fernsehelektronik'
+        expected_text = [token for token, _, _ in organization] * 2 + ['08/006']
+        self.assertEqual(len(baseline), 13)
+        self.assertNotIn('regional_word_deduplication', baseline_feature)
+        self.assertEqual([word['text'] for word in words], expected_text)
+        self.assertEqual([(word['block_index'], word['line_index'], word['word_index']) for word in words],
+                         [(4, 0, i) for i in range(4)] + [(6, 0, i) for i in range(4)] + [(6, 1, 0)])
+        self.assertEqual([node.get('CONTENT') for node in ET.fromstring(raw).iter('{'+NS+'}String')], expected_text)
+        self.assertEqual([block['text'] for block in feature['text_blocks']],
+                         [organization_text, organization_text + '\n08/006'])
+        self.assertEqual(feature['block_order'], [4, 6])
+        duplicate_report = feature['regional_word_deduplication']
+        self.assertEqual(duplicate_report['method'], REGIONAL_WORD_DEDUPLICATION)
+        self.assertEqual([(item['text'], item['ocr_position'], item['duplicate_of_ocr_position'])
+                          for item in duplicate_report['suppressed_words']],
+                         [(token, {'block_index': 6, 'line_index': 0, 'word_index': i},
+                           {'block_index': 4, 'line_index': 0, 'word_index': i})
+                          for i, (token, _, _) in enumerate(organization)])
+
+    def test_regional_word_duplicates_require_exact_words_from_distinct_crops(self):
+        from archive_research.extractors.document_text import regional_word_duplicates
+
+        box = {'x': .1, 'y': .2, 'width': .1, 'height': .02}
+        words = [
+            {'text': 'VER', 'block_index': 4, 'region': box},
+            {'text': 'VER', 'block_index': 4, 'region': box},
+            {'text': 'VEB', 'block_index': 6, 'region': box},
+            {'text': 'VER', 'block_index': 6, 'region': {**box, 'x': .17}},
+            {'text': 'VER', 'block_index': 6, 'region': {**box, 'y': .201}},
+        ]
+        self.assertEqual(regional_word_duplicates(words), {4: 0})
 
     def test_table_text_is_retained_and_illustration_noise_is_accounted_for(self):
         blocks=[{'index':i,'label':label,'pixel_box':box,'score':score,'ocr_eligible':eligible}

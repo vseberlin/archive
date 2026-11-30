@@ -1,8 +1,11 @@
 """Prepared-image SIFT geometry shared by installed and legacy callers."""
 import hashlib
 import io
+import json
 import subprocess
 import sys
+from types import SimpleNamespace
+from zipfile import BadZipFile
 from .common import require
 
 DEFAULTS = {'proxy_edge': 1600, 'max_features': 2000, 'ratio': 0.7,
@@ -11,19 +14,74 @@ DEFAULTS = {'proxy_edge': 1600, 'max_features': 2000, 'ratio': 0.7,
             'variants': ['direct', 'inverted', 'mirrored', 'mirrored_inverted']}
 
 
-def runtime():
+def _runtime(code):
     # Probe native libraries out of process so missing/incompatible wheels produce
     # a normal preparation failure, even when a native import raises SIGILL.
-    code = ('import cv2 as cv, numpy as np; '
-            'cv.SIFT_create().detectAndCompute(np.zeros((32,32),np.uint8),None); '
-            'print(cv.__version__)')
-    probe = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, timeout=30)
+    imports = 'import cv2 as cv, numpy as np; '
+    probe = subprocess.run([sys.executable, '-B', '-c', imports + code], capture_output=True, text=True, timeout=30)
     require(probe.returncode == 0,
             f'SIFT runtime check failed (exit {probe.returncode}); use a compatible OpenCV environment. '
             + probe.stderr[-1200:])
     import cv2
     import numpy
     return cv2, numpy
+
+
+def runtime():
+    return _runtime('cv.SIFT_create().detectAndCompute(np.zeros((32,32),np.uint8),None)')
+
+
+def matching_runtime():
+    """Check the native imports without running SIFT feature detection."""
+    return _runtime('cv.FlannBasedMatcher(dict(algorithm=1, trees=5), dict(checks=64))')
+
+
+def detect_arrays(np, detector, pixels):
+    keypoints, descriptors = detector.detectAndCompute(pixels, None)
+    points = np.array([keypoint.pt for keypoint in keypoints], dtype=np.float32).reshape(-1, 2)
+    if descriptors is None:
+        descriptors = np.empty((0, 128), dtype=np.float32)
+    return points, descriptors, np.array(pixels.shape)
+
+
+def prepared_features(np, detector, image, proxy_edge):
+    from PIL import Image
+    with image.convert('L') as gray:
+        gray.thumbnail((proxy_edge, proxy_edge), Image.Resampling.BICUBIC)
+        return detect_arrays(np, detector, np.asarray(gray))
+
+
+def encode_arrays(np, features, *, metadata=None):
+    points, descriptors, shape = features
+    entries = {'points': points, 'descriptors': descriptors, 'shape': shape}
+    if metadata is not None:
+        entries['metadata'] = json.dumps(metadata, sort_keys=True)
+    output = io.BytesIO()
+    np.savez_compressed(output, **entries)
+    return output.getvalue()
+
+
+def decode_arrays(np, source, *, expected_metadata=None, max_edge=None):
+    """Read the common SIFT array format without loading pickled data."""
+    if isinstance(source, bytes):
+        source = io.BytesIO(source)
+    try:
+        with np.load(source, allow_pickle=False) as data:
+            required = {'points', 'descriptors', 'shape'}
+            require(required <= set(data.files) <= required | {'metadata'}, 'Unexpected SIFT array fields')
+            if expected_metadata is not None:
+                require(json.loads(str(data['metadata'])) == expected_metadata, 'SIFT cache metadata changed')
+            points, descriptors, shape = (data[key] for key in ('points', 'descriptors', 'shape'))
+    except (AttributeError, BadZipFile, EOFError, KeyError, OSError, TypeError) as error:
+        raise ValueError('Unreadable SIFT arrays') from error
+    require(points.dtype == np.float32 and points.ndim == 2 and points.shape[1] == 2 and
+            descriptors.dtype == np.float32 and descriptors.shape == (len(points), 128) and
+            shape.shape == (2,) and np.issubdtype(shape.dtype, np.integer) and
+            (shape > 0).all(), 'Invalid SIFT array dimensions or types')
+    require(max_edge is None or int(max(shape)) <= max_edge, 'SIFT proxy dimensions exceed recipe')
+    require(np.isfinite(points).all() and np.isfinite(descriptors).all(), 'Non-finite SIFT arrays')
+    return points, descriptors, shape
+
 
 def compare_features(self, source, target):
     cv, np, profile = self.cv, self.np, self.profile
@@ -84,7 +142,6 @@ def compare_prepared(source_bytes, target_bytes):
     uses direct orientation only; a failure is not evidence of different sites.
     """
     from PIL import Image
-    from types import SimpleNamespace
     cv, np = runtime()
     cv.setNumThreads(2)
     profile = {**DEFAULTS, 'variants': ['direct']}
@@ -92,14 +149,7 @@ def compare_prepared(source_bytes, target_bytes):
 
     def features(data):
         with Image.open(io.BytesIO(data)) as image:
-            gray = image.convert('L')
-            gray.thumbnail((profile['proxy_edge'], profile['proxy_edge']))
-            pixels = np.asarray(gray)
-            keypoints, descriptors = detector.detectAndCompute(pixels, None)
-            points = np.array([k.pt for k in keypoints], dtype=np.float32).reshape(-1, 2)
-            if descriptors is None:
-                descriptors = np.empty((0, 128), dtype=np.float32)
-            return points, descriptors, np.array(pixels.shape)
+            return prepared_features(np, detector, image, profile['proxy_edge'])
 
     result = compare_features(SimpleNamespace(cv=cv, np=np, profile=profile),
                               features(source_bytes), features(target_bytes))

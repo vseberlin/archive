@@ -35,6 +35,9 @@ class ReferenceIntegrationTests(unittest.TestCase):
         a=recipe_for({'settings':{'model':asdict(model)}})
         b=recipe_for({'settings':{'model':asdict(replace(model,sha256='b'*64))}})
         c=recipe_for({'settings':{'model':asdict(model),'framing':'center'}})
+        mapped = recipe_for({'settings': {'model': asdict(model), 'view_geometry': True}})
+        self.assertNotEqual(a, mapped)
+        self.assertEqual(space_id(a), space_id(mapped))
         self.assertEqual(len({space_id(x) for x in (a,b,c)}),3)
         self.assertEqual(a.record()['parameters']['preprocessing']['crop'],'letterbox')
 

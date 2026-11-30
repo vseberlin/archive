@@ -6,6 +6,8 @@ and object records through positioned text, visual comparisons and cited evidenc
 Selected evidence can be prepared for multimodal OpenAI assessment, then reviewed
 in a local Django workbench. Machine findings remain proposals until reviewed.
 
+The [extractor benchmark report](docs/extractor-benchmarks-2026-11-30.md) covers test conditions, measured results and scan readiness through 30 November 2026.
+
 This repository contains the application source, tests, usage guides,
 and retained reconciliation/accession tools. Archive holdings, private research
 results, accounts and runtime databases live outside the repository.

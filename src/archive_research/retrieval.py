@@ -23,7 +23,7 @@ def build_index(roots, work, keys):
                    'region':asdict(result.region) if result.region else None,
                    'extractor':result.recipe.extractor,'text':' '.join(w['text'] for w in row['words']),
                    'vector':None,'space':None}
-            if result.recipe.extractor=='visual':
+            if result.recipe.extractor in ('visual', 'dinov3'):
                 raw=next(a for a in result.artifacts if a.kind=='normalized-visual-embedding')
                 feature=json.loads(roots.artifact(raw).read_text())
                 require(feature==row['feature'],'Visual receipt differs from feature artifact')

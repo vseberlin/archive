@@ -132,8 +132,12 @@ class PartIntegrationTests(unittest.TestCase):
         task=plan['tasks'][1]
         recipe=SimpleNamespace(record=lambda:{'parameters':{'settings':task['settings']}})
         validate_inputs(self.roots,'artifacts',task,recipe)
+        from archive_research.extractors.dinov3 import validate_inputs as validate_dinov3
+        validate_dinov3(self.roots,'artifacts',task,recipe)
         task['region']={**task['region'],'x':.2}
         with self.assertRaisesRegex(ValueError,'crop differs'):validate_inputs(self.roots,'artifacts',task,recipe)
+        with self.assertRaisesRegex(ValueError, 'crop differs'):
+            validate_dinov3(self.roots,'artifacts',task,recipe)
         task['settings']['region_origin']['block']=0
         with self.assertRaisesRegex(ValueError,'not a figure'):validate_inputs(self.roots,'artifacts',task,recipe)
         task['settings']['region_origin']['block']=1

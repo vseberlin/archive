@@ -19,9 +19,9 @@ class RetrievalTests(unittest.TestCase):
     receipt=fixtures.EvidenceTests.receipt
     item=fixtures.EvidenceTests.item
 
-    def feature(self,object_id,vector,model='a'*64):
+    def feature(self,object_id,vector,model='a'*64,extractor='visual'):
         page=replace(self.page,source=replace(self.page.source,object_id=object_id))
-        recipe=Recipe.create('visual','1',encoder='synthetic',dimensions=2,
+        recipe=Recipe.create(extractor,'1',encoder=extractor+'-synthetic',dimensions=2,
                              preprocessing={'synthetic':True},dependencies={},settings={'model':{'sha256':model}})
         key=recipe.cache_key(page);image=self.output/(key+'.png')
         image.write_bytes((self.input/'synthetic.png').read_bytes())
@@ -42,6 +42,18 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual([h['target'] for h in result['hits']],[a,b])
         self.assertEqual(result['incompatible_space'],[incompatible])
         self.assertFalse(result['hits'][0]['identity_confirmed'])
+
+    def test_dinov3_is_searchable_and_excludes_openclip_in_both_indexes(self):
+        from archive_research.search_projection import build_projection, visual_query
+        dino = self.feature('dino query', [1., 0.], extractor='dinov3')
+        paired = self.feature('dino reference', [.8, .6], extractor='dinov3')
+        clip = self.feature('clip reference', [1., 0.])
+        keys = [dino, paired, clip]
+        bounded = build_index(self.roots, 'artifacts', keys)
+        projection = build_projection(self.roots, 'artifacts', {'keys': keys})
+        for result in (visual_search(bounded, dino), visual_query(projection, dino, limit=5)):
+            self.assertEqual([r['target'] for r in result['hits']], [paired])
+            self.assertEqual(result['incompatible_space'], [clip])
 
     def test_text_lookup_preserves_literal_text_and_partial_coverage(self):
         index=build_index(self.roots,'artifacts',[self.key,'e'*64])

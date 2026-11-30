@@ -63,6 +63,10 @@ def main(argv=None):
     e.add_argument('--worker-start', type=int, help=argparse.SUPPRESS)
     e.add_argument('--worker-count', type=int, help=argparse.SUPPRESS)
     e.add_argument('--progress', help=argparse.SUPPRESS)
+    match = processing('sift-match', 'Compare two saved SIFT feature receipts')
+    match.add_argument('--source-key', required=True)
+    match.add_argument('--target-key', required=True)
+    match.add_argument('--work', default='artifacts')
     i = processing('index', 'Build an index over selected existing receipts')
     i.add_argument('--selection', type=Path, required=True); i.add_argument('--output', required=True)
     for name in ('search', 'retrieve'):
@@ -113,6 +117,13 @@ def main(argv=None):
                                   limit=a.limit, index=a.index, expected_plan=a.expected_plan,
                                   chunk_size=a.chunk_size, worker_timeout=a.worker_timeout,
                                   worker_start=a.worker_start, worker_count=a.worker_count, progress=a.progress)
+    elif a.command == 'sift-match':
+        from .config import extraction_roots
+        from .extractors.sift_features import compare_receipts
+        from .storage import lock
+        roots = extraction_roots(a.roots)
+        with lock(roots.root(a.work, 'work')):
+            result = compare_receipts(roots, a.work, a.source_key, a.target_key)
     elif a.command == 'plan':
         from .plan_builder import write_plans
         from .config import extraction_roots

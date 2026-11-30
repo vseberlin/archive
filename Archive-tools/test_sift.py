@@ -116,6 +116,23 @@ class SiftTests(unittest.TestCase):
         result = self.verifier().pair(self.item(source), self.item(target))
         self.assertEqual(result['status'], 'not_supported', result)
 
+    def test_reads_existing_feature_cache_layout(self):
+        path = self.source / 'blank.png'
+        Image.new('L', (128, 96)).save(path)
+        prior = self.verifier()
+        metadata = {'path': str(path), 'stamp': stamp(path), 'variant': 'direct', **prior.extractor}
+        cache = prior.directory / (sift.signature(metadata) + '.npz')
+        # This reproduces the earlier on-disk format independently of the shared writer.
+        self.np.savez_compressed(cache, metadata=json.dumps(metadata, sort_keys=True),
+                                 points=self.np.empty((0, 2), self.np.float32),
+                                 descriptors=self.np.empty((0, 128), self.np.float32),
+                                 shape=self.np.array([96, 128]))
+        reader = self.verifier('reopened', [prior.root])
+        with patch('sift_matching.comparison_buffer', side_effect=AssertionError('decoded a cached view')):
+            points, descriptors, shape = reader.features(str(path), **stamp(path), variant='direct')
+        self.assertEqual((points.shape, descriptors.shape, shape.tolist()), ((0, 2), (0, 128), [96, 128]))
+        self.assertEqual(reader.counts['features_reused'], 1)
+
     def test_pair_and_features_reuse_and_settings_invalidation(self):
         target = self.root / 'photo.tif'; image = self.texture(target)
         source = self.source / 'image.jpg'; image.save(source)
