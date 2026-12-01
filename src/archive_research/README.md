@@ -421,6 +421,18 @@ after checking their manifest digest. It preserves existing identities and model
 information and reruns no model. The workbench checks original and preview
 bindings before serving either side. An offline original is shown as unavailable.
 
+### Geographic comparison of building views
+
+For the separate geographic-matching pilot, use `archive-research geomatch INPUT.json REPORT.json --overlays`.
+The input contains the source crop, pixel dimensions, traced line segments, period when known and a list of candidate
+areas with their coordinate reference systems, provider provenance and 3D segments. All candidates share one
+search configuration. The report records matched lines, scores, the margin between candidates and period
+coverage. SVG overlays put the scored lines back on the source crop. On Berlin data, the optional
+[provider](../../tools/archive-preservation/berlin_building_geometry.py) uses the system GDAL Python bindings.
+It reads a list of areas given by monument ID or EPSG:25833 bounding box and emits normalized candidates.
+The [two-area benchmark](../../docs/extractor-benchmarks-2026-11-30.md#berlin-geometry-follow-up-1-december-2026)
+documents the tested configuration and limitations.
+
 ### First-pass plans from unit catalogues
 
 `archive-research plan --roots ROOTS --spec SPEC.json` writes sharded

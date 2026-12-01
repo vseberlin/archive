@@ -247,6 +247,15 @@ The recorded pilot figures above come from the November runs. This release check
 | Django workbench, including passage reopening, newspaper packets and blinded roof traces | With the project and machine TOMLs selected, `PYTHONPATH=src python -B -m django test archive_research.web --settings=archive_research.web.settings` | 152 passed |
 | Legacy SIFT cache and matching | `PYTHONPATH=src:Archive-tools python -B -m unittest discover -s Archive-tools -p 'test_sift.py'` | 13 passed |
 
-For the next scan decision, select one material unit and record its eligible objects, members and views before running. Measure completed, empty, failed and reused tasks against that inventory. Check whether each sampled search result reopens the correct page and passage or image region. Score missed targets and extra results against fresh, independently reviewed references. Record cold and warm elapsed time, peak memory, additional storage and operator review time. Include source pages where the target is absent. This will show what coverage and review cost a larger scan would buy. Geographic matching against Berlin building data remains a separate, untested extension.
+For the next scan decision, select one material unit and record its eligible objects, members and views before running. Measure completed, empty, failed and reused tasks against that inventory. Check whether each sampled search result reopens the correct page and passage or image region. Score missed targets and extra results against fresh, independently reviewed references. Record cold and warm elapsed time, peak memory, additional storage and operator review time. Include source pages where the target is absent. This will show what coverage and review cost a larger scan would buy. The subsequent two-area geometry benchmark is recorded below.
 
 The measurements are drawn from the private November 28 consolidated research tests, the November 29 scan-readiness and final R&D decisions, and the named Grounding DINO, object outline, multiscale OpenCLIP, standalone SIFT and DINOv3 pilot reports. Those records retain input bindings, score sheets and run receipts. This public report contains the aggregate results. The repository includes the [extractor implementations](../src/archive_research/extractors), [runner and result contract](../src/archive_research/runner.py), [reusable tests](../tests) and [evaluation workbench guide](../src/archive_research/web/README.md).
+
+### Berlin geometry follow-up, 1 December 2026
+
+Twelve manually traced edges from one historical illustration were compared with
+Berlin ALKIS and LoD2 data. The same 2,160 projection settings were tried in each
+candidate area. Kabelwerk Oberspree and the known wrong-site control, Pfefferberg,
+each matched three edges. Their score margin was 0.000152 against a required
+0.10. Geometry was inconclusive. The facing text and caption identify Kabelwerk.
+The geometry is contemporary, and the historical roof survey date is unknown.

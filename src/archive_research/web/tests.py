@@ -692,14 +692,16 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         import hashlib
         from archive_research import Roots, Source
         from archive_research.search_projection import build_projection
+        from archive_research.sources import VOLUME
 
         history = self.root / 'records/assertions.jsonl'
         info = history.stat()
         spec = asdict(Source('fixture', 'history', 'history', 'records', history.name, info.st_size,
                             info.st_mtime_ns, hashlib.sha256(history.read_bytes()).hexdigest()))
         config = self.root / 'roots.toml'
-        config.write_text(f'[roots.records]\npath="{history.parent}"\naccess="read"\n'
-                          f'[roots.artifacts]\npath="{self.root / "cache"}"\naccess="work"\n')
+        mount = f'mount_target="{VOLUME}"\n' if self.root.is_relative_to(VOLUME) else ''
+        config.write_text(f'[roots.records]\npath="{history.parent}"\naccess="read"\n{mount}'
+                          f'[roots.artifacts]\npath="{self.root / "cache"}"\naccess="work"\n{mount}')
         roots = Roots.from_toml(config)
         projection = build_projection(roots, 'artifacts', {'findings': [spec]})
         path = self.root / 'cache/reviews-index.json'
@@ -937,6 +939,51 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             save_attribution('people', {**data, 'revision': revision, 'attribution_key': key,
                                          'position': 'Now at the right'}, 'operator')
             self.assertContains(self.client.get(url, follow=True), 'Records changed', status_code=409)
+
+    def test_attribution_correction_reopened_from_search_preserves_reviewer_sources(self):
+        data = self.prepare_people_case()
+        _, config = self.prepare_findings_index()
+        url = '/cases/people/people/'
+        target, documentary = [v['key'] for v in snapshot()[0]['cases'][-1]['views'][:2]]
+
+        with config:
+            self.assertEqual(self.client.get('/research/', {'q': 'Ada Example'}).context['results']['hits'], [])
+            self.assertEqual(self.client.post(url, data).status_code, 302)
+            key = snapshot()[2][-1]['key']
+            revision = snapshot()[3]
+            link = f'/cases/people/?assertion={key}&revision={revision}'
+            found = self.client.get('/research/', {'q': 'Ada Example'})
+            self.assertContains(found, link.replace('&', '&amp;'))
+            self.assertEqual(found.context['results']['hits'][0]['review'], 'accepted')
+
+            correction = self.client.get(link, follow=True)
+            choices = correction.context['form']['citation_keys'].value()
+            self.assertEqual(choices, [target])
+            self.assertContains(correction, f'/cases/people/citations/{target}/?revision={revision}')
+            self.assertContains(correction, f'/cases/people/citations/{documentary}/?revision={revision}')
+            for view in (target, documentary):
+                citation = self.client.get(f'/cases/people/citations/{view}/', {'revision': revision})
+                self.assertEqual(citation.status_code, 200)
+                self.assertEqual(citation.context['view']['key'], view)
+
+            data.update(revision=revision, attribution_key=key, position='At the left', citation_keys=choices)
+            self.assertEqual(self.client.post(url, data).status_code, 302)
+            latest = snapshot()[2][-1]
+            self.assertEqual(latest['citation_keys'], [target, documentary])
+            self.assertEqual(latest['person_attribution']['reviewer_citation_keys'], [target])
+
+            data.update(revision=snapshot()[3], candidate_key='', review='unresolved')
+            self.assertEqual(self.client.post(url, data).status_code, 302)
+            self.assertEqual(self.client.get('/research/', {'q': 'Ada Example'}).context['results']['hits'], [])
+            found = self.client.get('/research/', {'q': 'Unnamed person'})
+            self.assertEqual(found.context['results']['hits'][0]['review'], 'unresolved')
+            latest = snapshot()[2][-1]
+            self.assertIsNone(latest['person_attribution']['candidate'])
+
+            data.update(revision=snapshot()[3], candidate_key='ada', review='rejected')
+            self.assertEqual(self.client.post(url, data).status_code, 302)
+            self.assertEqual(self.client.get('/research/', {'q': 'Ada Example'}).context['results']['hits'], [])
+            self.assertEqual(self.client.get('/research/', {'q': 'Unnamed person'}).context['results']['hits'], [])
 
     def test_stalled_search_allows_a_save_and_discards_its_stale_replacement(self):
         from concurrent.futures import ThreadPoolExecutor

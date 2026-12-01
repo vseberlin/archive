@@ -536,7 +536,8 @@ def people(request, key, *, match_form_override=None, match_error='', match_stat
         initial = {'revision': revision, 'attribution_key': edit, 'target_view_key': target_key,
                    'candidate_key': candidate_key, 'citation_keys': [target_key]}
         if previous:
-            initial.update({k: previous[k] for k in ('reason', 'uncertainty', 'review', 'citation_keys')})
+            initial.update({k: previous[k] for k in ('reason', 'uncertainty', 'review')})
+            initial['citation_keys'] = detail['reviewer_citation_keys']
             initial['position'] = detail['position']
         form = PersonAttributionForm(request.POST if request.method == 'POST' else None,
                                      initial=initial, case=selected)
