@@ -259,3 +259,102 @@ candidate area. Kabelwerk Oberspree and the known wrong-site control, Pfefferber
 each matched three edges. Their score margin was 0.000152 against a required
 0.10. Geometry was inconclusive. The facing text and caption identify Kabelwerk.
 The geometry is contemporary, and the historical roof survey date is unknown.
+
+**Method and assumptions.** The 409 × 246 illustration crop came from a hash-verified
+overview. The tracer knew the caption and froze the twelve ridge and eave strokes
+before inspecting the candidate projections. Each site used the same 12 bearings,
+four elevations, five scales and nine offsets. One-to-one edge pairing scored
+orientation, distance and overlap. An unpaired stroke contributed zero. The
+Berlin provider retained the monument perimeter, cadastral footprints and LoD2
+roof edges. Coincident cadastral and model edges counted once. [Berlin LoD2 feed](https://gdi.berlin.de/data/a_lod2/atom/0.atom)
+
+| Site | ALKIS features | LoD2 buildings contributing edges | Unique segments | Paired strokes | Score |
+|---|---:|---:|---:|---:|---:|
+| Kabelwerk Oberspree | 70 | 34 | 300 | 3/12 | 0.132628 |
+| Pfefferberg | 56 | 22 | 79 | 3/12 | 0.132477 |
+
+**Failure and mitigation.** Both scores fell below the 0.60 agreement threshold.
+The historical factory extent may differ from the modern monument perimeter.
+The orthographic projection does not model perspective distortion or occlusion.
+The matcher returned an inconclusive result and retained overlays of both sites
+for inspection. Keep the printed caption as the identification evidence. A
+period-matched plan and examples traced without the caption would be needed to
+test independent identification. The initial comparison took 1.959 seconds and
+an identical replay took 1.761 seconds, preserving output bytes and modification
+times. Peak child memory was 40,644 KiB. Timings exclude tracing and data acquisition.
+
+### Documented-name retrieval and correction, 1 December 2026
+
+**Method.** A fresh instance of the installed workbench queried a frozen selection
+against its 865-receipt index. For each expected hit, the test followed the rendered
+link, checked the cited source and preview, and checked a saved position or caption
+highlight where available. Newspaper PDF text and TIFF photographs were compared
+in normalized page coordinates. This was a known-source retrieval test. The
+counts below do not estimate name-search accuracy across the collection.
+
+| Acceptance target | Observed result |
+|---|---|
+| Literal extraction passages | 5/6 reopened. Three names from one newspaper caption ranked 3, 3 and 80. The photographer credit ranked 2 and a separate caption ranked 5. |
+| Reviewed documentary findings | 4/4 reopened, including an unnamed group with its photo and caption at rank 1. |
+| Accepted photo-position attribution | 1/1 reopened at rank 3, with the saved marker at 74.5% across and 47.4% down the source photograph. |
+| Catalogue control | The expected TFA photograph ranked 2. Source hashes verified the photograph and its newspaper reproduction. Both show the same exposure. This previously used development case supplies no independent identity corroboration. |
+
+The primary replay took 33.801 seconds including source and box verification.
+The active configuration, index, evidence and assertion history had identical
+hashes before and after the replay.
+
+**Handwritten caption failure.** The sixth expected extraction passage was
+missing. Positioned German Tesseract (PSM 6) on the reviewed caption crop
+produced zero words in 11.74 seconds. A separate one-receipt index accepted the
+result and reopened the correct crop, isolating the failure to recognition.
+The reviewed transcript remains searchable as a documentary finding linked to
+the whole caption region. Word-level highlights are unavailable and the group
+identities remain unresolved.
+
+**Correction failure and fix.** Reopening a saved attribution preselected
+automatically attached evidence as though the reviewer had chosen it. A
+subsequent save could overstate the reviewer's selections. The correction form
+now restores the separately saved reviewer selections and retains the other
+evidence links. A regression reproduced the failure and exercised search, edit,
+save and reopening, including subsequent unresolved and rejected revisions.
+Nine focused Django tests passed against source. Eight existing tests passed
+against the installed baseline. The installed retrieval replay used that baseline.
+[Correction handling](../src/archive_research/web/views.py) · [Regression tests](../src/archive_research/web/tests.py)
+
+### Anonymous face detection on newspaper photographs
+
+The December review verified an earlier frozen SCRFD-10G run with smoothing
+(sigma 4). It checked hashes and source bounds for 24 crops across 14 pages in
+nine issues. Of the 24 photos, 22 had completed independent reviews and two
+were marked uncertain. Across the 22 scored photos, the detector returned 49
+boxes for 38 marked faces. Seven matched at intersection-over-union (IoU) 0.50,
+with 31 misses and 42 extras. Recall was 18.4% and precision was 14.3%. No
+match reached IoU 0.75. The earlier run used 176 views and took 324.464 seconds
+for inference plus 5.026 seconds for preparation. Reviewer time was unavailable.
+
+**Failure and mitigation.** A diagnostic paired 26 unmatched proposals with
+distinct manual boxes that contained at least 95% of the proposal. Their median
+IoU was 0.349. This warrants reviewing box sizes. The seven official matches
+stand. The holdout had no paired unsmoothed control, so the effect of smoothing
+remains unknown. Keep these detections as review proposals. The documented-name
+retrieval results above depend on cited captions and reviewed attributions.
+
+### Repeating the release checks
+
+The committed pilot snapshot passed the following 12 focused checks. The
+geometry suite includes a synthetic known fit, ties, period gaps, provider
+validation and interrupted publication. The real-image replays described above
+require retained local inputs. The repository includes synthetic fixtures.
+
+```sh
+PYTHONPATH=src:tests python -B -m unittest test_geomatching test_berlin_building_geometry
+PYTHONPATH=src python -B -m django test \
+  archive_research.web.tests.PilotTests.test_attribution_correction_reopened_from_search_preserves_reviewer_sources \
+  --settings=archive_research.web.settings
+```
+
+Run the first command with NumPy, Pillow and the GDAL Python bindings installed.
+The second uses the pilot's Django environment and configured project and
+machine TOMLs. The two commands cover eleven geometry tests and one citation
+regression. The nine source and eight installed Django checks above are separate
+runs with overlapping cases.
