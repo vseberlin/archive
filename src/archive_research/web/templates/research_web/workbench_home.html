@@ -1,0 +1,81 @@
+{% extends 'research_web/base.html' %}
+{% block language %}de{% endblock %}
+{% block title %}Start · Archiv-Werkbank{% endblock %}
+{% block body_class %}workbench-page{% endblock %}
+{% block extra_head %}{% include 'research_web/workbench_catalogue_style.html' %}{% endblock %}
+{% block content %}
+<div class="wb-wrap wb-entry" lang="de">
+  <div class="wb-entry-intro">
+    <h1>Archiv-Werkbank</h1>
+    <p>Fotos und Zeitungsausgaben finden und am Original vergleichen.</p>
+  </div>
+
+  {% if offline %}
+    <p class="notice" role="status">Der Bestandsindex ist zurzeit nicht verfügbar.</p>
+  {% endif %}
+
+  <section class="wb-entry-resume" aria-labelledby="wb-resume-title">
+    {% if resume %}
+      <img src="{% url 'workbench_media' 'photo-thumb' %}?key={{ resume.key|urlencode:'' }}" alt="" width="128" height="96">
+      <div>
+        <p>Zuletzt geöffneter Vergleich</p>
+        <h2 id="wb-resume-title">{{ resume.title|default:resume.inventory|default:"TFA-Foto" }}</h2>
+        {% if resume.inventory %}<span class="wb-mono">{{ resume.inventory }}</span>{% endif %}
+      </div>
+      <a class="button wb-primary" href="{% url 'workbench_compare' %}?photo={{ resume.key|urlencode:'' }}">Weiter prüfen <span aria-hidden="true">→</span></a>
+    {% else %}
+      <div>
+        <h2 id="wb-resume-title">Mit einem Archivfoto beginnen</h2>
+        <p>Wählen Sie ein TFA-Foto und suchen Sie nach Abdrucken und Bildunterschriften im WF-Sender.</p>
+      </div>
+      <a class="button wb-primary" href="{% url 'workbench_catalogue' %}?unit=tfa">Foto auswählen <span aria-hidden="true">→</span></a>
+    {% endif %}
+  </section>
+
+  {% if example or units %}
+    <div class="wb-entry-columns">
+      {% if example %}
+        <section aria-labelledby="wb-example-title">
+          <h2 id="wb-example-title">Recherchebeispiel aus dem Archiv</h2>
+          <p>{{ example.title }}</p>
+          {% if example.photos %}
+          <ul class="wb-entry-examples">
+            {% for photo in example.photos %}
+              <li><a class="wb-entry-card" href="{% url 'workbench_compare' %}?photo={{ photo.key|urlencode:'' }}">
+                <img src="{% url 'workbench_media' 'photo-thumb' %}?key={{ photo.key|urlencode:'' }}" alt="" width="88" height="64">
+                <span><strong>{{ photo.title|default:photo.inventory }}</strong>
+                {% if photo.title %}<span class="wb-muted wb-mono">{{ photo.inventory }}</span>{% endif %}</span>
+                <span class="wb-entry-arrow" aria-hidden="true">→</span>
+              </a></li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+          <nav class="wb-example-nav" aria-label="Quellen zum Recherchebeispiel">
+            {% if example.issue_url %}
+              <a href="{% url 'workbench_catalogue' %}{{ example.issue_url }}">Zeitungsausgabe öffnen</a>
+            {% endif %}
+            <a href="{% url 'case' example.case %}">Dokumentierten Recherchefall öffnen</a>
+          </nav>
+        </section>
+      {% endif %}
+      {% if units %}
+        <section class="wb-entry-card wb-entry-counts" aria-labelledby="wb-counts-title">
+          <h2 id="wb-counts-title">Importierter Bestand</h2>
+          <ul>
+            {% for entry in units %}
+              <li>
+                <a href="{% url 'workbench_catalogue' %}?unit={{ entry.key }}">{{ entry.label }}</a>
+                {% if entry.counts %}
+                  <span>{{ entry.counts.0 }} Katalogeinträge{% if entry.key == 'wf-sender' %} · {{ entry.counts.1 }} Seiten{% endif %}</span>
+                {% else %}
+                  <span>Noch kein Import</span>
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        </section>
+      {% endif %}
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

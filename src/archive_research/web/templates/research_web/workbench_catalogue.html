@@ -1,0 +1,103 @@
+{% extends 'research_web/base.html' %}
+{% block language %}de{% endblock %}
+{% block title %}Bestand · Archiv-Werkbank{% endblock %}
+{% block body_class %}workbench-page{% endblock %}
+{% block extra_head %}{% include 'research_web/workbench_catalogue_style.html' %}{% endblock %}
+{% block content %}
+<div class="wb-wrap wb-entry" lang="de">
+  <div class="wb-entry-intro">
+    {% if issue_key %}
+      <a href="{% url 'workbench_catalogue' %}?unit=wf-sender">← WF-Sender im Bestand</a>
+      <h1>{% if issue %}{{ issue.title|default:issue.inventory }}{% else %}WF-Sender{% endif %}</h1>
+      {% if issue.inventory and issue.inventory != issue.title %}<p class="wb-mono">{{ issue.inventory }}</p>{% endif %}
+    {% elif record_key %}
+      <a href="{% url 'workbench_catalogue' %}?unit=tfa">← TFA im Bestand</a>
+      <h1>{% if record %}{{ record.title|default:record.inventory }}{% else %}TFA{% endif %}</h1>
+      {% if record.inventory and record.inventory != record.title %}<p class="wb-mono">{{ record.inventory }}</p>{% endif %}
+    {% else %}
+      <h1>Bestand</h1>
+      <p>Inventarnummern und Titel in TFA und WF-Sender durchsuchen.</p>
+      <p><a href="{% url 'workbench_extracts' %}">Transkripte, OCR und weitere Extrakte durchsuchen</a></p>
+    {% endif %}
+  </div>
+
+  {% if not issue_key and not record_key %}
+    <form class="wb-entry-card wb-catalogue-search" action="{% url 'workbench_catalogue' %}" method="get" role="search">
+      <div>
+        <label for="wb-catalogue-query">Inventarnummer oder Titel</label>
+        <input id="wb-catalogue-query" name="q" type="search" value="{{ query }}" maxlength="160" placeholder="Inventarnummer oder Titel">
+      </div>
+      <div>
+        <label for="wb-catalogue-unit">Sammlung</label>
+        <select id="wb-catalogue-unit" name="unit">
+          <option value="">Alle Sammlungen</option>
+          <option value="tfa" {% if unit == 'tfa' %}selected{% endif %}>TFA</option>
+          <option value="wf-sender" {% if unit == 'wf-sender' %}selected{% endif %}>WF-Sender</option>
+        </select>
+      </div>
+      <button class="wb-primary" type="submit">Suchen</button>
+    </form>
+  {% endif %}
+
+  {% if offline %}
+    <p class="notice" role="status">Der Bestandsindex ist zurzeit nicht verfügbar.</p>
+  {% elif issue_key and not issue %}
+    <p class="notice">Diese Ausgabe ist im importierten Bestand nicht vorhanden.</p>
+  {% elif record_key %}
+    {% if record %}
+      {% if record.object_type or record.date %}
+        <p>{{ record.object_type }}{% if record.date %}{% if record.object_type %} · {% endif %}{{ record.date }}{% endif %}</p>
+      {% endif %}
+      {% if record.photo %}
+        <a href="{% url 'workbench_compare' %}?photo={{ record_key|urlencode:'' }}">Foto prüfen</a>
+      {% else %}
+        <p class="notice">Zu diesem Katalogeintrag ist keine Bilddatei zum Vergleich importiert.</p>
+      {% endif %}
+    {% else %}
+      <p class="notice">Dieser Katalogeintrag ist im importierten Bestand nicht vorhanden.</p>
+    {% endif %}
+  {% elif rows %}
+    <section aria-labelledby="wb-results-title">
+      <h2 id="wb-results-title">{% if issue_key %}Importierte PDF-Blätter{% elif query %}Suchergebnisse{% else %}Katalogeinträge{% endif %}</h2>
+      <ul class="wb-entry-card wb-catalogue-results">
+        {% for row in rows %}
+          <li>
+            {% if issue_key %}
+              <a href="{% url 'workbench_compare' %}?page={{ row.key|urlencode:'' }}"><strong>PDF-Blatt {{ row.leaf }}</strong></a>
+              {% if row.passage %}<a href="{% url 'workbench_compare' %}?passage={{ row.passage|urlencode:'' }}">Seitentext öffnen</a>{% endif %}
+            {% else %}
+              {% if row.photo %}
+                <a class="wb-catalogue-object" href="{% url 'workbench_compare' %}?photo={{ row.key|urlencode:'' }}">
+              {% else %}
+                <a class="wb-catalogue-object" href="{{ row.object_url }}">
+              {% endif %}
+                <span>
+                  <span class="wb-muted wb-mono">{{ row.unit_name }}{% if row.inventory %} · {{ row.inventory }}{% endif %}</span>
+                  <strong>{{ row.title|default:row.inventory|default:row.unit_name }}</strong>
+                </span>
+                <span class="wb-catalogue-action">{{ row.open_label }} <span aria-hidden="true">→</span></span>
+              </a>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% elif page > 1 %}
+    <p>Auf dieser Ergebnisseite sind keine Einträge vorhanden.</p>
+  {% elif issue_key %}
+    <p>Für diese Ausgabe sind keine PDF-Blätter importiert.</p>
+  {% elif query %}
+    <p>Keine Katalogeinträge zu „{{ query }}“ gefunden.</p>
+  {% else %}
+    <p>Für diese Auswahl sind keine Katalogeinträge importiert.</p>
+  {% endif %}
+
+  {% if prev_url or next_url %}
+    <nav class="wb-catalogue-pages" aria-label="Ergebnisseiten">
+      {% if prev_url %}<a href="{{ prev_url }}" rel="prev">← Zurück</a>{% endif %}
+      <span aria-current="page">Seite {{ page }}</span>
+      {% if next_url %}<a href="{{ next_url }}" rel="next">Weiter →</a>{% endif %}
+    </nav>
+  {% endif %}
+</div>
+{% endblock %}

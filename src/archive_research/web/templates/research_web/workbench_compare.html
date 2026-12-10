@@ -1,0 +1,67 @@
+{% extends 'research_web/base.html' %}{% load l10n %}
+{% block language %}de{% endblock %}{% block title %}Quellenvergleich{% endblock %}
+{% block body_class %}wb-compare{% endblock %}
+{% block extra_head %}{% include 'research_web/workbench_compare_style.html' %}{% endblock %}
+{% block content %}
+{% if offline %}<section class="wb-message"><h1>Suchindex nicht erreichbar</h1><p>Der Quellenvergleich steht wieder zur Verfügung, sobald PostgreSQL erreichbar ist.</p><a href="{% url 'workbench_cases' %}">Recherchefälle öffnen</a></section>
+{% elif empty %}<section class="wb-message"><span class="wb-kicker">Prüfen</span><h1>Quellen vergleichen</h1><p>Wählen Sie eine Fotografie oder eine Zeitungsausgabe aus dem Bestand.</p><form action="{% url 'workbench_catalogue' %}"><label for="pick-photo">Titel oder Signatur</label><input id="pick-photo" type="search" name="q"><button>Bestand durchsuchen</button></form></section>
+{% else %}
+<div class="wb-context"><div><a href="{% url 'workbench_catalogue' %}">Bestand</a> <span>›</span> {% if photo %}TFA <span>›</span> <b class="wb-mono">{{ photo.payload.metadata.inventory }}</b>{% else %}WF-Sender{% if page %} <span>›</span> <b class="wb-mono">{{ page.payload.metadata.inventory }}</b>{% endif %}{% endif %}</div><a href="{% url 'workbench_catalogue' %}">Objekt wechseln</a></div>
+<div class="wb-layout">
+<aside class="wb-hits" aria-label="Treffer">
+  <h2>{% if photo %}Bildtreffer{% else %}Textsuche{% endif %}</h2>
+  {% if photo %}<p class="wb-sub">WF-Sender · {{ visual|length }} Ausschnitte</p>
+  {% if bulk_anchor and dismissible_count %}
+  <form method="post" class="wb-bulk" action="{% url 'workbench_save' %}">{% csrf_token %}
+    <input type="hidden" name="action" value="dismiss"><input type="hidden" name="photo" value="{{ photo.key }}">
+    <input type="hidden" name="crop" value="{{ bulk_anchor.key }}"><input type="hidden" name="binding" value="{{ bulk_anchor.binding }}">
+    <input type="hidden" name="revision" value="{{ bulk_anchor.revision }}">{% if bulk_anchor.case_revision %}<input type="hidden" name="case_revision" value="{{ bulk_anchor.case_revision }}">{% endif %}<input type="hidden" name="text_query" value="{{ text_query }}">
+    <details class="wb-bulk-toggle"><summary>Offene Treffer ablehnen ({{ dismissible_count }})</summary>
+      <p>Alle offenen Treffer sind ausgewählt. Entfernen Sie das Häkchen bei möglichen weiteren Abdrucken.</p>
+    </details>
+  {% endif %}
+  <ol class="wb-hit-list">{% for hit in active_hits %}<li>
+    {% if bulk_anchor and hit.dismissible %}<label class="wb-bulk-choice"><input type="checkbox" name="target" value="{{ hit.binding }}" checked aria-label="Treffer {{ hit.rank }} auf {{ hit.payload.page_key }} ablehnen"></label>{% endif %}
+    {% include 'research_web/workbench_hit_link.html' %}
+  </li>{% empty %}{% if not visual %}<li>Für dieses Foto liegt kein kompatibler Bildvektor vor.</li>{% endif %}{% endfor %}</ol>
+  {% if bulk_anchor and dismissible_count %}<button class="wb-bulk-submit">Auswahl als „Kein Abdruck“ speichern</button></form>{% endif %}
+  {% if rejected_hits %}<details class="wb-dismissed"{% if selected_hit.status == 'rejected' %} open{% endif %}><summary>Abgelehnte Treffer ({{ rejected_hits|length }})</summary>
+    <ol class="wb-hit-list">{% for hit in rejected_hits %}<li>{% include 'research_web/workbench_hit_link.html' %}</li>{% endfor %}</ol></details>{% endif %}
+  {% endif %}
+  <form class="wb-text-form" action="{% url 'workbench_compare' %}">{% if photo %}<input type="hidden" name="photo" value="{{ photo.key }}">{% endif %}<label for="text-search">Im Zeitungstext suchen</label><input id="text-search" type="search" name="text" value="{{ text_query }}" placeholder="Name, Ort oder Begriff"><button>Suchen</button></form>
+  {% if enriched %}<h3>Gespeicherte Lesungen</h3><ol class="wb-text-list">{% for hit in enriched %}<li><a href="{{ hit.url }}"><b>{{ hit.page }}</b><small>{{ hit.text }}</small></a></li>{% endfor %}</ol>{% endif %}
+  {% if text_query %}<h3>Texttreffer · {{ passages|length }}</h3><ol class="wb-text-list">{% for hit in passages %}<li><a href="{{ hit.url }}" {% if hit.key == passage.key %}aria-current="true"{% endif %}><b>{{ hit.payload.page_key }}</b><small>{{ hit.text|truncatechars:90 }}</small></a></li>{% empty %}<li>Keine Textstelle zu „{{ text_query }}“ gefunden.</li>{% endfor %}</ol>{% endif %}
+</aside>
+<section class="wb-stage" aria-label="Vergleich">
+  <span class="wb-kicker">Prüfen · Quellenvergleich</span>
+  <h1>{% if photo %}{{ photo.payload.metadata.title|default:photo.payload.metadata.inventory }}{% elif page %}{{ page.payload.metadata.inventory }} · Seite {{ page.payload.source.page }}{% else %}Zeitungstext{% endif %}</h1>
+  <div class="wb-panes {% if not photo or not page and not crop %}wb-single{% endif %}">
+  {% if photo %}<article><h2>Archivfotografie</h2><figure><a href="{{ photo_image }}" target="_blank" rel="noopener"><img src="{{ photo_image }}" alt="{{ photo.payload.metadata.title }}"></a><figcaption><span>TFA</span><b>{{ photo.payload.metadata.inventory }}</b></figcaption></figure><a class="wb-action" href="{{ photo_original }}">Original öffnen</a></article>{% endif %}
+  {% if page or crop %}<article><h2>{% if show_crop %}Zeitungsausschnitt{% else %}Zeitungsseite{% endif %}</h2><figure>
+  {% if show_crop %}<a href="{{ crop_image }}" target="_blank" rel="noopener"><img src="{{ crop_image }}" alt="Bild aus {{ crop.payload.page_key }}"></a>
+  {% elif page %}<a class="wb-page-link" href="{{ page_original }}" target="_blank" rel="noopener"><span class="wb-page-frame"><img src="{{ page_image }}" alt="WF-Sender, Seite {{ page.payload.source.page }}">{% if box %}<i aria-label="Position des Belegs" style="left:{{ box.left|unlocalize }}%;top:{{ box.top|unlocalize }}%;width:{{ box.width|unlocalize }}%;height:{{ box.height|unlocalize }}%"></i>{% endif %}</span></a>{% endif %}
+  <figcaption><span>WF-Sender</span><b>{% if page %}{{ page.payload.metadata.inventory }} · S. {{ page.payload.source.page }}{% elif crop %}{{ crop.payload.page_key }}{% endif %}</b></figcaption></figure>
+  <div class="wb-actions">{% if crop and page %}{% if show_crop %}<a class="wb-action" href="{{ full_page_url }}">Ganze Seite mit Markierung</a>{% else %}<a class="wb-action" href="{{ crop_url }}">Ausschnitt ansehen</a>{% endif %}{% endif %}{% if page %}<a class="wb-action" href="{{ page_original }}" target="_blank" rel="noopener">Ausgabe als PDF öffnen</a>{% endif %}</div></article>{% endif %}
+  </div>
+  {% if review_crop %}{% include 'research_web/workbench_caption_review.html' %}{% endif %}
+  {% if passage and not review_crop %}<section class="wb-sheet"><span class="wb-kicker">{{ text_origin }}</span><h2>Textstelle</h2>{% if human_reading %}<h3>Gespeicherte Lesung</h3><p>{{ human_reading }}</p><h3>Ursprünglicher Text</h3>{% endif %}<div class="wb-passage">{{ passage.text }}</div>{% for item in passage_links %}<a class="wb-action" href="{{ item.url }}">Zeile am Bild prüfen{% if passage_links|length > 1 %} · {{ item.label }}{% endif %}</a>{% endfor %}</section>{% endif %}
+  {% if photo %}<section class="wb-sheet"><span class="wb-kicker">TFA · Katalog</span><h2>Katalogeintrag</h2>{% if photo.payload.metadata.description %}<p>{{ photo.payload.metadata.description }}</p>{% endif %}<dl><dt>Signatur</dt><dd class="wb-mono">{{ photo.payload.metadata.inventory }}</dd>{% if photo.payload.metadata.date_text %}<dt>Datierung</dt><dd>{{ photo.payload.metadata.date_text }}</dd>{% endif %}{% if photo.payload.metadata.creator %}<dt>Urheber</dt><dd>{{ photo.payload.metadata.creator }}</dd>{% endif %}{% if photo.payload.metadata.rights %}<dt>Rechte</dt><dd>{{ photo.payload.metadata.rights }}</dd>{% endif %}</dl></section>{% endif %}
+</section>
+<aside class="wb-evidence" aria-label="Beleg zu diesem Treffer">
+  <span class="wb-kicker">Quellennachweis</span>
+  {% if origin_url %}<p>Diese Textzeile wurde am gewählten Ausschnitt erfasst.</p><a class="wb-action" href="{{ origin_url }}">Zurück zum Bildtreffer</a>{% elif passage and text_query %}<p>Textsuche nach „{{ text_query }}“</p>{% endif %}
+  {% if selected_hit %}<h2>Warum dieser Treffer?</h2><p>Der Bildvergleich findet ähnliche Motive im WF-Sender.</p><dl><dt>Rang</dt><dd>{{ selected_hit.rank }} von {{ visual|length }} angezeigten Treffern</dd><dt>Verfahren</dt><dd>OpenCLIP · Kosinusähnlichkeit</dd><dt>Bildähnlichkeit</dt><dd class="wb-mono">{{ selected_hit.similarity|floatformat:3 }}</dd></dl>
+  {% elif passage %}<h2>Fundstelle</h2><p>{{ text_origin }} · {{ passage.payload.page_key }}</p>{% elif page %}<h2>Ausgabe und Seite</h2><p>{{ page.payload.metadata.inventory }} · PDF-Seite {{ page.payload.source.page }}</p>{% else %}<h2>Fundstelle auswählen</h2>{% endif %}
+  {% if photo and review_crop %}<section id="match-review"><h3>Ist dies ein Abdruck des Archivfotos?</h3>
+  {% if prior.reproduction %}<p>Fall R01 · {% if prior.reproduction.review == 'accepted' %}Abdruck bestätigt{% else %}{{ prior.reproduction.review }}{% endif %} · <a href="{{ prior.url }}">Fallprüfung öffnen</a></p>{% endif %}
+  {% if match_label %}<p><b>{{ match_label }}</b><br><small>{{ match.current.author }} · {{ match.current.created_at }}</small>{% if match.current.reason %}<br>{{ match.current.reason }}{% endif %}</p>{% endif %}
+  {% if match.stale %}<p>Eine frühere Prüfung bezieht sich auf einen anderen Belegstand.</p>{% elif review_available and match.binding %}
+  <form method="post" class="wb-review-form" action="{% url 'workbench_save' %}">{% csrf_token %}
+  <input type="hidden" name="action" value="match"><input type="hidden" name="photo" value="{{ photo.key }}"><input type="hidden" name="crop" value="{{ review_crop.key }}">
+  <input type="hidden" name="binding" value="{{ match.binding }}"><input type="hidden" name="revision" value="{{ match.revision }}"><input type="hidden" name="text_query" value="{{ text_query }}">
+  <label for="match-status">Abdruck beurteilen</label><select required name="status" id="match-status"><option value="">Auswählen</option>{% for key,label in statuses %}<option value="{{ key }}"{% if key == match.current.status %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+  <label for="match-reason">Begründung (optional)</label><input id="match-reason" name="reason" maxlength="2000" value="{{ match.current.reason }}"><button>Abdruckprüfung speichern</button></form>
+  {% else %}<p>Für diesen Beleg steht kein Prüfspeicher zur Verfügung.</p>{% endif %}</section>{% endif %}
+  {% if page_crops %}<section><h3>Bilder auf dieser Seite</h3>{% for item in page_crops %}<a class="wb-line" href="{{ item.url }}">Ausschnitt {{ forloop.counter }} <small class="wb-mono">{{ item.payload.crop_key }}</small></a>{% endfor %}</section>{% endif %}
+  {% if page %}<details class="wb-tech"><summary>Quellendetails</summary><dl><dt>Ausgabe</dt><dd>{{ page.payload.source.path }}</dd><dt>PDF-Seite</dt><dd>{{ page.payload.source.page }}</dd><dt>SHA-256 · Ausgabe</dt><dd>{{ page.payload.source.sha256 }}</dd>{% if crop %}<dt>Ausschnitt</dt><dd>{{ crop.payload.crop.member }}</dd><dt>SHA-256 · Ausschnitt</dt><dd>{{ crop.payload.crop.member_sha256 }}</dd>{% endif %}</dl></details>{% endif %}
+</aside></div>{% endif %}{% endblock %}

@@ -1254,7 +1254,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         atomic_write(path, json.dumps(cached).encode())
         response = self.client.get('/cases/photo/')
         self.assertNotContains(response, 'OCR evidence')
-        self.assertContains(response, 'No usable text is available')
+        self.assertContains(response, 'No transcription is available for this view.')
 
     def test_workspace_existing_catalogue_is_bound_escaped_and_separate_from_findings(self):
         from archive_research.search_projection import base_entry
@@ -1277,6 +1277,11 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             response = self.client.get('/cases/photo/')
         self.assertContains(response, 'Existing catalogue')
         self.assertContains(response, '&lt;script&gt;catalogue only&lt;/script&gt;')
+        reading = response.content.decode().split('id="panel-reading" role=', 1)[1].split('id="panel-catalogue" role=', 1)[0]
+        self.assertIn('Catalogue metadata', reading)
+        self.assertIn('Recorded title 1', reading)
+        self.assertIn('Invented catalogue · INV-1', reading)
+        self.assertIn('&lt;script&gt;catalogue only&lt;/script&gt;', reading)
         self.assertNotContains(response, '<script>catalogue only</script>')
         displayed = response.context['views']
         self.assertEqual(displayed[0]['catalogue']['dates'], ['1955'])
@@ -1356,9 +1361,10 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
 
     @override_settings(PROJECT={'mode': 'local_review'})
     def test_workspace_next_stays_in_filtered_real_queue_and_never_accepts_redirect_target(self):
-        self.add_local_case()
+        self.add_local_case(with_fixed_question=True)
         evidence, history, current, token = snapshot()
         second = {**evidence['cases'][-1], 'key': 'P02', 'title': 'Local second review'}
+        second['finding_views'] = {'P02-assessment': second['finding_views']['P01-assessment']}
         evidence['cases'].append(second)
         record = {**current[-1], 'case_key': 'P02', 'key': 'P02-assessment'}
         atomic_write(self.root / 'records/evidence.json', json.dumps(evidence).encode())
@@ -1438,7 +1444,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             block=prepared_text(rotated,projection)['blocks'][0]
             self.assertAlmostEqual(block['display_region']['x'],70)
             self.assertAlmostEqual(block['display_region']['y'],10)
-            self.assertEqual(prepared_text({**rotated,'preview_crop':True},projection)['blocks'],[])
+            self.assertEqual(prepared_text({**rotated,'preview_crop':True},projection)['status'],'not_generated')
             with patch('archive_research.web.workspace.text_projection',return_value=projection):
                 response=self.client.get('/cases/photo/')
             self.assertContains(response,'data-show-text-region')
@@ -1468,7 +1474,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             self.assertEqual(shown['text'],'Separated caption')
             self.assertEqual(len(shown['blocks']),1)
             self.assertEqual(prepared_text(view,None),cache)
-            self.assertEqual(prepared_text({**view,'preview_crop':True},projection),cache)
+            self.assertEqual(prepared_text({**view,'preview_crop':True},projection)['status'],'unavailable')
             self.assertEqual(prepared_text(view,{**projection,'entries':[]}),cache)
         with patch('archive_research.web.workspace.ocr_status',return_value={'status':'not_generated'}):
             self.assertEqual(prepared_text({**view,'key':'another-case-same-page'},projection),shown)
@@ -1761,7 +1767,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         self.assertEqual((configured / 'machine.toml').read_bytes(), secret)
         self.assertEqual(configured.stat().st_mode & 0o077, 0)
 
-    def add_local_case(self):
+    def add_local_case(self, *, with_fixed_question=False):
         evidence = json.loads(self.original_evidence)
         evidence['cases'][0]['synthetic'] = True
         evidence['synthetic'] = False
@@ -1769,6 +1775,12 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
                  'question': 'What does the source support?',
                  'intended_use': {'scope': 'private_local_research', 'authority': 'Explicit test authorization',
                                   'external_redistribution': False}}
+        if with_fixed_question:
+            first, second = [view['key'] for view in local['views'][:2]]
+            local['finding_views'] = {'P01-assessment': {
+                'question': local['question'], 'source_view': first, 'evidence_view': second,
+                'source_context': [], 'evidence_context': [],
+            }}
         evidence['cases'].append(local)
         atomic_write(self.root / 'records/evidence.json', json.dumps(evidence).encode())
         record = json.loads(self.original_assertions.splitlines()[0])
@@ -1779,14 +1791,84 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
 
     def test_mixed_local_cases_default_to_real_and_keep_demo_separate(self):
         with override_settings(PROJECT={'mode': 'local_review'}):
-            self.add_local_case()
-            response = self.client.get('/')
+            self.add_local_case(with_fixed_question=True)
+            response = self.client.get('/cases/')
             self.assertContains(response, 'Local source review')
             self.assertNotContains(response, 'Apparatus, report and patent')
+            self.assertNotContains(response, 'WF-Sender photograph and caption evaluation')
+            with override_settings(PROJECT={'mode': 'local_review',
+                                            'newspaper_evaluation_packet': {'sha256': 'configured'}}):
+                response = self.client.get('/cases/')
+                self.assertContains(response, '/evaluations/newspaper/')
+                self.assertContains(response, 'WF-Sender photograph and caption evaluation')
             self.assertContains(self.client.get('/?demo=1'), 'Apparatus, report and patent')
             self.assertEqual(len(checked_cases()), 2)
             self.assertEqual(self.client.get('/cases/P01/').status_code, 200)
             self.assertContains(self.client.get('/cases/P01/review/P01-assessment/'), 'Save research review')
+
+    @override_settings(PROJECT={'mode': 'local_review'})
+    def test_assessment_navigation_preserves_parked_cases_and_orders_evaluations_last(self):
+        from archive_research.search_projection import FORMAT, base_entry, entry_postings, seal
+
+        self.add_local_case()
+        evidence, history, current, _ = snapshot()
+        base = evidence['cases'][-1]
+        initial = current[-1]
+        first, second = [view['key'] for view in base['views'][:2]]
+        for key, group, priority in [('D02', 'Report', 0), ('H01', 'Handwriting examples', 2)]:
+            evidence['cases'].append({
+                **base, 'key': key, 'title': f'Bound finding {key}', 'group_label': group,
+                'research_priority': priority,
+                'finding_views': {f'{key}-assessment': {
+                    'question': base['question'], 'source_view': first, 'evidence_view': second,
+                    'source_context': [], 'evidence_context': [],
+                }},
+            })
+            history.append({**initial, 'case_key': key, 'key': f'{key}-assessment'})
+        evidence['cases'].append({**base, 'key': 'P02', 'title': 'Saved historic assessment'})
+        history.append({**initial, 'case_key': 'P02', 'key': 'P02-assessment', 'review': 'accepted',
+                        'reviewer': 'operator', 'reviewed_at': '2026-11-18T12:00:00Z'})
+        atomic_write(self.root / 'records/evidence.json', json.dumps(evidence).encode())
+        path = self.root / 'records/assertions.jsonl'
+        stored = b''.join(json.dumps(row).encode() + b'\n' for row in history)
+        atomic_write(path, stored)
+        token = rebuild()
+
+        landing = self.client.get('/cases/')
+        self.assertEqual([[c.key for c in cases] for _, cases in landing.context['sections']],
+                         [['D02', 'P02'], ['H01']])
+        self.assertNotContains(landing, '/cases/P01/')
+        self.assertNotContains(landing, '?demo=1')
+        current_case = self.client.get('/cases/D02/?q=local')
+        self.assertEqual([item['key'] for item in current_case.context['queue']], ['D02'])
+        current_case = self.client.get('/cases/D02/')
+        self.assertEqual([item['key'] for item in current_case.context['queue']], ['D02', 'P02', 'H01'])
+        self.assertEqual(current_case.context['next_case_url'], '/cases/P02/')
+        parked = self.client.get(f'/cases/P01/?revision={token}')
+        self.assertContains(parked, 'Research history · 1 revisions')
+        self.assertTrue(parked.context['queue'][0]['outside_filter'])
+        citation = self.client.get(f'/cases/P01/citations/{first}/?revision={token}')
+        self.assertEqual(citation.status_code, 200)
+
+        entries = [
+            base_entry(f'finding:{key}', 'finding', {'unit': 'fixture', 'object_id': key}, {},
+                       {'value': 'Test evidence'}, {'case_key': key, 'key': f'{key}-assessment', 'revision': 0})
+            for key in ('P01', 'P02')
+        ]
+        entries.append(base_entry('a' * 64, 'extraction', {'unit': 'fixture', 'object_id': 'page'}, {},
+                                  {'text': 'Test evidence'}, {}))
+        projection = seal({'format': FORMAT, 'metadata_adopted': False, 'entries': entries,
+                           'postings': entry_postings(entries), 'coverage': {},
+                           'unavailable': [], 'refreshed_at': 'synthetic'})
+        with override_settings(PROJECT={'mode': 'local_review', 'research_index': 'fixture.json'}), \
+             patch('archive_research.web.extraction.base_search_projection', return_value=(None, projection)):
+            response = self.client.get('/research/?q=evidence')
+        self.assertContains(response, '3 matches')
+        self.assertContains(response, 'This finding belongs to a separate history.', count=2)
+        self.assertContains(response, 'Inspect source evidence')
+        self.assertNotContains(response, '/cases/P01/')
+        self.assertNotContains(response, '/cases/P02/')
+        self.assertEqual(path.read_bytes(), stored)
 
     def test_real_review_is_scoped_and_preserves_demo_history(self):
         with override_settings(PROJECT={'mode': 'local_review'}):
@@ -1826,7 +1908,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             evidence = json.loads(path.read_text())
             del evidence['cases'][1]['intended_use']
             atomic_write(path, json.dumps(evidence).encode())
-            self.assertEqual(self.client.get('/').status_code, 409)
+            self.assertEqual(self.client.get('/cases/').status_code, 409)
 
     def test_external_root_binding_requires_exact_mapping_and_guard(self):
         from .records import check_binding

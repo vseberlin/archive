@@ -27,9 +27,19 @@ MIDDLEWARE = ['django.middleware.security.SecurityMiddleware',
 TEMPLATES = [{'BACKEND': 'django.template.backends.django.DjangoTemplates', 'APP_DIRS': True,
               'OPTIONS': {'context_processors': ['django.template.context_processors.request',
                            'django.contrib.auth.context_processors.auth',
+                           'archive_research.web.workbench.shell_context',
                            'django.contrib.messages.context_processors.messages']}}]
 DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3',
                         'NAME': PILOT_ROOT / 'pilot.sqlite3', 'OPTIONS': {'timeout': 10}}}
+if 'workbench' in MACHINE:
+    workbench = MACHINE['workbench']
+    DATABASES['workbench'] = {
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': workbench['database'],
+        'HOST': workbench['socket_directory'],
+        'PORT': workbench['port'],
+        'OPTIONS': {'application_name': 'archive-workbench'},
+    }
 # One disposable projection table; built-in auth/session tables use Django migrations.
 # Rebuild this table from readable files rather than maintaining schema history.
 MIGRATION_MODULES = {'research_web': None}

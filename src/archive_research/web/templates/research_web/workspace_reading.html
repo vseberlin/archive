@@ -1,7 +1,41 @@
 <p class="field-label">{{ side_label }}</p><h2>{{ view.label }}</h2>
-{% if view.text_quality_note %}<p class="text-gap">{{ view.text_quality_note }}</p>{% endif %}
+{% if view.text_quality_note and not view.expects_handwriting %}<p class="text-gap">{{ view.text_quality_note }}</p>{% endif %}
 {% if view.available %}
-  {% if view.ocr.status == 'ready' %}
+  {% if view.handwriting_reading %}{% include 'research_web/handwriting_reading.html' %}
+  {% elif view.expects_handwriting %}<p class="text-gap">The saved handwriting transcript could not be verified for this view.</p>
+  {% elif view.caption_reading %}
+    {% with reading=view.caption_reading %}
+      {% include 'research_web/article_reading.html' %}
+      <h3>Printed caption</h3>
+      <pre class="ocr-text">{{ reading.printed }}</pre>
+      {% if reading.attribution.review == 'accepted' %}<p class="muted">Case finding accepted by {{ reading.attribution.reviewer }} · revision {{ reading.attribution.revision }}{% if reading.attribution.value %}<br>{{ reading.attribution.value }}{% endif %}</p>{% endif %}
+      {% if reading.correction %}
+        <h3>Saved transcription</h3>
+        <pre class="ocr-text">{{ reading.correction.text }}</pre>
+        <p class="muted">{{ reading.correction.author }} · revision {{ reading.correction.revision }}</p>
+      {% endif %}
+      {% if reading.relationship %}<p class="muted">Saved line role · {{ reading.relationship.role }}</p>{% endif %}
+      {% if reading.raw %}<details><summary>OCR of this caption</summary><pre class="ocr-text">{{ reading.raw }}</pre></details>{% endif %}
+      {% if reading.edit_url %}<p><a href="{{ reading.edit_url }}">Review this caption in Prüfen</a></p>{% endif %}
+      {% for line in reading.related_lines %}
+        <section class="reading-block">
+          <h3>Saved {{ line.role }}</h3>
+          {% if line.correction %}
+            <pre class="ocr-text">{{ line.correction.text }}</pre>
+            <p class="muted">{{ line.correction.author }} · revision {{ line.correction.revision }}</p>
+            {% if line.raw %}<details><summary>OCR of this line</summary><pre class="ocr-text">{{ line.raw }}</pre></details>{% endif %}
+          {% else %}
+            <p class="muted">Unreviewed OCR</p>
+            <pre class="ocr-text">{{ line.raw }}</pre>
+          {% endif %}
+          <p><a href="{{ line.edit_url }}">Review this {{ line.role }} in Prüfen</a></p>
+        </section>
+      {% endfor %}
+      {% if reading.workbench_unavailable %}<p class="muted">Workbench line review is currently unavailable.</p>{% endif %}
+    {% endwith %}
+  {% elif view.show_catalogue_reading %}
+    {% include 'research_web/catalogue_context.html' with heading='Catalogue metadata' rows=view.catalogue.reading_rows %}
+  {% elif view.ocr.status == 'ready' %}
     <p class="muted">Unreviewed text. Words, numbers and formulas may be wrong; some page text may be missing. Check the scan.</p>
     {% for table in view.ocr.tables %}
       <section class="prepared-table">
@@ -23,6 +57,6 @@
       </article>{% endfor %}
     {% elif view.ocr.text %}<pre class="ocr-text">{{ view.ocr.text }}</pre>
     {% elif not view.ocr.tables %}<p class="text-gap">No words were recovered in this selected region. Read the scan; this does not mean the original is blank.</p>{% endif %}
-  {% else %}<p class="text-gap">No usable text is available for this view. Read the scan; missing text is not evidence of absence.</p>{% endif %}
+  {% else %}<p class="text-gap">No transcription is available for this view.</p>{% endif %}
   {% if view.observation %}<details><summary>Source observation / assisted reading</summary><pre class="ocr-text">{{ view.observation }}</pre></details>{% endif %}
 {% else %}<p class="text-gap">Source unavailable: {{ view.error }}</p>{% endif %}

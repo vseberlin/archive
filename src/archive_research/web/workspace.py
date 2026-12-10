@@ -6,6 +6,8 @@ from django.urls import reverse
 from django.conf import settings
 
 from archive_research.common import ReviewError
+from .case_caption import case_readings as add_case_captions, is_caption_crop
+from .handwriting_reading import add_handwriting
 from .forms import ReviewForm
 from .processing import ocr_status
 from .projection_cache import base_search_projection, case_index
@@ -43,27 +45,64 @@ def text_projection():
     return base_search_projection()[1]
 
 
+def _crop_text(view, cached, projection):
+    # Direct OCR receipts are already bound to this exact preview by ocr_status.
+    # A copied extraction must also describe the same crop in source coordinates.
+    key = cached.get('extraction_key')
+    if cached['status'] != 'ready' or not key:
+        return cached
+    entry = next((entry for entry in projection['entries'] if entry['key'] == key), None) if projection else None
+    if entry and entry['kind'] == 'extraction' and entry['availability'] == 'available':
+        page = entry['evidence']['page']
+        source = {'root': 'sample', **view['source']}
+        region = entry['evidence'].get('region')
+        if (region and [region[k] for k in ('x', 'y', 'width', 'height')] == list(view['region_xywh'])
+                and page['index'] == (view['page_sequence'] if page['kind'] == 'pdf' else 0)
+                and all(page['source'].get(k) == source[k] for k in ('root', 'path', 'size_bytes', 'mtime_ns'))):
+            return cached
+    return {'status': 'unavailable', 'note': 'No OCR reading is bound to this crop.'}
+
+
+def case_readings(record, views):
+    add_case_captions(record, views)
+    root = settings.MACHINE.get('workbench', {}).get('research_root')
+    if root:
+        return add_handwriting(record.key, views, root)
+
+
+def citation_text(view):
+    if view.get('handwriting_reading'):
+        return None
+    cached = ocr_status(view)
+    if not view.get('preview_crop') or cached['status'] != 'ready' or not cached.get('extraction_key'):
+        return cached
+    try:
+        projection = text_projection()
+    except (ReviewError, OSError, ValueError, KeyError, TypeError):
+        projection = None
+    return _crop_text(view, cached, projection)
+
+
 def prepared_text(view, projection, *, indexed=None):
     cached = ocr_status(view)
+    if view.get('preview_crop'):
+        return _crop_text(view, cached, projection)
     if not projection:
         return cached
     matches = (indexed if indexed is not None else case_index(projection)).prepared_entries(view)
     # A cache copied from an indexed extraction is a derived view, not a pinned
     # reading. Reusing a page in another case must not revive its older OCR.
     # Preserve separately prepared/crop-specific caches outside that selection.
-    if cached['status'] == 'ready' and (view.get('preview_crop') or
-            cached.get('extraction_key') not in {entry['key'] for entry in matches}):
+    if cached['status'] == 'ready' and cached.get('extraction_key') not in {entry['key'] for entry in matches}:
         return cached
     if not matches:
         return cached
     selected = matches[-1]  # Last explicitly selected result; no inferred accuracy ranking.
     blocks = []
-    # A cropped preview is not a full-page coordinate plane.
-    if not view.get('preview_crop'):
-        for block in selected['evidence'].get('text_blocks', []):
-            region = block['region']
-            shown = display_region({**view, 'region_xywh': [region[k] for k in ('x','y','width','height')]})
-            blocks.append({**block, 'display_region': shown})
+    for block in selected['evidence'].get('text_blocks', []):
+        region = block['region']
+        shown = display_region({**view, 'region_xywh': [region[k] for k in ('x','y','width','height')]})
+        blocks.append({**block, 'display_region': shown})
     return {'status': 'ready', 'text': selected['fields'].get('positioned_lines') or selected['fields']['text'],
             'blocks': blocks,
             'label': {'pdf-text':'Extracted PDF text','document-text':'Layout-guided OCR','handwriting':'Selected handwritten lines'}.get(selected['extractor'],'Unreviewed machine OCR'),
@@ -109,7 +148,9 @@ def catalogue_context(view, lookup):
             rows.append({'key': key, 'label': label, 'conflict': len(values) > 1,
                          'values': [{'text': text, 'sources': sorted(sources)} for text, sources in values.items()]})
     identities = {(e['source_identity']['unit'], e['source_identity']['object_id']) for e in entries}
-    return {'available': bool(entries), 'rows': rows, 'ambiguous_object': len(identities) > 1,
+    reading_rows = [row for row in rows if row['key'] in ('title', 'date_text', 'creator', 'description', 'inscription')]
+    return {'available': bool(entries), 'rows': rows, 'reading_rows': reading_rows or rows,
+            'ambiguous_object': len(identities) > 1,
             'conflicting_fields': any(row['conflict'] for row in rows),
             'dates': sorted({e['fields']['date_text'] for e in entries if e['fields'].get('date_text')}),
             'creators': sorted({e['fields']['creator'] for e in entries if e['fields'].get('creator')})}
@@ -126,20 +167,23 @@ def navigation(request, key, *, assertion_key=None):
     state = params.get('state', 'all')
     if state not in ('all', 'open', 'reviewed'):
         state = 'all'
-    peers = [c for c in records if c.payload['synthetic'] == record.payload['synthetic']]
+    assessments, evaluations = navigation_cases(records, synthetic=record.payload['synthetic'])
+    peers = assessments + evaluations
+    parked = record not in peers
+    if parked:
+        peers.insert(0, record)
     queue = []
     for candidate in peers:
-        if candidate.payload.get('superseded_by') and candidate.key != key:
-            continue
+        active = candidate.key == key
         reviews = [a['review'] for a in candidate.payload['assertions'] if not a.get('component_assertions')]
         is_open = any(r in ('unreviewed', 'unresolved') for r in reviews)
         label = reviews[0].title() if len(set(reviews)) == 1 else 'Mixed findings'
         matches = (not query or query.casefold() in
                    (candidate.key + ' ' + candidate.title + ' ' + candidate.payload.get('question', '')).casefold())
-        matches = matches and (state == 'all' or is_open == (state == 'open'))
-        if matches or candidate.key == key:
+        matches = matches and (state == 'all' or is_open == (state == 'open')) and not (parked and active)
+        if matches or active:
             queue.append({'key': candidate.key, 'title': candidate.title, 'status': label,
-                          'active': candidate.key == key, 'outside_filter': not matches,
+                          'active': active, 'outside_filter': not matches,
                           'url': case_url(candidate.key, query, state)})
     position = next(i for i, c in enumerate(queue) if c['active'])
     assertions = [a for a in record.payload['assertions'] if a['relation'] != 'person_attribution']
@@ -189,12 +233,17 @@ def context(request, key, *, assertion_key=None, form=None, save_error='', compa
                 raise ReviewError(view['unavailable_reason'])
             check_binding(view['source'])
             check_binding(view['preview'])
-            view.update(available=True, region=display_region(view), ocr=prepared_text(view, projection, indexed=indexed),
+            caption_crop = is_caption_crop(record, view)
+            ocr = prepared_text(view, None if caption_crop else projection, indexed=indexed)
+            has_reading = ocr.get('status') == 'ready' and any(ocr.get(key) for key in ('text', 'blocks', 'tables'))
+            view.update(available=True, region=display_region(view), ocr=ocr,
+                        show_catalogue_reading=bool(view['catalogue']['rows']) and not has_reading,
                         is_pdf=view['source']['path'].lower().endswith('.pdf'),
                         is_tiff=view['source']['path'].lower().endswith(('.tif', '.tiff')))
         except (ReviewError, OSError, ValueError, KeyError, TypeError) as error:
             view['error'] = str(error)
         views.append(view)
+    superseded_limit_prefix = case_readings(record, views)
     default_evidence = next((i for i, view in enumerate(views) if i and
                              (view.get('source') or {}).get('path', '').lower().endswith('.pdf') and
                              view['key'] in assertion['citation_keys']), 1 if len(views) > 1 else 0)
@@ -218,7 +267,10 @@ def context(request, key, *, assertion_key=None, form=None, save_error='', compa
         focus['anchor_indices'] = [v['index'] for v in focus['anchor_views']]
         focus['evidence_indices'] = [v['index'] for v in focus['evidence_views']]
         default_evidence = focus['evidence']['index']
-    return {**nav, 'views': views,
+    case_limit = record.payload.get('limit', '')
+    if superseded_limit_prefix:
+        case_limit = case_limit.removeprefix(superseded_limit_prefix)
+    return {**nav, 'views': views, 'case_limit': case_limit,
             'finding_focus': focus,
             'default_anchor': focus['anchor']['index'] if focus else comparison['anchor_index'] if comparison else 0,
             'comparison': comparison,

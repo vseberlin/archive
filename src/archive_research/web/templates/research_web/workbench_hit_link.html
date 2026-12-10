@@ -1,0 +1,4 @@
+<a href="{{ hit.url }}"{% if selected_hit.key == hit.key %} aria-current="true"{% endif %}>
+  <span class="wb-rank">{{ hit.rank|stringformat:"02d" }}</span>
+  <span><b>{{ hit.payload.page_key }}</b><small>Bildähnlichkeit {{ hit.similarity|floatformat:3 }}</small>{% if hit.review_label %}<small>{{ hit.review_label }}</small>{% endif %}</span>
+</a>

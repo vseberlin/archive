@@ -351,14 +351,20 @@ def _project(source):
     return revision
 
 
-def checked_cases(expected_revision=None):
+@contextmanager
+def locked_cases(expected_revision=None):
     with file_lock(settings.PILOT_ROOT / 'records/.research.lock'):
         captured = _snapshot()
         revision = captured[3]
         if expected_revision is not None:
             require(expected_revision == revision,
                     'This citation belongs to an earlier review snapshot. Reload the comparison before continuing.')
-        return _checked_cases(revision, captured[0])
+        yield _checked_cases(revision, captured[0])
+
+
+def checked_cases(expected_revision=None):
+    with locked_cases(expected_revision) as cases:
+        return cases
 
 
 def _checked_cases(revision, evidence):

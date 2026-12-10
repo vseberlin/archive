@@ -14,7 +14,6 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 from archive_research.common import ReviewError, require
 from .forms import PhysicalObjectForm, ReviewForm, PersonAttributionForm, ComparisonDecisionForm
 from .records import assertion_case, bound_bytes, case_synthetic, check_binding, checked_cases, display_region, export_bundle, rebuild, save_review, snapshot
-from .processing import ocr_status
 from .records import SaveOutcomeUnknown, physical_assessment, save_physical_object
 from . import extraction
 from . import workspace
@@ -291,13 +290,16 @@ def operator(request):
 def index(request):
     operator(request)
     try:
-        all_cases = [c for c in checked_cases() if not c.payload.get('superseded_by')]
-        real = [c for c in all_cases if not c.payload['synthetic']]
-        show_demo = request.GET.get('demo') == '1'
-        visible = [c for c in all_cases if c.payload['synthetic']] if show_demo else (real or all_cases)
-        return render(request, 'research_web/index.html', {'cases': visible, 'real_count': len(real), 'show_demo': show_demo,
+        records = checked_cases()
+        show_demo = request.GET.get('demo') == '1' or settings.PROJECT.get('mode') == 'synthetic'
+        assessments, evaluations = workspace.navigation_cases(records, synthetic=show_demo)
+        return render(request, 'research_web/index.html', {
+            'sections': [('Research assessments', assessments), ('OCR and handwriting evaluations', evaluations)],
+            'show_demo': show_demo,
+            'has_cases': bool(assessments or evaluations),
             'newspaper_evaluation': not show_demo and bool(settings.PROJECT.get('newspaper_evaluation_packet')),
-            'roof_trace_evaluation': not show_demo and bool(os.environ.get('ARCHIVE_ROOF_TRACE_PACKET'))})
+            'roof_trace_evaluation': not show_demo and bool(os.environ.get('ARCHIVE_ROOF_TRACE_PACKET')),
+        })
     except (ReviewError, OSError, ValueError, KeyError, TypeError) as error:
         return unavailable(request, error)
 
@@ -353,9 +355,11 @@ def citation(request, key, view_key):
         record, view = comparison_view(request, key, view_key)
         check_binding(view['source'])
         check_binding(view['preview'])
+        view = {**view, 'available': True}
+        workspace.case_readings(record, [view])
         return render(request, 'research_web/citation.html', {
             'case': record, 'view': view,
-            'region': display_region(view), 'ocr': ocr_status(view),
+            'region': display_region(view), 'ocr': None if view.get('caption_reading') else workspace.citation_text(view),
             'source_is_pdf': view['source']['path'].lower().endswith('.pdf'),
             'source_is_tiff': view['source']['path'].lower().endswith(('.tif', '.tiff')),
             'assertions': [a for a in record.payload['assertions'] if view_key in a['citation_keys']]})

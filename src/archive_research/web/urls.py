@@ -4,9 +4,10 @@ from django.contrib.staticfiles.views import serve
 from django.urls import path
 
 from . import newspaper_evaluation, roof_trace, views
+from .workbench import workbench_routes
 
 urlpatterns = [
-    path('', views.index, name='index'),
+    *workbench_routes(views.index),
     path('evaluations/newspaper/', newspaper_evaluation.packet, name='newspaper_evaluation'),
     path('evaluations/roof-trace/', roof_trace.index, name='roof_trace'),
     path('evaluations/roof-trace/<slug:key>/', roof_trace.case_detail, name='roof_trace_case'),

@@ -1,0 +1,11 @@
+{% with reading=view.handwriting_reading %}
+<section class="handwriting-reading">
+  <h3>Handwriting transcript</h3>
+  <p class="muted">Machine transcription · {{ reading.model }} · unreviewed</p>
+  <pre class="ocr-text" lang="de">{{ reading.text }}</pre>
+  {% if reading.uncertain %}<h4>Uncertain readings</h4>
+    <ul>{% for line in reading.uncertain %}<li>Line {{ line.line_number }} · {{ line.uncertainty }}</li>{% endfor %}</ul>
+  {% endif %}
+  <p class="muted">{{ reading.source_name }} · transcript {{ reading.page }} · lines {{ reading.start }}–{{ reading.end }}</p>
+</section>
+{% endwith %}

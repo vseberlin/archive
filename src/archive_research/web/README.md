@@ -485,3 +485,31 @@ Comparison measures the arc length of the human’s visible lines within or beyo
 Each manifest case specifies its id, role, title, native width and height, tolerance in native pixels, Master SHA-256, and the flat names and SHA-256 digests of its prepared full-size JPEG and frozen profile JSON. Use `python -m archive_research.web.roof_trace_profile MASK NATIVE_WIDTH NATIVE_HEIGHT PROFILE_JSON` in the existing image-processing environment to prepare the sky-facing profile of a registered, full-frame binary mask. The web request only needs the prepared files.
 
 For a focused follow-up on a reviewed practice photograph, set `ARCHIVE_ROOF_TRACE_OCCLUSION` to its case id at launch. The additional case accepts a separate pair of endpoints for each hidden span and reports the horizontal width claimed by the frozen prediction within their union. Reappearing roof between pairs is excluded from that measurement. Its case id and receipt name use the suffix `-hidden`. Existing references retain their original bindings.
+
+## PostgreSQL workbench and retrieval checks
+
+Install the `web` and `postgres` extras in the local pilot environment. The
+private machine configuration supplies `workbench.database`, `socket_directory`,
+`port` and `research_root`, plus `source_roots.archive` for holdings. The staff
+interface shares catalogue lookup, comparison, case review and extract search.
+Unit catalogues and portable research files supply the read-only inputs.
+The PostgreSQL database needs the `vector` and `pg_trgm` extensions and
+an existing `workbench` schema writable by the import role. Set
+`workbench.review_root` to an existing private directory for saving reviews.
+
+Using the project's guarded launcher, run the web management command
+`workbench_import --all` for a cold rebuild. Add `--unit <key>` to refresh
+selected units. `--extracts` updates only their extract projections. An offline
+unit keeps its preceding projection. Keep review history in its configured
+private file store.
+
+A site can optionally supply source-verified case readings through
+`case-bindings.json` in its private pilot runtime root (owner access only).
+The caption and handwriting tests illustrate the binding format with synthetic
+sources. Without a local binding, ordinary case and catalogue views remain available.
+
+Run the read-only [retrieval health SQL](../../../tools/workbench-retrieval-health.sql)
+with psql against the configured database. It checks import counts, vector
+dimensions, zero norms, exact-vector pairs and clipping-to-caption coverage.
+Use compatible non-null vector spaces for nearest-neighbour comparisons. Use
+current reviewed photo–crop pairs as relevance labels for Recall@k.

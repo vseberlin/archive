@@ -1,0 +1,6 @@
+<section aria-label="Artikeltext im Zeitungsausschnitt" class="article-reading">
+<h3>Artikeltext unter „{{ reading.printed }}“</h3>
+{% if reading.article %}<div class="ocr-text" style="white-space:pre-line">{{ reading.article.text }}</div>
+<p class="muted">Eingebetteter PDF-Text · maschinelle Lesung · {{ reading.article.count }} Druckzeilen im Ausschnitt · WF-Sender, Seite {{ reading.article.leaf }}</p>
+{% else %}<p class="muted">Für diesen Artikelausschnitt ist derzeit keine positionsgebundene Lesung verfügbar.</p>{% endif %}
+</section>

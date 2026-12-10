@@ -1,7 +1,11 @@
-{% extends 'research_web/base.html' %}{% block title %}Cases{% endblock %}{% block content %}
-<div class="eyebrow">Evidence workspace</div><h1>Research comparisons</h1>
-<p class="muted">Investigate connections between photographs, publications and documentary evidence. Current research samples appear first; earlier cases and their review history remain available below.</p>
-{% if real_count %}<p><strong>{{ real_count }} real review cases</strong> · <a href="{% url 'index' %}">Real material</a> · <a href="{% url 'index' %}?demo=1">Synthetic demonstration</a></p><div class="notice">Local research and review. Prepared observations await your assessment; no catalogue metadata has been adopted.</div>{% else %}<div class="notice">Synthetic fixtures only. Descriptions and initial decisions in this demonstration are invented.</div>{% endif %}
+{% extends 'research_web/base.html' %}
+{% block title %}{% if workbench_enabled %}Recherchefälle{% else %}Assessments and evaluations{% endif %}{% endblock %}
+{% block content %}
+{% if show_demo %}
+  <h1>Synthetic demonstration</h1>
+{% else %}
+  <h1>{% if workbench_enabled %}Recherchefälle{% else %}Assessments and evaluations{% endif %}</h1>
+  <nav aria-label="Weitere Recherchewerkzeuge" class="wb-tools"><a href="{% url 'page_search' %}">Seitensuche</a><a href="{% url 'image_leads' %}">Bildspuren</a>{% if user.is_staff %}<a href="{% url 'admin:index' %}">Verwaltung</a>{% endif %}</nav>
   {% if newspaper_evaluation %}
     <article class="card">
       <h2><a href="{% url 'newspaper_evaluation' %}">WF-Sender photograph and caption evaluation</a></h2>
@@ -12,5 +16,18 @@
       <h2><a href="{% url 'roof_trace' %}">Roof trace evaluation</a></h2>
     </article>
   {% endif %}
-{% for case in cases %}<article class="card"><span class="badge">{% if case.payload.synthetic %}Synthetic demonstration{% else %}{{ case.key }} · {{ case.payload.group_label }}{% endif %}</span><h2><a href="{{ case.get_absolute_url }}">{{ case.title }}</a></h2><p>{{ case.payload.views|length }} source views{% if case.payload.question %} · {{ case.payload.question }}{% endif %}</p>{% if case.payload.limit %}<p class="muted">{{ case.payload.limit }}</p>{% endif %}<a class="button" href="{{ case.get_absolute_url }}">Open comparison</a></article>{% empty %}<p>No cases loaded.</p>{% endfor %}
+{% endif %}
+{% for heading, cases in sections %}
+  {% if cases %}
+    {% if not show_demo %}<h2>{{ heading }}</h2>{% endif %}
+    {% for case in cases %}
+      <article class="card">
+        {% if not show_demo %}<span class="badge">{{ case.key }} · {{ case.payload.group_label }}</span>{% endif %}
+        <h3><a href="{{ case.get_absolute_url }}">{{ case.title }}</a></h3>
+        {% if case.payload.question %}<p>{{ case.payload.question }}</p>{% endif %}
+      </article>
+    {% endfor %}
+  {% endif %}
+{% endfor %}
+{% if not has_cases and not newspaper_evaluation and not roof_trace_evaluation %}<p>No cases available.</p>{% endif %}
 {% endblock %}

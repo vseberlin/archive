@@ -54,6 +54,8 @@ tools/archive-preservation/copyhash
 *.db
 *.db-*
 *.sql
+# Reviewed read-only notebook queries.
+!/tools/workbench-retrieval-health.sql
 *.csv
 *.tsv
 *.xlsx

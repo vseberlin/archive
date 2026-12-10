@@ -1,0 +1,23 @@
+<section class="wb-sheet" id="line-review"><h2>Text am Zeitungsausschnitt</h2>
+{% if near_lines %}<nav class="wb-near-lines" aria-label="Zeile am Bild auswählen">{% for item in near_lines %}
+<a class="wb-line" href="{{ item.url }}"{% if item.key == review_line.key %} aria-current="true"{% endif %}><small>{{ item.label }}</small>{{ item.display|truncatechars:105 }}</a>
+{% endfor %}</nav>{% else %}<p>Direkt am Bild wurde keine Textzeile zugeordnet.</p>{% endif %}
+{% if other_lines %}<details class="wb-other-lines"><summary>Weitere Zeile der Seite zuordnen</summary><form action="{% url 'workbench_compare' %}#line-review">
+<input type="hidden" name="crop" value="{{ review_crop.key }}">{% if photo %}<input type="hidden" name="photo" value="{{ photo.key }}">{% endif %}{% if text_query %}<input type="hidden" name="text" value="{{ text_query }}">{% endif %}
+<label for="other-line">Verknüpfte Zeile</label><select id="other-line" name="line">{% for item in other_lines %}<option value="{{ item.key }}"{% if item.key == review_line.key %} selected{% endif %}>{{ item.display|truncatechars:110 }}</option>{% endfor %}</select><button>Zeile öffnen</button></form></details>{% endif %}
+{% if review_line %}<div class="wb-reading">
+<h3>{{ review_line.label }}</h3>
+<figure><a href="{{ review_line.image }}" target="_blank" rel="noopener"><img src="{{ review_line.image }}" alt="Gewählte Textzeile im Zeitungsdruck"></a><figcaption><a href="{{ review_line.page_url }}#line-review">Position auf der Zeitungsseite ansehen</a></figcaption></figure>
+<dl><dt>Maschinen-OCR</dt><dd class="wb-ocr">{{ review_line.raw }}</dd>{% if review_line.printed %}<dt>Lesung im Fall R01</dt><dd>{{ review_line.printed }}</dd>{% endif %}
+{% if review_line.transcription %}<dt>Gespeicherte Lesung</dt><dd>{{ review_line.transcription.text }}<small>{{ review_line.transcription.author }} · {{ review_line.transcription.created_at }}</small></dd>{% endif %}
+{% if review_line.relation %}<dt>Gespeicherte Zuordnung</dt><dd>{{ review_line.label }}<small>{{ review_line.relation.author }} · {{ review_line.relation.created_at }}</small></dd>{% endif %}</dl>
+{% if review_line.state.relationship.stale or review_line.state.transcription.stale %}<p>Die gespeicherte Prüfung gehört zu einem früheren Belegstand.</p>{% elif review_available and review_line.state.binding %}
+<form method="post" action="{% url 'workbench_save' %}" class="wb-review-form">{% csrf_token %}
+<input type="hidden" name="action" value="line"><input type="hidden" name="photo" value="{{ photo.key }}"><input type="hidden" name="crop" value="{{ review_crop.key }}"><input type="hidden" name="line" value="{{ review_line.key }}">
+<input type="hidden" name="binding" value="{{ review_line.state.binding }}"><input type="hidden" name="relationship_revision" value="{{ review_line.state.relationship.revision }}"><input type="hidden" name="transcription_revision" value="{{ review_line.state.transcription.revision }}"><input type="hidden" name="text_query" value="{{ text_query }}">
+<label for="line-reading">Lesung nach dem Zeitungsdruck</label><textarea id="line-reading" name="reading" required rows="2" maxlength="8000">{{ review_line.display }}</textarea>
+<label for="line-role">Bezug zum Foto</label><select id="line-role" required name="role"><option value="">Funktion auswählen</option>{% for key,label in line_roles %}<option value="{{ key }}"{% if key == review_line.role %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+<button>Lesung und Zuordnung speichern</button></form>{% else %}<p>Für diese Zeile ist keine neue Prüfung verfügbar.</p>{% endif %}</div>{% endif %}
+</section>
+
+{% if newspaper_reading %}<div class="wb-sheet">{% include 'research_web/article_reading.html' with reading=newspaper_reading %}</div>{% endif %}

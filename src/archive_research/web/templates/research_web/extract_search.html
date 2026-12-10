@@ -1,0 +1,38 @@
+{% extends 'research_web/base.html' %}
+{% block language %}de{% endblock %}
+{% block title %}Extrakte · Archiv-Werkbank{% endblock %}
+{% block body_class %}workbench-page{% endblock %}
+{% block extra_head %}{% include 'research_web/workbench_catalogue_style.html' %}{% endblock %}
+{% block content %}
+<div class="wb-wrap wb-entry" lang="de">
+  <a href="{% url 'workbench_catalogue' %}">← Bestand</a>
+  <h1>Extrakte durchsuchen</h1>
+  <form class="wb-entry-card wb-catalogue-search" method="get" role="search">
+    <div><label for="extract-query">Wörter im Extrakt</label>
+      <input id="extract-query" type="search" name="q" value="{{ query }}" maxlength="160" required></div>
+    <div><label for="extract-unit">Sammlung</label>
+      <select id="extract-unit" name="unit"><option value="">Alle Sammlungen</option>
+      {% for item in units %}<option value="{{ item }}"{% if item == unit %} selected{% endif %}>{{ item }}</option>{% endfor %}</select></div>
+    <button class="wb-primary">Suchen</button>
+  </form>
+  {% if offline %}<p role="status">Die Datenbank ist zurzeit nicht erreichbar.</p>
+  {% elif detail %}
+    <article><h2>{% if kind == 'extract.draft_transcript' %}Handschrift · Transkriptentwurf{% else %}{{ kind }}{% endif %}</h2>
+      <p>Sammlung <strong>{{ unit }}</strong></p>
+      {% if kind == 'extract.draft_transcript' %}<p>Maschinelle Lesung. Unsichere Stellen sind an der jeweiligen Zeile vermerkt.</p>{% endif %}
+      {% if source_path %}<p>Quelle <code>{{ source_path }}</code></p>{% endif %}
+      {% if result_path %}<p>Extrakt <code>{{ result_path }}</code></p>{% endif %}
+      {% if sha256 %}<p>SHA-256 <code>{{ sha256 }}</code></p>{% endif %}
+      {% if lines %}
+        <ol>{% for line in lines %}<li value="{{ line.line_number }}">{{ line.text }}{% if line.uncertainty %} <small>Unsichere Lesung · {{ line.uncertainty }}</small>{% endif %}</li>{% endfor %}</ol>
+      {% else %}<div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ text }}</div>{% endif %}
+    </article>
+  {% elif query %}
+    {% if more %}<p>Die ersten 50 Treffer werden angezeigt. Weitere Suchwörter grenzen die Auswahl ein.</p>{% endif %}
+    <ol>{% for collection,kind,key,snippet,label in hits %}
+      <li><a href="?q={{ query|urlencode }}&amp;unit={{ collection|urlencode }}&amp;key={{ key|urlencode }}">{{ label }}</a>
+        <small>{{ collection }} · {% if kind == 'extract.draft_transcript' %}Transkriptentwurf{% else %}{{ kind }}{% endif %}</small><p>{{ snippet }}</p></li>
+    {% empty %}<li>Keine Texttreffer für diese Suche.</li>{% endfor %}</ol>
+  {% endif %}
+</div>
+{% endblock %}
