@@ -10,10 +10,11 @@ from pathlib import Path
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
-from django.db import transaction
+from django.db import DatabaseError, transaction
 
 from archive_research.common import ReviewError, atomic_write, checked_member, content_revision, file_lock, read_bytes, require
 from .models import ResearchCase
+from . import authored
 from .people import RELATION as PERSON_ATTRIBUTION, validate_candidates, validate_attribution
 from archive_research.review_feedback import view_locator, validate_pair
 
@@ -132,7 +133,9 @@ def _snapshot():
 
 def _record_bytes():
     root = settings.PILOT_ROOT / 'records'
-    return read_bytes(root / 'evidence.json'), read_bytes(root / 'assertions.jsonl')
+    evidence = read_bytes(root / 'evidence.json')
+    history = authored.Journal('assertions').read() if authored.enabled() else read_bytes(root / 'assertions.jsonl')
+    return evidence, history
 
 
 def validate_records(evidence_bytes, assertion_bytes):
@@ -510,16 +513,25 @@ def _append_record(authority, record):
     revision = captured[3]
     logger = logging.getLogger(__name__)
     try:
-        atomic_write(path, new_bytes)
-    except OSError:
+        if authored.enabled():
+            authored.Journal('assertions').append(old_bytes, new_bytes[len(old_bytes):])
+        else:
+            atomic_write(path, new_bytes)
+    except (OSError, DatabaseError) as failure:
         # The write can raise after replacing the history. Only the old or
         # prospective bytes can resolve the outcome under the same lock.
         try:
-            confirmed = read_bytes(path)
-        except (OSError, ReviewError) as confirmation_error:
+            if isinstance(failure, DatabaseError) and authored.enabled():
+                from django.db import connections
+                connections['workbench'].close()
+            confirmed = _record_bytes()[1] if authored.enabled() else read_bytes(path)
+        except (OSError, DatabaseError, ReviewError) as confirmation_error:
             logger.exception('Could not confirm review history after a write error')
             raise SaveOutcomeUnknown('The review history could not be checked after a storage error.') from confirmation_error
         if confirmed == old_bytes:
+            if isinstance(failure, DatabaseError):
+                # A disconnected COMMIT can still be finishing on the server.
+                raise SaveOutcomeUnknown('Database save could not be confirmed. Reopen the record.') from failure
             raise
         if confirmed != new_bytes:
             logger.exception('Review history did not match either snapshot after a write error')

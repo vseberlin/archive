@@ -14,6 +14,8 @@ from archive_research.workbench_inputs import _key
 
 
 MATCH_STATUSES = ('accepted', 'rejected', 'unsure')
+BASELINE_STATUSES = ('bearbeitet', 'offen', 'zurückgestellt')
+COMPARISON_VERDICTS = ('yes', 'partial', 'no', 'unsure')
 BULK_DISMISS_LIMIT = 20
 BULK_DISMISS_REASON = 'Weitere Vorschläge gemeinsam verworfen.'
 LINE_ROLES = ('caption', 'heading', 'context', 'unrelated', 'unsure')
@@ -162,6 +164,82 @@ def _line_bindings(crop, passage):
     return {'crop': clipping, 'line': line, 'association': association}, {'line': line}
 
 
+def _baseline_evidence(evidence):
+    require(isinstance(evidence, dict) and type(evidence.get('id')) is int and evidence['id'] >= 0,
+            'Invalid test case number')
+    return {'id': evidence['id'],
+            'title': _text(evidence.get('title'), 'test case title', 2000, nonempty=True),
+            'question': _text(evidence.get('question'), 'test case question', 20_000, nonempty=True),
+            'locator': _text(evidence.get('locator'), 'test case locator', 4000, nonempty=True),
+            'source': _relative(_text(evidence.get('source'), 'test case source', 4096, nonempty=True))}
+
+
+def _baseline_metrics(metrics):
+    counts = ('decisions', 'corrections', 'reopens')
+    require(isinstance(metrics, dict) and metrics.keys() <= {'known', 'minutes', *counts},
+            'Invalid test case metrics')
+    if 'known' in metrics:
+        require(metrics['known'] in ('ja', 'nein'), 'Invalid prior knowledge')
+    if 'minutes' in metrics:
+        minutes = _text(metrics['minutes'], 'elapsed minutes', 24)
+        require(re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', minutes), 'Invalid elapsed minutes')
+    require(all(type(metrics[key]) is int and metrics[key] >= 0 for key in counts if key in metrics),
+            'Invalid test case count')
+    return metrics.copy()
+
+
+def _baseline_decision(status, finding, citation, metrics):
+    require(status in BASELINE_STATUSES, 'Invalid test case status')
+    return {'status': status, 'finding': _text(finding, 'test case finding', 20_000, nonempty=True).strip(),
+            'citation': _text(citation, 'test case citation', 4000, nonempty=status == 'bearbeitet').strip(),
+            'metrics': _baseline_metrics(metrics)}
+
+
+def _comparison_result(value):
+    require(isinstance(value, dict) and value.get('verdict') in COMPARISON_VERDICTS,
+            'Invalid comparison verdict')
+    return {'binding': _sha256(value.get('binding')), 'verdict': value['verdict'],
+            'origin': _text(value.get('origin'), 'proposal origin', 2000, nonempty=True),
+            'original': _text(value.get('original'), 'original proposal', 8000, nonempty=True),
+            'reading': _text(value.get('reading'), 'reviewed proposal', 8000, nonempty=True)}
+
+
+def _page_reading_evidence(evidence):
+    """Keep imports immutable. Bind the edited reading to its complete displayed inputs."""
+    from archive_research.extract_import import UNIT_FOLDERS
+
+    unit = evidence['unit']
+    folder = UNIT_FOLDERS[unit]
+    src = evidence['source']
+    path = _relative(src['path'])
+    require(src['root'] == 'holdings' and (
+            path.startswith((f'units/{folder}/masters/', f'units/{folder}/export/'))
+            or (unit == 'aeb' and path.startswith('units/aeb/documents/') and path.lower().endswith('.pdf')
+                and evidence['key'].startswith('aeb:extract.native_text:'))),
+            'Invalid page source')
+    _sha256(src['sha256'])
+    if path.lower().endswith('.pdf'):
+        require(type(src.get('page')) is int and src['page'] > 0, 'Invalid physical page')
+    inputs = evidence['inputs']
+    require(isinstance(inputs, list) and 1 <= len(inputs) <= 8 and inputs[0]['key'] == evidence['key'],
+            'Missing reading sources')
+    for item in inputs:
+        key = _text(item['key'], 'reading key', 1024, nonempty=True)
+        require(key.startswith(unit + ':extract.'), 'Foreign reading')
+        _sha256(item['digest'])
+    _text(evidence['original'], 'raw reading', 50000)
+    _text(evidence['prepared'], 'prepared reading', 50000)
+    return evidence
+
+
+def _reading_keys(evidence):
+    # A new extraction can change the preferred reading. It must not hide an
+    # earlier reviewer revision for this physical page.
+    src = evidence['source']
+    return [evidence['unit'], src['path'], str(src.get('page', '')), str(src.get('frame', 0)),
+            str(src.get('member', ''))]
+
+
 def _fingerprint(evidence):
     return content_revision(encoded(evidence).encode('utf-8'))
 
@@ -195,16 +273,36 @@ def _load_history(data):
             for record in records:
                 kind, keys = record['kind'], record['keys']
                 evidence = record['evidence']
-                expected = {'match': ('photo', 'crop'), 'relationship': ('crop', 'line'),
-                            'transcription': ('line',)}[kind]
-                require(keys == [evidence[item]['key'] for item in expected]
-                        and record['binding'] == _fingerprint(evidence), 'Invalid review evidence binding')
+                if kind == 'page_reading':
+                    expected_keys = _reading_keys(_page_reading_evidence(evidence))
+                    _text(record['text'], 'reviewed page reading', 50000, nonempty=True)
+                elif kind == 'baseline':
+                    require(_baseline_evidence(evidence) == evidence, 'Invalid test case evidence')
+                    expected_keys = [str(evidence['id'])]
+                    decision = _baseline_decision(record['status'], record['finding'], record['citation'],
+                                                  record['metrics'])
+                    require(all(record[key] == value for key, value in decision.items()), 'Invalid test case decision')
+                    if 'comparison' in record:
+                        require('caption' not in record and _comparison_result(record['comparison']) == record['comparison'],
+                                'Invalid saved comparison')
+                    if 'caption' in record:
+                        snapshot = record['caption']
+                        require(isinstance(snapshot, dict) and snapshot['role'] in LINE_ROLES
+                                and _sha256(snapshot['binding']) == snapshot['binding']
+                                and _sha256(snapshot['reading_revision']) == snapshot['reading_revision'],
+                                'Invalid caption review')
+                else:
+                    expected = {'match': ('photo', 'crop'), 'relationship': ('crop', 'line'),
+                                'transcription': ('line',)}[kind]
+                    expected_keys = [evidence[item]['key'] for item in expected]
+                require(keys == expected_keys and record['binding'] == _fingerprint(evidence),
+                        'Invalid review evidence binding')
                 if kind == 'match':
                     require(record['status'] in MATCH_STATUSES, 'Invalid match decision')
                     _text(record['reason'], 'review reason', 2000)
                 elif kind == 'relationship':
                     require(record['role'] in LINE_ROLES, 'Invalid line role')
-                else:
+                elif kind == 'transcription':
                     _text(record['text'], 'corrected transcription', 8000)
                 history = index.setdefault((kind, tuple(keys)), [])
                 revision = record['revision']
@@ -217,13 +315,19 @@ def _load_history(data):
 
 
 class ReviewStore:
-    """One read snapshot per view, with writes rechecking the file under its stable lock."""
+    """One snapshot per view. Recheck the authoritative history for each save."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, backend=None, check_legacy=None):
         self.root = _private_root(root)
+        self.backend = backend
+        self.check_legacy = check_legacy
         self.path = self.root / HISTORY_NAME
 
     def _read(self):
+        if self.backend is not None:
+            return self.backend.read()
+        if self.check_legacy:
+            self.check_legacy()
         plain_file(self.path)
         if self.path.exists():
             info = self.path.stat()
@@ -239,6 +343,10 @@ class ReviewStore:
         return {'binding': _fingerprint(evidence),
                 **_state(self._index, 'match', [photo['key'], crop['key']], evidence)}
 
+    def baseline(self, evidence):
+        evidence = _baseline_evidence(evidence)
+        return {'binding': _fingerprint(evidence), **_state(self._index, 'baseline', [str(evidence['id'])], evidence)}
+
     def line(self, crop, passage):
         relationship, transcription = _line_bindings(crop, passage)
         return {'binding': _fingerprint(relationship),
@@ -249,6 +357,20 @@ class ReviewStore:
         _record(passage)
         evidence = {'line': _line_evidence(passage, passage.get('page'))}
         return _state(self._index, 'transcription', [passage['key']], evidence)
+
+    def reviewed_pairs(self):
+        """Candidates only. Callers must recheck the photo, clipping and each line."""
+        captions = {}
+        for (kind, keys), history in self._index.items():
+            if kind != 'relationship' or history[-1]['role'] != 'caption':
+                continue
+            crop, passage = keys
+            versions = self._index.get(('transcription', (passage,)))
+            text = versions[-1]['text'] if versions else history[-1]['evidence']['line']['raw_ocr']
+            captions.setdefault(crop, {})[passage] = text
+        for (kind, keys), history in self._index.items():
+            if kind == 'match' and history[-1]['status'] in ('accepted', 'unsure'):
+                yield history[-1], captions.get(keys[1], {})
 
     def find_transcriptions(self, query, limit=10):
         """Find retained readings whose bindings callers can verify against current passages."""
@@ -262,6 +384,27 @@ class ReviewStore:
                        and latest['text'] != _line_endings(latest['evidence']['line']['raw_ocr'])),
                       key=lambda result: result['passage_key'])[:limit]
 
+    def page_reading(self, evidence):
+        _page_reading_evidence(evidence)
+        return {'binding': _fingerprint(evidence),
+                **_state(self._index, 'page_reading', _reading_keys(evidence), evidence)}
+
+    def save_page_reading(self, evidence, *, binding, revision, text, author):
+        _page_reading_evidence(evidence)
+        text = _text(text, 'reviewed page reading', 50000, nonempty=True)
+        self._save(binding, evidence, author, [
+            ('page_reading', _reading_keys(evidence), evidence, revision, {'text': text}),
+        ])
+        return self.page_reading(evidence)
+
+    def page_hits(self, query, unit=''):
+        term = query.strip().casefold()
+        if not term:
+            return []
+        return [history[-1] for (kind, _), history in self._index.items()
+                if kind == 'page_reading' and (not unit or history[-1]['evidence']['unit'] == unit)
+                and term in history[-1]['text'].casefold()][:20]
+
     def save_match(self, photo, crop, *, binding, revision, status, reason='', author):
         require(status in MATCH_STATUSES, 'Invalid match decision')
         reason = _text(reason, 'review reason', 2000).strip()
@@ -270,6 +413,24 @@ class ReviewStore:
             ('match', [photo['key'], crop['key']], evidence, revision, {'status': status, 'reason': reason}),
         ])
         return self.match(photo, crop)
+
+    def save_baseline(self, evidence, *, binding, revision, status, finding, citation, author, metrics=None,
+                      caption=None, comparison=None):
+        evidence = _baseline_evidence(evidence)
+        decision = _baseline_decision(status, finding, citation, {} if metrics is None else metrics)
+        updates = [('baseline', [str(evidence['id'])], evidence, revision, decision)]
+        if comparison is not None:
+            require(caption is None, 'Ambiguous comparison')
+            decision['comparison'] = _comparison_result(comparison)
+        if caption is not None:
+            relationship, line_updates = self._line_updates(**caption)
+            require(relationship['crop']['source']['path'] == evidence['source'], 'Wrong assignment source')
+            reading = _text(caption['text'], 'caption reading', 8000, nonempty=True)
+            decision['caption'] = {'binding': _fingerprint(relationship), 'role': caption['role'],
+                                   'reading_revision': content_revision(reading.encode('utf-8'))}
+            updates.extend(line_updates)
+        self._save(binding, evidence, author, updates)
+        return self.baseline(evidence)
 
     def dismiss_matches(self, photo, crops, *, expected_bindings, author, confirmed):
         """Reject a group of unreviewed matches in a single history replacement."""
@@ -320,16 +481,25 @@ class ReviewStore:
 
     def save_line(self, crop, passage, *, binding, relationship_revision, transcription_revision, role, text=None,
                   author):
+        relationship, updates = self._line_updates(crop, passage, binding=binding,
+            relationship_revision=relationship_revision, transcription_revision=transcription_revision,
+            role=role, text=text)
+        self._save(binding, relationship, author, updates)
+        return self.line(crop, passage)
+
+    @staticmethod
+    def _line_updates(crop, passage, *, binding, relationship_revision, transcription_revision, role, text):
         require(role in LINE_ROLES, 'Invalid line role')
         relationship, transcription = _line_bindings(crop, passage)
+        if binding != _fingerprint(relationship):
+            raise ReviewConflict('Caption evidence changed. Reopen the comparison.')
         if text is not None:
             text = _text(text, 'corrected transcription', 8000)
-        self._save(binding, relationship, author, [
+        return relationship, [
             ('relationship', [crop['key'], passage['key']], relationship, relationship_revision, {'role': role}),
             ('transcription', [passage['key']], transcription, transcription_revision,
              None if text is None else {'text': text}),
-        ])
-        return self.line(crop, passage)
+        ]
 
     def _save(self, binding, primary_evidence, author, updates):
         author = _text(author, 'review author', 150, nonempty=True).strip()
@@ -347,11 +517,14 @@ class ReviewStore:
                 if state['stale']:
                     raise ReviewConflict('A saved judgment cites earlier evidence. Reopen its history.')
                 current = state['current']
+                if kind == 'baseline' and current and ('comparison' in current or 'comparison' in proposed):
+                    if current.get('comparison', {}).get('binding') != proposed.get('comparison', {}).get('binding'):
+                        raise ReviewConflict('This test now refers to a different proposal.')
                 if kind == 'transcription' and current is None and proposed is not None:
                     if proposed['text'] == _line_endings(evidence['line']['raw_ocr']):
                         proposed = None
                 revision = state['revision']
-                unchanged = proposed is None or bool(current and all(current[k] == v for k, v in proposed.items()))
+                unchanged = proposed is None or bool(current and all(current.get(k) == v for k, v in proposed.items()))
                 if expected != revision:
                     revisions_match = False
                     exact_retry &= bool(unchanged and proposed is not None and current and
@@ -363,7 +536,12 @@ class ReviewStore:
             if not revisions_match and (changes or not exact_retry):
                 raise ReviewConflict('A newer judgment was saved. Reopen the comparison.')
             if changes:
-                index = self._append_operations(data, author, [changes])
+                # Keep the existing operation format. The case and the line share
+                # one lock, one revision check and one atomic append.
+                groups = [changes]
+                if len(changes) > 1 and changes[0]['kind'] == 'baseline':
+                    groups = [[changes[0]], changes[1:]]
+                index = self._append_operations(data, author, groups)
             self._index = index
 
     def _append_operations(self, data, author, record_groups):
@@ -373,5 +551,10 @@ class ReviewStore:
         replacement = data + b''.join(encoded(operation).encode('utf-8') + b'\n' for operation in operations)
         # Validate the resulting history before replacing the sole authority.
         index = _load_history(replacement)
-        atomic_write(self.path, replacement)
+        if self.backend is not None:
+            self.backend.append(data, replacement[len(data):])
+        else:
+            if self.check_legacy:
+                self.check_legacy()
+            atomic_write(self.path, replacement)
         return index

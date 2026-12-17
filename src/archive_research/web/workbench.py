@@ -4,13 +4,14 @@ from urllib.parse import urlencode
 from django.contrib import messages
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
-from django.db import DatabaseError
+from django.db import DatabaseError, connections, transaction
 from django.http import Http404, HttpResponse
 from django.shortcuts import redirect, render
 from django.urls import path, reverse
 from django.views.decorators.http import require_GET, require_POST
 
 from . import visual_review
+from . import reproduction_evidence
 from . import workbench_search as search
 from .views import operator
 from . import caption_review as reviews
@@ -18,26 +19,50 @@ from .workbench_reviews import ReviewConflict, ReviewError
 
 
 def shell_context(request):
-    return {'workbench_enabled': 'workbench' in settings.DATABASES and settings.PROJECT.get('mode') == 'local_review'}
+    enabled = 'workbench' in settings.DATABASES and settings.PROJECT.get('mode') == 'local_review'
+    return {'workbench_enabled': enabled,
+            'reproduction_enabled': enabled and bool(settings.PROJECT.get('reproduction_panel')),
+            'incoming_title': enabled and settings.PROJECT.get('incoming_image', {}).get('title'),
+            'incoming_cases': settings.PROJECT.get('image_enquiries', {}) if enabled else {}}
 
 
 def workbench_routes(case_list):
     from . import workbench_catalogue as catalogue
+    from .baseline import current_tests, decision
     from .extract_search import workbench_extracts
+    from .research import research, reproductions
+    from .reproduction_search import search as reproduction_search
+    from .reading_review import reading_review
+    from .incoming import incoming, incoming_sheet
+    from .entity_findings import save_finding
 
     def start(request):
-        if request.GET.get('demo') == '1' or not shell_context(request)['workbench_enabled']:
+        if not shell_context(request)['workbench_enabled']:
             return case_list(request)
         return catalogue.workbench_home(request)
+
+    def cases(request):
+        if shell_context(request)['workbench_enabled']:
+            return current_tests(request)
+        return case_list(request)
 
     return [
         path('', start, name='index'),
         path('start/', start, name='workbench_home'),
+        path('recherche/', research, name='archive_research'),
+        path('recherche/abdrucke/', reproductions, name='reproduction_panel'),
+        path('recherche/abdrucke/suche/', reproduction_search, name='reproduction_search'),
+        path('recherche/befund/', save_finding, name='save_entity_finding'),
+        path('recherche/bild/', incoming, name='incoming'),
+        path('recherche/bild/vorlage/', incoming_sheet, name='incoming_sheet'),
+        path('recherche/lesungen/', reading_review, name='workbench_reading'),
         path('pruefen/', compare, name='workbench_compare'),
         path('pruefen/speichern/', save_review, name='workbench_save'),
         path('bestand/extrakte/', workbench_extracts, name='workbench_extracts'),
         path('bestand/', catalogue.workbench_catalogue, name='workbench_catalogue'),
-        path('cases/', case_list, name='workbench_cases'),
+        path('cases/', cases, name='workbench_cases'),
+        path('cases/tests/<int:number>/', decision, name='workbench_test_decision'),
+        path('cases/tests/<int:number>/quelle/', current_tests, name='workbench_test_source'),
         path('beleg/<slug:kind>/', media, name='workbench_media'),
     ]
 
@@ -63,18 +88,9 @@ def _comparison(request):
             raise Http404('Ungültiger Belegschlüssel')
     text_query = get.get('text', '').replace('\x00', '').strip()[:250]
     photo_key = get.get('photo', '')
-    # An issue opened from Bestand has its own context. Resume a photograph
-    # only when the user enters Prüfen without a selection or an explicit query.
-    if not get:
-        photo_key = request.session.get('workbench_last_photo', '')
     photo = search.get_photo(photo_key) if photo_key else None
     if photo_key and (not photo or not photo['payload']['metadata'].get('master_relative_path')):
-        if get:
-            raise Http404('Fotografie nicht gefunden')
-        request.session.pop('workbench_last_photo', None)
-        photo, photo_key = None, ''
-    if photo and request.session.get('workbench_last_photo') != photo_key:
-        request.session['workbench_last_photo'] = photo_key
+        raise Http404('Fotografie nicht gefunden')
 
     def link(**selection):
         return _url('workbench_compare', photo=photo_key, text=text_query, **selection)
@@ -143,12 +159,22 @@ def _comparison(request):
         'origin_url': link(crop=origin_key) if origin_key else '',
         'text_origin': METHODS.get(passage['payload']['method'], passage['payload']['method']) if passage else '',
     }
+    subject = review_crop or passage
+    if text_query or (subject and subject.get('page')):
+        from .archive_search import photo_matches
+        context['reviewed_photos'] = photo_matches(text_query, '', store,
+                                                   record_key='' if text_query else subject['key'])
     if passage and not review_crop and passage['payload'].get('method') == 'caption' and passage.get('page'):
         context['passage_links'] = reviews.passage_review_links(passage, link)
         if store:
             context['human_reading'] = reviews.current(store.transcription(passage)).get('text', '')
     if photo:
         context.update(photo_image=_media_url('photo', photo_key), photo_original=_media_url('photo-original', photo_key))
+        if review_crop and settings.PROJECT.get('reproduction_panel'):
+            context['pair_evidence'] = reproduction_evidence.evidence(
+                reproduction_evidence.saved_pairs(), photo_key, review_crop['key'],
+                photo['payload']['metadata'].get('master_sha256'),
+                review_crop['payload'].get('crop', {}).get('member_sha256'))
     if crop:
         context.update(crop_image=_media_url('crop', crop_key), crop_url=link(crop=crop_key),
                        full_page_url=link(crop=crop_key, view='page'))
@@ -165,6 +191,8 @@ def compare(request):
     operator(request)
     if not shell_context(request)['workbench_enabled']:
         raise Http404()
+    if not request.GET:
+        return redirect('workbench_cases')
     try:
         context = _comparison(request)
     except DatabaseError:
@@ -214,8 +242,8 @@ def save_review(request):
             passage = next((c for c in crop['captions'] if c['key'] == line_key), None)
             if not passage:
                 raise Http404('Diese Zeile gehört nicht zum Ausschnitt.')
-            reading = data.get('reading', '').strip()
-            if not reading:
+            reading = data.get('reading', '')
+            if not reading.strip():
                 return problem('Bitte die gedruckte Zeile eintragen oder die bestehende Lesung übernehmen.', 400)
             passage = {**passage, 'page': crop['page']}
             store.save_line(crop, passage, binding=data.get('binding'),
@@ -237,7 +265,6 @@ def save_review(request):
 @login_required
 @require_GET
 def media(request, kind):
-    from .workbench_media import open_media
     operator(request)
     if not shell_context(request)['workbench_enabled']:
         raise Http404()
@@ -245,6 +272,29 @@ def media(request, kind):
         key = request.GET.get('key', '')
         if not key or len(key) > 1024 or '\x00' in key:
             raise Http404('Ungültiger Belegschlüssel')
-        return open_media(kind, key)
+        if 'revision' in request.GET:
+            parts = key.split(':', 2)
+            if len(parts) != 3 or len(request.GET['revision']) != 64:
+                raise Http404()
+            # Keep a dated enquiry's revision check and media lookup on the
+            # same projection, even if a refresh commits during the request.
+            with transaction.atomic(using='workbench'):
+                with connections['workbench'].cursor() as cur:
+                    cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+                    cur.execute('SELECT content_sha256 FROM workbench.record '
+                                'WHERE (unit,kind,record_key)=(%s,%s,%s)', [*parts[:2], key])
+                    row = cur.fetchone()
+                    if not row or row[0] != request.GET['revision']:
+                        raise Http404()
+                return _serve_media(request, kind, key)
+        return _serve_media(request, kind, key)
     except DatabaseError:
         return HttpResponse('Der Suchindex ist derzeit nicht erreichbar.', status=503, content_type='text/plain')
+
+
+def _serve_media(request, kind, key):
+    from .workbench_media import open_media
+    if kind == 'reading-page':
+        from .reading_review import scan
+        return scan(key, request.GET.get('region', ''))
+    return open_media(kind, key)

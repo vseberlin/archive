@@ -1,0 +1,31 @@
+<section class="rs-trail">
+  {% if equipment or entity_error %}
+  <small>Geometrischer Bildvergleich{% if equipment %} · Testfall {{ equipment.review.number }}{% endif %}</small>
+  <h2>{{ trail.ocr.title }} und {{ trail.meta.inventory }} im Vergleich</h2>
+  {% else %}
+  <small>Recherchevorschlag · Geometrischer Bildvergleich</small>
+  <h2>Die Abbildung in {{ trail.ocr.title }} ist wahrscheinlich ein Abdruck von {{ trail.meta.inventory }}.</h2>
+  {% endif %}
+  <div class="rs-pair">
+    <div>
+      <a href="{{ trail.figure.image }}" class="rs-preview" target="_blank" rel="noopener"><img src="{{ trail.figure.thumb }}" alt="Abbildung aus dem Bericht"></a>
+      <h3><a href="{{ trail.figure.url }}">{{ trail.ocr.title }} · PDF-Blatt {{ trail.ocr.page }}</a></h3>
+      <small>{{ trail.ocr.filename }}</small>
+      <p>Bildunterschrift „{{ trail.caption }}“. {% if trail.reading_agrees %}Die handschriftliche Inventarnummer <strong>{{ trail.number }}</strong> ist auch in der <a href="{{ trail.ocr.original }}">OCR der Seite</a> lesbar. Sie verweist auf den Katalogeintrag {{ trail.meta.inventory }}.{% else %}Die Lesung der handschriftlichen Inventarnummer bleibt offen. <a href="{{ trail.ocr.original }}">OCR der Seite prüfen</a>.{% endif %}</p>
+    </div>
+    <div>
+      <a href="{{ trail.photograph.image }}" class="rs-preview" target="_blank" rel="noopener"><img src="{{ trail.photograph.thumb }}" alt="Katalogfoto {{ trail.meta.inventory }}"></a>
+      <h3><a href="{{ trail.photo.original }}">{{ trail.meta.inventory }}</a> · {{ trail.meta.title }}</h3>
+      <p>Die Katalogdatierung <strong>{{ trail.meta.date_text }}</strong> gilt nur für die Fotografie. Das Datum des Berichts bleibt offen.</p>
+    </div>
+  </div>
+  <details><summary>Bildvergleich und Gegenprobe</summary>
+    <p>Im gespeicherten CLIP-Vergleich steht das Foto auf Rang {{ trail.rank.rank }} von {{ trail.rank.gallery }}. Beim geometrischen Vergleich stimmen {{ trail.sift.inliers }} von {{ trail.sift.distinct_mutual_ratio_matches }} SIFT-Punktpaaren überein. Die mittlere Abweichung (Median) beträgt {{ trail.sift.median_target_proxy_px|floatformat:2 }} Pixel im Vergleichsbild.</p>
+    {% if trail.alternative %}<p>Gegenprobe · <a href="{{ trail.alternative.url }}">{{ trail.alternative.title }}</a> · {{ trail.alternative.payload.metadata.title }}</p>{% endif %}
+  </details>
+  {% if not equipment %}
+  <h3>Technische Unterlagen zum Katalogbegriff „<a href="{{ trail.term_url }}">{{ trail.term }}</a>“</h3>
+  <p>Die Textstellen beschreiben den Gerätetyp. Ob es sich um dasselbe einzelne Gerät handelt, bleibt offen.</p>
+  {% for doc in trail.documents %}<details><summary>{{ doc.filename }} · Blatt {{ doc.page }}</summary><p>{{ doc.snippet }}</p><a href="{{ doc.original }}">Textstelle öffnen</a></details>{% empty %}<p>Keine weiteren Textstellen im Suchfenster.</p>{% endfor %}
+  {% endif %}
+</section>

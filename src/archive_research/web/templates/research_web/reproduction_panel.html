@@ -1,0 +1,58 @@
+{% extends 'research_web/base.html' %}
+{% block language %}de{% endblock %}
+{% block title %}Abdrucksuche im WF-Sender{% endblock %}
+{% block body_class %}workbench-page{% endblock %}
+{% block extra_head %}
+<style>
+.repro{max-width:1120px;margin:auto}.repro p{line-height:1.55;max-width:85ch}
+.repro .metrics{display:flex;flex-wrap:wrap;gap:12px;margin:20px 0}
+.repro .card{padding:16px;margin:0;flex:1 1 152px}
+.repro .metric{display:block;font-size:1.65rem;line-height:1.6;color:#184d48}
+.repro .table{overflow:auto}.repro table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;background:white}
+.repro th,.repro td{text-align:right;border-bottom:1px solid #dce1e5;padding:11px 9px;white-space:nowrap}
+.repro th:first-child,.repro td:last-child{text-align:left}.repro .outside{background:#fff5e3}
+.repro small{display:block;color:var(--muted);font-weight:400}.repro summary{cursor:pointer}
+.repro ol{padding-left:22px;line-height:1.8}.repro .outcome{font-weight:600}
+.repro .directions{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+.repro .directions a{padding:10px 14px;border:1px solid #206259;border-radius:4px;text-decoration:none}
+.repro .directions a[aria-current]{background:#184d48;color:white}
+</style>
+{% include 'research_web/reproduction_geometry_style.html' %}
+{% endblock %}
+{% block content %}
+<div class="repro">
+  <a href="{% url 'archive_research' %}">Zur Recherche</a>
+  <h1>Abdrucksuche im WF-Sender</h1>
+  {% if has_reverse %}<nav class="directions" aria-label="Suchrichtung">
+    <a href="?richtung=foto"{% if not reverse %} aria-current="page"{% endif %}>TFA-Foto → WF-Sender</a>
+    <a href="?richtung=ausschnitt"{% if reverse %} aria-current="page"{% endif %}>WF-Sender → TFA-Foto</a>
+  </nav>{% endif %}
+  <p>{{ panel.date }} · {% if reverse %}Für {{ rows|length }} Zeitungsausschnitte ist die zugehörige TFA-Fotografie bekannt.
+  Wie oft erscheint sie unter den ersten 20 von {{ panel.gallery }} Fotografien?
+  {% else %}Für {{ rows|length }} Fotografien aus dem TFA ist jeweils ein Abdruck bekannt.
+  Wie oft findet die Suche diesen Ausschnitt unter den ersten 20 von {{ panel.gallery }} Zeitungsausschnitten?{% endif %}</p>
+  {% if stale %}<p role="alert" class="notice">Einzelne Quellen haben sich geändert. Die Ergebnisse zeigen den Stand des Versuchs. Betroffene Vergleiche sind gesperrt.</p>{% endif %}
+  <div class="metrics">{% for m in panel.metrics %}<div class="card">{{ m.method }}<strong class="metric">{{ m.hits }} / {{ rows|length }}</strong><small>{{ m.note }}</small></div>{% endfor %}</div>
+  <h2>Welche Treffer steuert SIFT bei?</h2>
+  <p class="outcome">{{ panel.outcome }}</p>
+  <p>Die farbigen Zeilen zeigen die Fälle außerhalb der ersten 20 DINOv3-Treffer. Die TFA-Nummer öffnet das bekannte Paar. „Live suchen“ startet eine neue Suche ohne Vorgabe des richtigen Treffers. Rechts stehen die ersten fünf SIFT-Vorschläge und weitere geometrisch gestützte Treffer.</p>
+  <p>Die Geometrieprüfung zeigt, wie viele der geprüften Bildpunkte räumlich zusammenpassen. „Versuch“ kennzeichnet die zusätzliche Prüfung mit angepasster Fotogröße und verbessertem Kontrast. Die gespeicherten Ränge bleiben unverändert.</p>
+  <div class="table"><table>
+    <thead><tr><th scope="col">Bekannter Abdruck</th><th scope="col">DINOv3</th><th scope="col">CLIP</th><th scope="col">SIFT</th><th scope="col">Geometrie<small>Gespeicherte Prüfung</small></th><th scope="col">SIFT-Rang<small>nach RANSAC¹</small></th><th scope="col">SIFT-Vorschläge</th></tr></thead>
+    <tbody>{% for r in rows %}
+    <tr{% if r.dino > 20 %} class="outside"{% endif %}>
+      <th scope="row">{% if r.url %}<a href="{{ r.url }}">{{ r.inventory }}</a>{% else %}{{ r.inventory }} · geändert{% endif %}<small>{{ r.page }}</small>{% if r.search %}<small><a href="{{ r.search }}">Live suchen</a></small>{% endif %}</th>
+      <td>{{ r.dino }}</td><td>{{ r.clip }}</td><td>{{ r.sift|default:"–" }}</td>
+      <td>{% if r.url %}{% include 'research_web/reproduction_geometry.html' with evidence=r.geometry only %}{% else %}Quelle geändert{% endif %}</td>
+      <td>{{ r.reranked|default:"–" }}</td>
+      <td><details><summary>Vorschläge ({{ r.leads|length }})</summary><ol>
+      {% for h in r.leads %}<li value="{{ h.rank }}">{% if h.url %}<a href="{{ h.url }}">{{ h.page }}</a>{% else %}Quelle geändert{% endif %}{% if h.supported %} · Geometrie passt{% endif %}</li>{% endfor %}
+      </ol></details></td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  <p>¹ Der neu sortierte SIFT-Rang berücksichtigt nur die ursprüngliche Prüfung der ersten 50 SIFT-Vorschläge. Die zusätzliche Prüfung kann auch bei einem fehlenden SIFT-Rang eine Übereinstimmung zeigen.</p>
+  <h2>Was die Ränge bedeuten</h2>
+  <p>Rang 1 ist der erste Treffer. Ein Strich bedeutet, dass das gesuchte Bild in den ersten 50 SIFT-Vorschlägen fehlt. RANSAC prüft, ob die Bildpunkte räumlich zusammenpassen. Geometrisch gestützte Treffer rücken nach vorn. Innerhalb beider Gruppen bleibt die Reihenfolge erhalten.</p>
+  <p>Eine nachträgliche Prüfung des bekannten Paars zählt nie als Suchtreffer. Fehlende geometrische Unterstützung lässt die Zuordnung offen. Die übrigen Vorschläge sind ungeprüft. Der Versuch misst das Wiederfinden bekannter Abbildungen. Aussagen zur Identität der abgebildeten Personen oder Maschinen erfordern weitere Belege.</p>
+</div>
+{% endblock %}

@@ -1,0 +1,52 @@
+{% if equipment %}
+<section class="rs-trail" aria-label="Gerätetyp" data-entity="{{ equipment.key }}">
+  <small>Gerätetyp · Katalogbezeichnung</small>
+  <h2><a href="{{ equipment.url }}">{{ equipment.label }}</a></h2>
+  {% if equipment.mention %}
+    {% if equipment.other %}
+    <p><strong>{{ equipment.other.title }}</strong> nennt denselben Gerätetyp. Ob es dasselbe Einzelgerät ist, bleibt offen. Für dieses Foto ist kein Abdruck im Bericht bestätigt.</p>
+    {% else %}
+    <p>Der Begriff kommt auch in der geöffneten Quelle vor. Der Bezug zum abgebildeten Gerät ist ungeprüft.</p>
+    {% endif %}
+  {% endif %}
+  {% if equipment.mention %}<h3>Vergleichsbeleg aus dem Fotoarchiv</h3>{% endif %}
+  <p><a href="{{ equipment.photo.url }}">{{ equipment.photo.title }}</a> · „{{ equipment.photo.payload.metadata.title }}“</p>
+  {% with review=equipment.review %}
+  <p><a href="{{ equipment.figure.url }}">{{ equipment.page.title }} · Abbildung „{{ equipment.caption }}“</a>
+    · <a href="{{ equipment.page.original }}">PDF-Blatt {{ equipment.page.page }}</a><br>
+    {% if review.accepted %}<strong>Bestätigt · Die Abbildung zeigt dieselbe Aufnahme wie {{ equipment.photo.title }}.</strong>{% else %}Gleiche Aufnahme wie {{ equipment.photo.title }}? <strong>{{ review.verdict }}</strong>{% endif %}</p>
+  <details><summary>Prüfung und Fundstelle · Testfall {{ review.number }} · Stand {{ review.current.revision }}</summary>
+    {% for entry in review.history reversed %}
+      <p>{{ entry.author }} · {{ entry.created_at|slice:":10" }} · Stand {{ entry.revision }} · {{ entry.finding }}<br>{{ entry.citation }}</p>
+    {% endfor %}
+    <a href="{{ review.url }}">Prüfung öffnen</a>
+  </details>
+  {% endwith %}
+  {% if equipment.other and not equipment.mention %}
+    <p><a href="{{ equipment.other.url }}">{{ equipment.other.title }}</a> · „{{ equipment.other.payload.metadata.title }}“<br>
+    Gleiche Typbezeichnung. Weder dasselbe Einzelgerät noch ein weiterer Abdruck sind damit belegt.</p>
+  {% endif %}
+  {% if equipment.documents %}
+  <details><summary>Technische Textstellen zum Gerätetyp ({{ equipment.documents|length }})</summary>
+  {% for doc in equipment.documents %}<p><a href="{{ doc.url }}">{{ doc.filename }} · Blatt {{ doc.page }}</a><br>{{ doc.snippet }} <a href="{{ doc.original }}">Beleg öffnen</a></p>{% endfor %}
+  </details>
+  {% endif %}
+  {% if equipment.finding %}{% include 'research_web/entity_finding.html' with entity=equipment %}{% endif %}
+</section>
+{% endif %}
+{% if building %}
+<section class="rs-trail" aria-label="Gebäude" data-entity="{{ building.key }}">
+  <small>Gebäude · Bildmotiv bestätigt am {{ building.review.date }}</small>
+  <h2><a href="{{ building.url }}">{{ building.label }}</a></h2>
+  <p>{{ building.origin }} · <a href="{{ building.url }}">Postkarte und Notiz öffnen</a></p>
+  <p>{{ building.review.object_type }} · {{ building.metadata.object_date_label }}<br>
+    Notiz · {{ building.metadata.note_date_label }} · {{ building.metadata.note_date_role }}<br>
+    Das Aufnahmejahr und die Hausnummer in der Notiz bleiben offen.</p>
+  <p>Architekt · <a href="{{ building.metadata.architect.source }}">{{ building.metadata.architect.name }}</a> ·
+    <a href="{{ building.metadata.register }}">Denkmalensemble {{ building.metadata.monument }}</a></p>
+  <h3>Zur Straße · Hausnummer offen</h3>
+  {% for ref in building.links %}<p><a href="{{ ref.record.url }}">{{ ref.label }}</a> · {{ ref.finding }}</p>{% endfor %}
+  {% if building.stale %}<p class="notice">Geänderte oder fehlende Straßenbelege wurden ausgelassen.</p>{% endif %}
+  {% if building.finding %}{% include 'research_web/entity_finding.html' with entity=building %}{% endif %}
+</section>
+{% endif %}

@@ -7,6 +7,8 @@ import json
 
 from django.db import connections, transaction
 
+from archive_research.workbench_dinov3 import PILOT_PROJECTION
+from archive_research.workbench_dinov3_batch import BATCH_PROJECTION
 from archive_research.workbench_inputs import InputOfflineError, iter_unit_rows
 
 
@@ -38,7 +40,7 @@ def initialize(cursor):
     """)
 
 
-def stage_unit(cursor, unit, rows, *, extracts=False):
+def stage_unit(cursor, unit, rows, *, extracts=False, embedding_projection=None):
     counts = Counter()
     buffer = io.StringIO(newline='')
     writer = csv.writer(buffer)
@@ -52,6 +54,13 @@ def stage_unit(cursor, unit, rows, *, extracts=False):
                 raise ValueError(f'Invalid import identity in {unit}')
             if row.kind.startswith('extract.') != extracts:
                 raise ValueError(f'Unexpected record kind in import scope: {unit}/{row.kind}')
+            if embedding_projection and (row.kind != 'embedding' or row.payload.get('method') != 'dinov3'):
+                raise ValueError(f'Unexpected non-DINOv3 embedding in import scope: {unit}/{row.kind}')
+            projection = row.payload.get('projection')
+            if embedding_projection == BATCH_PROJECTION and projection != BATCH_PROJECTION:
+                raise ValueError(f'Unexpected projection in batch embedding import: {unit}/{row.key}')
+            if projection in (PILOT_PROJECTION, BATCH_PROJECTION) and projection != embedding_projection:
+                raise ValueError(f'Unexpected embedding projection in import scope: {unit}/{row.key}')
             payload = encode(row.payload)
             vector = encode(row.embedding) if row.embedding is not None else None
             # JSON escapes control characters. Framing also distinguishes empty and null fields.
@@ -72,7 +81,7 @@ def stage_unit(cursor, unit, rows, *, extracts=False):
                 buffer.truncate()
         if buffer.tell():
             copy.write(buffer.getvalue().encode('utf-8'))
-    required = 'extract.artifact' if extracts else 'catalogue.objects'
+    required = 'embedding' if embedding_projection else 'extract.artifact' if extracts else 'catalogue.objects'
     if not counts[required]:
         raise ValueError(f'{unit} import contained no {required} records')
     if extracts and (not counts['extract.inventory'] or not (counts.keys() - {'extract.artifact', 'extract.inventory'})):
@@ -80,8 +89,17 @@ def stage_unit(cursor, unit, rows, *, extracts=False):
     return dict(sorted(counts.items()))
 
 
-def refresh(units, holdings_root, research_root, *, alias='workbench', reader=iter_unit_rows, progress=None, extracts=False):
+def refresh(units, holdings_root, research_root, *, alias='workbench', reader=iter_unit_rows,
+            progress=None, extracts=False, dinov3=False, embedding_projection=None):
     """Readers see the preceding complete projection until the requested import commits."""
+    if dinov3:
+        if embedding_projection is not None:
+            raise ValueError('Choose one DINOv3 projection')
+        embedding_projection = PILOT_PROJECTION
+    if embedding_projection not in (None, PILOT_PROJECTION, BATCH_PROJECTION):
+        raise ValueError(f'Unknown embedding projection: {embedding_projection}')
+    if extracts and embedding_projection:
+        raise ValueError('Choose one workbench import scope')
     connection = connections[alias]
     if connection.vendor != 'postgresql':
         raise ValueError('The workbench projection requires PostgreSQL')
@@ -100,7 +118,7 @@ def refresh(units, holdings_root, research_root, *, alias='workbench', reader=it
                 # A disconnected source may fail after some COPY rows have been sent.
                 with transaction.atomic(using=alias):
                     rows = reader(unit, holdings_root=holdings_root, research_root=research_root)
-                    counts = stage_unit(cursor, unit, rows, extracts=extracts)
+                    counts = stage_unit(cursor, unit, rows, extracts=extracts, embedding_projection=embedding_projection)
             except InputOfflineError as error:
                 report[unit] = {'status': 'offline', 'reason': str(error)}
                 continue
@@ -114,11 +132,20 @@ def refresh(units, holdings_root, research_root, *, alias='workbench', reader=it
         # A duplicate producer key aborts before the live projection changes.
         cursor.execute('CREATE UNIQUE INDEX ON workbench_stage (unit, kind, record_key)')
         cursor.execute('ANALYZE workbench_stage')
-        cursor.execute("""DELETE FROM workbench.record r
-                          WHERE r.unit = ANY(%s) AND starts_with(r.kind, 'extract.') = %s AND NOT EXISTS (
+        if embedding_projection:
+            scope = """r.kind = 'embedding' AND r.payload->>'method' = 'dinov3'
+                       AND r.payload->>'projection' = %s"""
+            scope_params = [embedding_projection]
+        else:
+            scope = """starts_with(r.kind, 'extract.') = %s
+                       AND NOT (r.kind = 'embedding' AND r.payload->>'method' IS NOT DISTINCT FROM 'dinov3'
+                                AND r.payload->>'projection' IS NOT NULL)"""
+            scope_params = [extracts]
+        cursor.execute(f"""DELETE FROM workbench.record r
+                          WHERE r.unit = ANY(%s) AND {scope} AND NOT EXISTS (
                             SELECT 1 FROM workbench_stage s
                             WHERE (r.unit,r.kind,r.record_key) = (s.unit,s.kind,s.record_key))""",
-                       [available, extracts])
+                       [available, *scope_params])
         deleted = cursor.rowcount
         cursor.execute("""UPDATE workbench.record r SET
                               payload=s.payload, search_text=s.search_text, embedding=s.embedding,
@@ -137,12 +164,22 @@ def refresh(units, holdings_root, research_root, *, alias='workbench', reader=it
         for unit in available:
             cursor.execute('SELECT source_counts::text FROM workbench.unit_import WHERE unit=%s', [unit])
             previous = cursor.fetchone()
-            kept = {kind: count for kind, count in json.loads(previous[0]).items()
-                    if kind.startswith('extract.') != extracts} if previous else {}
+            kept = json.loads(previous[0]) if previous else {}
+            if not embedding_projection:
+                kept = {kind: count for kind, count in kept.items() if kind.startswith('extract.') != extracts}
+            total_counts = {**kept, **report[unit]['counts']}
+            if not extracts:
+                # The core and DINOv3 refreshes share the embedding kind.
+                cursor.execute("SELECT count(*) FROM workbench.record WHERE unit=%s AND kind='embedding'", [unit])
+                (embedding_count,) = cursor.fetchone()
+                if embedding_count:
+                    total_counts['embedding'] = embedding_count
+                else:
+                    total_counts.pop('embedding', None)
             cursor.execute("""INSERT INTO workbench.unit_import (unit,source_counts)
                               VALUES (%s,%s::jsonb) ON CONFLICT (unit) DO UPDATE
                               SET source_counts=excluded.source_counts, imported_at=now()""",
-                           [unit, encode({**kept, **report[unit]['counts']})])
+                           [unit, encode(total_counts)])
         cursor.execute("""CREATE INDEX IF NOT EXISTS record_german_text ON workbench.record
                           USING gin (to_tsvector('german',search_text)) WHERE search_text <> ''""")
         cursor.execute("""CREATE INDEX IF NOT EXISTS record_title_trgm ON workbench.record

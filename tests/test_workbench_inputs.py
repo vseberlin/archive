@@ -54,6 +54,23 @@ class WorkbenchInputsTest(unittest.TestCase):
         with self.assertRaisesRegex(inputs.InputIntegrityError, "Duplicate projected key"):
             list(inputs.iter_unit_rows("tfa", holdings_root=self.root, research_root=self.root / "research"))
 
+    def test_dinov3_supplement_verifies_its_own_index_and_reports_missing_sidecar(self):
+        from archive_research.workbench_dinov3 import PILOT_CHECKSUM, PILOT_INDEX, iter_dinov3_rows
+
+        research, _ = self.research("wf-sender", "seed.json", {})
+        index = research.root / PILOT_INDEX
+        index.parent.mkdir()
+        index.write_text("{}")
+
+        def read():
+            return list(iter_dinov3_rows("wf-sender", holdings_root=self.root, research_root=research.base))
+
+        with self.assertRaises(inputs.InputOfflineError):
+            read()
+        (research.root / PILOT_CHECKSUM).write_text(f"{'a' * 64}  {PILOT_INDEX}\n")
+        with self.assertRaisesRegex(inputs.InputIntegrityError, "checksum mismatch"):
+            read()
+
     def test_local_dino_completion_keeps_citation_and_searchable_label(self):
         source_hash = "a" * 64
         result_hash = "b" * 64

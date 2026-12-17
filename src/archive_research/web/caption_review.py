@@ -5,6 +5,7 @@ from django.http import Http404
 from archive_research.workbench_inputs import _key
 from . import workbench_search as search
 from .case_caption import newspaper_reading, prior_review
+from .authored import review_backend, require_legacy
 from .workbench_reviews import ReviewStore, review_root, ReviewError
 
 
@@ -15,7 +16,7 @@ MATCHES = {'accepted': 'Abdruck bestätigt', 'rejected': 'Kein Abdruck', 'unsure
 
 def configured_store():
     root = review_root(settings.MACHINE)
-    return ReviewStore(root) if root else None
+    return ReviewStore(root, backend=review_backend(), check_legacy=require_legacy) if root else None
 
 
 def position(crop, line):
@@ -50,7 +51,8 @@ def enrichment_hits(query, store):
         if line:
             state = store.transcription(line)
             if state['revision'] == item['revision'] and current(state).get('text') == item['text']:
-                hits.append({'key': line['key'], 'page': line['payload']['page_key'], 'text': item['text']})
+                hits.append({'key': line['key'], 'page': line['payload']['page_key'], 'text': item['text'],
+                             'saved': current(state), 'digest': line['digest']})
     return hits
 
 

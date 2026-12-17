@@ -1,0 +1,92 @@
+{% with m=report.metadata %}
+<section id="zuordnung">
+  <h2>{% if description_prompt %}Datierung und Belege{% else %}Vorschlag für den Katalog{% endif %}</h2>
+  <article class="card">
+    <small>{{ m.review_label|default:"Aus den Quellen abgeleitet · ungeprüft" }} · keine Übernahme in den Bestand</small>
+    {% if description_prompt %}
+      <p>{{ report.conclusion }}</p>
+      {% if m.register %}<a href="#vergleich">Gebäudedetails vergleichen</a> · <a href="{{ m.register }}">Denkmaldatenbank Berlin</a>{% endif %}
+    {% elif not stale %}<h3>{{ m.photo_title_de }}</h3>{% endif %}
+    {% if m.object_type_de %}
+    <div class="field">
+      <div><small>Objektart</small><b>{{ m.object_type_de }}</b>{{ m.object_date_label }}</div>
+      <div><small>Handschriftlicher Vermerk</small><b>{{ m.note_date_label }}</b>{{ m.note_date_role }}</div>
+    </div>
+    {% endif %}
+    {% if not description_prompt and not stale %}{{ m.photo_description_de|linebreaks }}{% endif %}
+    <div class="field"><div><small>Aufnahmejahr</small><b>{{ m.photo_year|default:"Unbekannt" }}</b>{{ m.date_limit }}</div>
+      <div><small>Fotograf oder Fotografin</small><b>{{ m.photographer|default:"Unbekannt" }}</b>{{ m.credit_note }}</div></div>
+    <p class="flag">{{ m.conflict_de }}</p>
+    {% if description_prompt %}<strong>Offen</strong><p>{{ report.open }}</p>{% endif %}
+  </article>
+  <h2>Handschrift rechts auf der PDF-Seite</h2>
+  <div class="spread notes">
+    <figure><img alt="Handschrift auf kariertem Papier" src="data:image/jpeg;base64,{{ m.script }}">
+      <figcaption>{{ m.note_source }}</figcaption>
+      <p>{{ m.note_summary_de }}</p>
+      <details><summary>Notiz in Originalgröße</summary><div class="wide"><img style="max-width:none" loading="lazy" src="data:image/jpeg;base64,{{ m.script }}" alt="Handschrift in Originalgröße"></div></details>
+      <details><summary>Kopf- und Schlusszeile vergrößern</summary>
+      {% for line in m.note_details %}<img class="clip" src="data:image/jpeg;base64,{{ line }}" alt="Zeilenausschnitt {{ forloop.counter }}">{% endfor %}</details>
+    </figure>
+    <div class="card"><small>OpenAI · vorläufige Lesung · [?] unsicher</small>
+      <div class="lines">{{ m.transcription }}</div>
+      <p>{{ m.date_note }}</p>
+    </div>
+  </div>
+  <details><summary>OCR und Handschrifterkennung vergleichen</summary>
+    <p>{{ m.ocr_note }}</p>
+    {% for method, text in m.ocr.items %}<details><summary>{{ method }}</summary><div class="lines">{{ text }}</div></details>{% endfor %}
+  </details>
+</section>
+<section id="vergleich">
+  <h2>{{ m.comparison_heading|default:"Welches Haus zeigt das Foto?" }}</h2>
+  {% if m.architect %}
+  <article class="card">
+    <small>{{ m.architect.role }}</small>
+    <h3>{{ m.architect.name }}</h3>
+    <p>{{ m.architect.biography }}</p>
+    <p>{{ m.architect.house }}</p>
+    <a href="{{ m.register }}">Denkmaldatenbank Berlin · {{ m.monument }}</a> ·
+    <a href="{{ m.architect.source }}">Biografie und Registerverweise</a>
+    <details><summary>Quellen zu den Lebensdaten</summary><p>{{ m.architect.source_note }}</p></details>
+  </article>
+  {% endif %}
+  <p>{{ m.comparison }}</p>
+  {% for pair in m.pairs %}
+  <div class="card" style="margin-top:14px"><h3>{{ pair.title }}</h3>
+    <div class="pair facade">{% for part in pair.images %}
+    <figure><img loading="lazy" src="data:image/jpeg;base64,{{ part.data }}" alt="{{ part.label }}">
+      <figcaption>{% if part.url %}<a href="{{ part.url }}">{{ part.label }}</a>{% else %}{{ part.label }}{% endif %}</figcaption>
+    </figure>{% endfor %}</div>
+    <p>{{ pair.finding }}</p>
+  </div>
+  {% endfor %}
+  <p><small>{{ m.credit }} · <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a></small></p>
+  <h3>Amtliche Adresspunkte</h3>
+  <p>{{ m.geo_note }}</p>
+  <div class="pair">{% for place in m.places %}<div class="card"><small>{{ place.role }}</small>
+    <h3><a href="{{ place.url }}">{{ place.name }}</a></h3>{{ place.lat }} N · {{ place.lon }} E<br><small>Adress-ID {{ place.id }}</small>
+  </div>{% endfor %}</div>
+  <p><a href="{{ m.register }}">Landesdenkmalamt Berlin · {{ m.monument }}</a> · <a href="{{ m.geo_source }}">Adressen Berlin · WFS</a></p>
+</section>
+<section id="begriffe">
+  <h2>Deutsche Schlagwörter und Normdaten</h2><p>{{ m.terms_note }}</p>
+  <div class="wide"><table><thead><tr><th>Schlagwort</th><th>GND · Deutsche Nationalbibliothek</th><th>museum-digital · md:term</th><th>Bezug</th></tr></thead>
+  <tbody>{% for t in m.terms %}<tr><th>{{ t.term }}</th><td>{% if t.gnd %}<a href="{{ t.gnd_url }}">{{ t.gnd_label }} · {{ t.gnd }}</a>{% else %}offen{% endif %}</td>
+    <td><a href="{{ t.md_url }}">{{ t.md_kind }} · {{ t.md }}</a></td><td>{{ t.scope }}</td></tr>{% endfor %}</tbody></table></div>
+</section>
+{% if description_prompt %}
+<section id="anfrage">
+  <h2>Rechercheanfrage zur Beschreibung</h2>
+  <p>Der Katalogvorschlag wurde lokal mit den Korrekturen und Vergleichsbildern erarbeitet. Die folgende Anfrage wird aus den aktuellen Belegen zusammengestellt und wurde nicht versendet.</p>
+  <details><summary>Auftrag und ausgewählte Belege anzeigen</summary><div class="lines">{{ description_prompt }}</div></details>
+</section>
+{% endif %}
+<details><summary>Ursprüngliche multimodale Anfrage und Grenzen der Auswertung</summary>
+  <p>{{ m.request_note }}</p><p>{{ m.detector }}</p><p>{{ m.geometry }}</p>
+  <details><summary>Auftrag an das Modell im Wortlaut</summary><p>{{ task_text }}</p></details>
+  <details><summary>Quellenangaben aus der Modellantwort</summary><ul>{% for citation in m.citations %}<li>{{ citation }}</li>{% endfor %}</ul></details>
+  <p>{{ m.model }} · {{ m.usage.input_tokens }} Eingabetokens · {{ m.usage.output_tokens }} Ausgabetokens</p>
+  <small>SHA-256 · {{ m.request_sha256 }}</small>
+</details>
+{% endwith %}

@@ -278,8 +278,11 @@ It has no hard-coded workstation interpreter and does not run during HTTP reques
 
 ## Authority and limits
 
-`records/evidence.json` and `records/assertions.jsonl` are authoritative readable
-research records. History is scoped by case and retains the nine existing
+When `records/authored-history.json` is present, the PostgreSQL authored tables
+hold review and assertion revisions and entity findings. Preserve the switch,
+the retained evidence and both frozen legacy journals.
+File-only projects use `records/evidence.json` and `records/assertions.jsonl`.
+History is scoped by case and retains the nine existing
 synthetic revisions, followed by 16 initial unreviewed real observations.
 `sample/` contains invented PDFs and PNGs, visibly labelled synthetic. Real
 previews live in `cache/`; their exact source bindings point into the declared
@@ -500,8 +503,8 @@ an existing `workbench` schema writable by the import role. Set
 Using the project's guarded launcher, run the web management command
 `workbench_import --all` for a cold rebuild. Add `--unit <key>` to refresh
 selected units. `--extracts` updates only their extract projections. An offline
-unit keeps its preceding projection. Keep review history in its configured
-private file store.
+unit keeps its preceding projection. The import does not populate or replace
+the authored tables. Restore those from their own backup before resuming reviews.
 
 A site can optionally supply source-verified case readings through
 `case-bindings.json` in its private pilot runtime root (owner access only).
@@ -513,3 +516,48 @@ with psql against the configured database. It checks import counts, vector
 dimensions, zero norms, exact-vector pairs and clipping-to-caption coverage.
 Use compatible non-null vector spaces for nearest-neighbour comparisons. Use
 current reviewed photo–crop pairs as relevance labels for Recall@k.
+
+The optional machine settings `workbench.visual_space` and `workbench.visual_limit`
+select the exact named vector space and number of visual candidates per photograph.
+They default to the verified OpenCLIP ViT-B/32 letterbox-224-mean space and 20
+candidates. Both the photograph and the WF-Sender crops must have vectors in the
+selected space. Set the limit to a positive integer and restart the local workbench
+after changing either setting.
+
+## M2 workbench test results
+
+On 17 December 2026, all 137 focused tests passed against the release source.
+Django reported no system check issues. This run covered the modules below.
+It excluded the optional PostgreSQL integration suite and the full legacy suite.
+
+| Test runner | Modules | Passed |
+| --- | --- | ---: |
+| Django under `archive_research.web` | `test_entities`, `test_archive_research`, `test_workbench_interface`, `test_page_readings`, `test_incoming`, `test_archive_neighbors`, `test_physical_inventory`, `test_save_integrity` | 86 |
+| Python unittest under `tests/` | `test_workbench_inputs`, `test_workbench_reviews`, `test_authored_history`, `test_sift_retrieval`, `test_workbench_dinov3_batch` | 51 |
+
+A separate read-only check found all three previously reviewed comparisons
+by inventory number, review text and caption. Each comparison also reopened
+from both the photograph and the printed source. The check covered corrected
+and unchanged OCR, preserved the distinction between an open question and a
+confirmed match, and left the review history unchanged.
+
+### Finding a known photograph or clipping
+
+An earlier retrieval evaluation used 30 known pairs from 26 WF-Sender issues.
+Each cell counts queries where the expected counterpart appeared among the
+first ten results for the indicated method. The last row combines the two
+lists, so it can include up to 20 distinct candidates per query.
+
+| Retrieval method | Photograph to clipping | Clipping to photograph |
+| --- | ---: | ---: |
+| DINOv3 | 26/30 | 27/30 |
+| SIFT | 20/30 | 26/30 |
+| Both methods independently | 18/30 | 23/30 |
+| Either method | 28/30 | 30/30 |
+
+Across both directions, 37 of 41 SIFT candidates with geometric support in
+the first ten positions matched the expected counterpart. The other four
+included possible repeat printings and a different exposure. Geometric support
+is a reason to compare the sources. These known pairs cannot establish an
+archive-wide false match rate. No recognition time was inferred from typing
+or clicking during review.

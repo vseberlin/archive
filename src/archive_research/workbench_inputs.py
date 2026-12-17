@@ -21,6 +21,7 @@ from .identity import valid_uid
 LOGGER = logging.getLogger(__name__)
 PHYSICAL_UNIT = {"tfa": "tfa", "wf-sender": "wf-sender"}
 CLIP_WEIGHTS = "ac4f8c4b88af6d963118cbf40ad93176d092abbedfcb752601ae1866352656e6"
+CLIP_SPACE = f"openclip:ViT-B-32:{CLIP_WEIGHTS}:letterbox-224-mean:512"
 FEATURES = "indexes/feature-bindings.csv"
 TFA_CLIP_RETURN = "evidence/tfa-extraction/runpod-reviewed-return.json"
 TFA_CLIP_PACKAGE = "evidence/tfa-extraction/provisional/tfa-runpod-features"
@@ -261,13 +262,15 @@ def _semantic_identity(columns, metadata, fallback):
     return ("sqlite_rowid",), (fallback,)
 
 
-def _catalogue(unit, holdings):
+def _catalogue(unit, holdings, *, objects_only=False):
     with closing(sqlite3.connect(holdings.path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         db.row_factory = sqlite3.Row
         tables = db.execute(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name"
         )
         for (table,) in tables:
+            if objects_only and table != "objects":
+                continue
             kind = f"catalogue.{table}"
             quoted = '"' + table.replace('"', '""') + '"'
             for item in db.execute(f"SELECT rowid, * FROM {quoted} ORDER BY rowid"):
@@ -337,7 +340,7 @@ def _clip_space(dimensions, weights, framing, preprocess=None):
         and "Normalize(mean=[0.48145466, 0.4578275, 0.40821073]" in preprocess
         and "std=[0.26862954, 0.26130258, 0.27577711]" in preprocess
     ):
-        return f"openclip:ViT-B-32:{CLIP_WEIGHTS}:letterbox-224-mean:512"
+        return CLIP_SPACE
     return None
 
 
@@ -374,19 +377,20 @@ def _tfa_returned_clip(research, binding, citations):
 
 def _tfa_vector(research, binding, identity, citations):
     artifact = binding["artifact_member"]
+    if binding["family"] == "dinov3":
+        from .workbench_dinov3 import legacy_vector
+        yield legacy_vector(research, binding, identity, citations)
+        return
     raw = json.loads(research.data(artifact, binding["artifact_sha256"]))
     vector = raw["vector"]
     meta = _metadata_except(raw, "vector")
     dimension = len(vector)
     if "dimensions" in meta:
         _require_same(meta["dimensions"], dimension, artifact)
-    method = "openclip" if binding["family"] == "visual" else binding["family"]
-    if method == "openclip" and binding["evidence_member"] == TFA_CLIP_RETURN:
+    if binding["evidence_member"] == TFA_CLIP_RETURN:
         meta.update(_tfa_returned_clip(research, binding, citations))
     space = _clip_space(dimension, meta.get("model_sha256"), meta.get("framing"), meta.get("preprocess"))
-    if method != "openclip":
-        space = None
-    payload = {**citations, "method": method, "metadata": meta, "dimensions": dimension,
+    payload = {**citations, "method": "openclip", "metadata": meta, "dimensions": dimension,
                "compatibility": "compatible" if space else "unverified",
                "image_role": "photo", "result": citations["artifact"]}
     yield _row("tfa", "embedding", identity, payload, embedding=vector, space=space)
@@ -563,6 +567,21 @@ def _tfa(holdings, research):
         yield from _tfa_features(holdings, research, stack)
 
 
+def _tfa_binding(holdings, research, binding, stack, archives):
+    family = binding["family"]
+    object_key, source = _tfa_master(holdings, binding)
+    result = research.locator(binding["evidence_member"], selector=binding["selector"])
+    artifact = _tfa_artifact(research, binding, stack, archives)
+    supporting = (research.locator(binding["supporting_member"], selector=binding["supporting_selector"])
+                  if binding["supporting_member"] else None)
+    evidence = tuple(binding[name] for name in (
+        "evidence_member", "selector", "artifact_member", "supporting_member", "supporting_selector",
+    ))
+    identity = (binding["record_key"], family, _digest(_json(evidence).encode("utf-8")))
+    return identity, {"source": source, "result": result, "artifact": artifact, "supporting": supporting,
+                      "object_key": object_key, "binding_key": _key("tfa", "feature_binding", *identity)}
+
+
 def _tfa_features(holdings, research, stack):
     unit = "tfa"
     detector_masters = set()
@@ -570,23 +589,12 @@ def _tfa_features(holdings, research, stack):
     archives = {}
     for number, binding in enumerate(research.records(FEATURES), 1):
         family = binding["family"]
-        object_key, source = _tfa_master(holdings, binding)
-        result = research.locator(binding["evidence_member"], selector=binding["selector"])
-        artifact = _tfa_artifact(research, binding, stack, archives)
-        supporting = (research.locator(binding["supporting_member"], selector=binding["supporting_selector"])
-                      if binding["supporting_member"] else None)
-        binding_identity = tuple(binding[name] for name in (
-            "record_key", "family", "evidence_member", "selector", "artifact_member",
-            "supporting_member", "supporting_selector",
-        ))
-        identity = (binding["record_key"], family, _digest(_json(binding_identity[2:]).encode("utf-8")))
-        citations = {"source": source, "result": result, "artifact": artifact, "supporting": supporting,
-                     "object_key": object_key, "binding_key": _key(unit, "feature_binding", *identity)}
+        identity, citations = _tfa_binding(holdings, research, binding, stack, archives)
         yield _row(unit, "feature_binding", identity, {
             **citations, "metadata": binding, "method": family,
             "binding": research.locator(FEATURES, record=number),
         })
-        if family in {"visual", "dinov3"} and artifact:
+        if family in {"visual", "dinov3"} and citations["artifact"]:
             yield from _tfa_vector(research, binding, identity, citations)
         elif family == "grounding-dino":
             detector_masters.add(binding["record_key"])

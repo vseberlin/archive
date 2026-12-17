@@ -9,6 +9,7 @@ from django.views.decorators.http import require_GET
 
 from archive_research.extract_import import UNIT_FOLDERS
 from .views import operator
+from .page_readings import KINDS, reading_url
 from .workbench import shell_context
 
 
@@ -42,6 +43,8 @@ def workbench_extracts(request):
                 if not row:
                     raise Http404()
                 lines = json.loads(row[4]) if isinstance(row[4], str) else row[4]
+                if kind in KINDS:
+                    context['reading'] = reading_url(key)
                 context.update(detail=True, kind=kind, text=row[0], result_path=row[1],
                                source_path=row[2], sha256=row[3], lines=lines)
             elif query:

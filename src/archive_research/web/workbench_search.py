@@ -2,6 +2,7 @@
 import json
 from math import isfinite
 
+from django.conf import settings
 from django.db import connections
 
 from archive_research.workbench_inputs import _key
@@ -54,14 +55,14 @@ def get_photo(photo_key, *, alias='workbench'):
     if not photo_key:
         return None
     matches = _rows(alias, f"""
-        SELECT record_key AS key, payload::text FROM workbench.record
+        SELECT record_key AS key, payload::text, content_sha256 AS digest FROM workbench.record
         WHERE {PHOTO_FILTER} AND record_key = %s
     """, [photo_key])
     return next(iter(matches), None)
 
 
 def visual_neighbors(photo_key, *, alias='workbench'):
-    """Rank distinct WF crop regions by exact cosine distance in the query view's space."""
+    """Rank WF crop regions by exact cosine distance in the configured visual space."""
     if not photo_key:
         return []
     hits = _rows(alias, """
@@ -69,9 +70,9 @@ def visual_neighbors(photo_key, *, alias='workbench'):
             SELECT embedding, vector_space
             FROM workbench.record
             WHERE unit = 'tfa' AND kind = 'embedding' AND embedding IS NOT NULL
-              AND vector_space IS NOT NULL AND payload->>'object_key' = %s
+              AND vector_space = %s AND payload->>'object_key' = %s
               AND payload->>'image_role' = 'photo'
-            ORDER BY vector_space, record_key
+            ORDER BY record_key
             LIMIT 1
         ), ranked AS (
             SELECT candidate.payload->>'region_key' AS region_key,
@@ -86,7 +87,7 @@ def visual_neighbors(photo_key, *, alias='workbench'):
             SELECT region_key, vector_space, method, min(distance) AS distance
             FROM ranked WHERE distance IS NOT NULL
             GROUP BY region_key, vector_space, method
-            ORDER BY distance, region_key LIMIT 20
+            ORDER BY distance, region_key LIMIT %s
         )
         SELECT region.record_key AS key, region.payload::text,
                nearest.distance, nearest.vector_space, nearest.method
@@ -94,7 +95,7 @@ def visual_neighbors(photo_key, *, alias='workbench'):
         WHERE region.unit = 'wf-sender' AND region.kind = 'region'
           AND region.payload->>'method' = 'wf-figure'
         ORDER BY nearest.distance, region.record_key
-    """, [photo_key])
+    """, [settings.WORKBENCH_VISUAL_SPACE, photo_key, settings.WORKBENCH_VISUAL_LIMIT])
     if hits:
         page_keys = {_key('wf-sender', 'page', hit['payload']['page_key']) for hit in hits}
         pages = {row['key']: row for row in _rows(alias, """
@@ -130,7 +131,7 @@ def _wf_record(kind, key, alias):
     if not key:
         return None
     matches = _rows(alias, """
-        SELECT record_key AS key, payload::text, search_text AS text
+        SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
         FROM workbench.record WHERE unit = 'wf-sender' AND kind = %s AND record_key = %s
     """, [kind, key])
     return next(iter(matches), None)

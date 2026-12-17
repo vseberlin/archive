@@ -1,0 +1,135 @@
+{% extends 'research_web/base.html' %}
+{% block language %}de{% endblock %}
+{% block title %}Recherche{% endblock %}
+{% block body_class %}workbench-page{% endblock %}
+{% block extra_head %}
+<style>
+.rs{max-width:1180px;margin:auto;overflow-wrap:anywhere}
+.rs small{font-size:.87rem;color:#505964}.rs h2{margin:28px 0 12px}.rs h3{margin:6px 0}.rs p{margin:6px 0 12px}
+.rs-form{display:grid;grid-template-columns:2fr 1fr auto;align-items:end;gap:12px}
+.rs-form input,.rs-form select,.rs-form button{margin:4px 0 0;height:48px}
+.rs-form input,.rs-form select{background:white;color:var(--ink);font-weight:400}
+.rs-form button{font-weight:600}.rs-form label{min-width:0}
+.rs-hit,.rs-image,.rs-trail,.rs-table{background:white;border:1px solid var(--line);border-radius:8px}
+.rs-hit{margin:10px 0;padding:16px 20px}.rs-hit p{white-space:pre-line}.rs-hit h3 a,.rs-image h3 a{text-decoration:none}
+.rs-gallery,.rs-pair{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(245px,100%),1fr));gap:16px;margin:16px 0}
+.rs-pair{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}.rs-image{overflow:hidden}.rs-image div{padding:12px 16px 16px}
+.rs-preview{display:block;background:#e8ebee}.rs-preview img{display:block;width:100%;height:215px;object-fit:contain}
+.rs-pair img{height:285px}.rs-trail{padding:clamp(16px,3vw,32px);border-top:4px solid #c2410c;margin:24px 0}
+.rs-trail h2{margin-top:6px}.rs-trail details{padding:10px 0;border-top:1px solid var(--line)}.rs-trail h3{margin-top:18px}
+.rs-table{overflow:auto;margin-top:12px}.rs-table table{border-collapse:collapse;white-space:nowrap;width:100%;font-variant-numeric:tabular-nums}
+.rs-table th,.rs-table td{text-align:right;border-bottom:1px solid #e8ebee;padding:10px}.rs-table th:first-child{text-align:left}
+.rs-table tr:hover{background:#f8fafc}.rs-source{max-width:490px}.rs-source img{height:300px}
+@media(max-width:720px){.rs-form,.rs-pair{grid-template-columns:1fr}.rs-table{font-size:14px}.rs-form{gap:6px}}
+</style>
+{% endblock %}
+{% block content %}
+<div class="rs">
+  <small><a href="{% url 'archive_research' %}">Alle Sammlungen</a> · <a href="{% url 'workbench_reading' %}">OCR und Handschrift</a></small>
+  <h1>Recherche</h1>
+  {% if has_panel %}<p><a href="{% url 'reproduction_panel' %}">Abdrucksuche · TFA und WF-Sender im Vergleich</a></p>{% endif %}
+  {% for slug, entry in incoming_cases.items %}<p><a href="{% url 'incoming' %}?case={{ slug|urlencode }}">Bildrecherche · {{ entry.title }}</a></p>{% endfor %}
+  {% if incoming_title %}<p><a href="{% url 'incoming' %}">Bildrecherche · {{ incoming_title }}</a></p>{% endif %}
+  {% if offline %}<p role="alert" class="notice">Die Suche konnte nicht abgeschlossen werden. Bitte versuchen Sie es mit einem genaueren Begriff erneut.</p>
+  {% else %}
+    <form class="rs-form" role="search">
+      {% if seed %}<label>Bildvergleich mit<select name="bild">{% for space in spaces %}<option value="{{ space.key }}"{% if space.key == selected.key %} selected{% endif %}>{{ space.label }}</option>{% endfor %}</select></label>
+      {% else %}<label>Name, Begriff oder Signatur<input type="search" name="q" value="{{ q }}" maxlength="160" placeholder="Titel, Person, Ort oder Bildnummer"></label>{% endif %}
+      <label>Sammlung<select name="unit"><option value="">Alle Sammlungen ({{ units|length }})</option>
+      {% for u in units %}<option value="{{ u.unit }}"{% if u.unit == unit %} selected{% endif %}>{{ u.unit }}</option>{% endfor %}</select></label>
+      <button>{% if seed %}Bilder vergleichen{% else %}Suchen{% endif %}</button>
+    </form>
+    {% if not q and not item and not seed and not unit %}
+      <p>Durchsuchen Sie Katalogtexte, Findmittel, OCR und Handschriftentwürfe. Wählen Sie eine Sammlung für den Einstieg über ein Bild.</p>
+      {% if example %}<p><a href="?q=Filmtrommel">Beispiel öffnen · Filmtrommel im Fotoarchiv und im Forschungsbericht</a></p>{% endif %}
+    {% endif %}
+    {% if unresolved %}<p class="notice">Der gespeicherte Bildvergleich lässt sich nicht eindeutig mit den aktuellen Belegen verbinden. Die Zuordnung bleibt offen.</p>{% endif %}
+    {% if entity_error %}<p class="notice">Die Zuordnung lässt sich mit den aktuellen Belegen nicht prüfen. Es wurde keine Entscheidung übernommen.</p>{% endif %}
+    {% if equipment or building %}{% include 'research_web/research_entity.html' %}{% endif %}
+    {% if trail %}{% include 'research_web/research_trail.html' %}{% endif %}
+    {% if review_error %}<p class="notice">Gespeicherte Prüfungen konnten nicht vollständig geladen werden.</p>{% endif %}
+    {% if other_notes %}
+      <h2>Gespeicherte Befunde</h2>
+      {% for note in other_notes %}
+      <article class="rs-hit">
+        <h3><a href="{{ note.url }}">{{ note.title }}</a></h3>
+        <small>{% if note.open %}Offen{% else %}Belegt{% endif %} · {{ note.author }} · Stand {{ note.revision }}</small>
+        <p>{{ note.text }}</p><small>{{ note.citation }}</small>
+      </article>
+      {% endfor %}
+    {% endif %}
+    {% if matches %}
+      <h2>Geprüfte Archivfotos und Zeitungsausschnitte</h2>
+      {% for pair in matches %}
+      <article class="rs-hit">
+        <h3><a href="{{ pair.url }}">{{ pair.inventory }} · {{ pair.citation }}</a></h3>
+        <span class="badge {% if pair.open %}unresolved{% endif %}">{{ pair.label }}</span>
+        <small>{{ pair.author }} · Stand {{ pair.revision }} · {{ pair.created_at|slice:":10" }}</small>
+        {% if pair.note %}<p>{{ pair.note }}</p>{% endif %}
+        <div class="rs-pair">
+          <a class="rs-preview" href="{{ pair.photo }}"><img loading="lazy" src="{{ pair.thumb }}" alt="Archivfoto {{ pair.inventory }}"></a>
+          <a class="rs-preview" href="{{ pair.crop }}"><img loading="lazy" src="{{ pair.crop }}" alt="Zeitungsausschnitt {{ pair.citation }}"></a>
+        </div>
+        {% for line in pair.lines %}
+          <small>Bildunterschrift zum Ausschnitt · {{ line.relationship.author }} · Stand {{ line.relationship.revision }}</small>
+          <p>{{ line.text }}</p>
+          {% if line.transcription %}
+            <details><summary>Ursprüngliche OCR · Lesung von {{ line.transcription.author }}, Stand {{ line.transcription.revision }}</summary><p>{{ line.original }}</p></details>
+          {% endif %}
+          <p><a href="{{ line.comparison }}">Foto und Text vergleichen</a> · <a href="{{ line.detail }}">Gedruckte Zeile</a> · <a href="{{ line.scan }}">Scan öffnen</a></p>
+        {% empty %}<p><a href="{{ pair.comparison }}">Foto und Ausschnitt vergleichen</a></p>{% endfor %}
+      </article>
+      {% endfor %}
+    {% endif %}
+    {% if readings %}
+      <h2>Gespeicherte Lesungen und Prüfungen</h2>
+      {% for reading in readings %}
+      <article class="rs-hit">
+        <h3><a href="{{ reading.url }}">{{ reading.title }}</a></h3>
+        <small>{% if reading.open %}Offen · {% endif %}{{ reading.author }} · Stand {{ reading.revision }} · {{ reading.created_at|slice:":10" }}</small>
+        {% if reading.verdict %}<p>{{ reading.origin }} · Bewertung des Vorschlags „{{ reading.verdict }}“</p>{% endif %}
+        {% if reading.relationship %}<p>Bezug zum Foto · {{ reading.relationship }} · {{ reading.review.author }} · Stand {{ reading.review.revision }}</p>{% endif %}
+        <p>{{ reading.text }}</p>{% if reading.note %}<p>{{ reading.note }}</p>{% endif %}
+        <details><summary>Ursprüngliche Lesung oder Vorlage</summary><p>{{ reading.original }}</p></details>
+        <p>{{ reading.citation }}<br><a href="{{ reading.scan }}">Scan öffnen</a>
+        {% if reading.detail %} · <a href="{{ reading.detail }}">Gedruckte Zeile</a>{% endif %}
+        {% if reading.comparison %} · <a href="{{ reading.comparison }}">Foto und Text vergleichen</a>{% endif %}</p>
+      </article>
+      {% endfor %}
+    {% endif %}
+    {% if evidence_prompt %}
+      <details class="rs-hit"><summary>Lokale Rechercheanfrage mit Belegen</summary>
+        <p>Nur lokal zusammengestellt. Es wurde keine Anfrage versendet.</p>
+        <pre style="white-space:pre-wrap">{{ evidence_prompt }}</pre>
+      </details>
+    {% endif %}
+    {% if q %}
+      <h2>Fundstellen für „{{ q }}“</h2>
+      <p>Bis zu 40 Fundstellen, nach Sammlung gemischt. Namensgleichheit allein belegt keine Identität.</p>
+      {% for hit in hits %}{% include 'research_web/research_hit.html' %}{% empty %}<p>Keine Fundstellen im importierten Text.</p>{% endfor %}
+    {% endif %}
+    {% if record or seed %}
+      {% if seed %}<h2>Ausgangsbild</h2><div class="rs-source">{% include 'research_web/research_image.html' with hit=seed %}</div>
+      {% elif record.image %}<div class="rs-source">{% include 'research_web/research_image.html' with hit=record %}</div>
+      {% else %}{% include 'research_web/research_hit.html' with hit=record %}{% endif %}
+      {% if record.path %}<small>Quelle · {{ record.path }}</small>{% endif %}
+      {% if related %}<h2>Belege zur Aufnahme oder Seite</h2>{% for hit in related %}{% include 'research_web/research_hit.html' %}{% endfor %}{% endif %}
+    {% endif %}
+    {% if seed %}<h2>Ähnliche Bilder</h2><p>Bis zu 20 Treffer im selben Bildmodell. Der Wert misst Bildähnlichkeit. Er belegt weder einen Abdruck noch die Identität einer Person.</p>
+    {% elif images and record %}<h2>Bilder zur Quelle</h2>
+    {% elif unit and not q %}<h2>Bilder aus {{ unit }}</h2>{% endif %}
+    {% if images %}<div class="rs-gallery">{% for hit in images %}{% include 'research_web/research_image.html' %}{% endfor %}</div>
+    {% elif seed %}<p>Keine weiteren kompatiblen Bilder in dieser Auswahl.</p>
+    {% elif record and not record.image %}<p>Kein direkt verknüpftes Bild im Suchindex.</p>{% endif %}
+    {% if next %}<a href="?unit={{ unit }}&amp;after={{ next|urlencode:'' }}">Weitere Bilder aus {{ unit }} →</a>{% endif %}
+    {% if not q and not item and not seed and not unit %}
+    <h2>Was ist durchsuchbar?</h2>
+    <p>Importierte Datensätze je Sammlung. Ein Objekt kann mehrere Dateien, Lesungen oder Bildmodelle haben. Gesichtsfunde sind maschinelle Hinweise ohne Namenszuordnung.</p>
+    <div class="rs-table"><table>
+      <thead><tr><th>Sammlung</th><th>Katalog</th><th>Dateinachweise</th><th>Textstellen</th><th>OCR</th><th>Handschrift</th><th>Gesichtsanalysen</th><th>Bildvektoren</th></tr></thead>
+      <tbody>{% for u in units %}<tr><th><a href="?unit={{ u.unit }}">{{ u.unit }}</a></th><td>{{ u.catalogue }}</td><td>{{ u.paths }}</td><td>{{ u.passages }}</td><td>{{ u.ocr }}</td><td>{{ u.drafts }}</td><td>{{ u.faces }}</td><td>{{ u.views }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,115 @@
+{% extends 'research_web/base.html' %}
+{% block language %}de{% endblock %}
+{% block title %}OCR und Handschrift{% endblock %}
+{% block body_class %}workbench-page{% endblock %}
+{% block extra_head %}
+<style>
+.rr{max-width:1450px;margin:auto;overflow-wrap:anywhere}.rr nav{gap:10px;font-size:15px}.rr h1{font-size:clamp(22px,2.4vw,32px)}
+.rr h2{margin:0 0 12px}.rr p{margin:8px 0}.rr small{font-size:14px;color:#535d68}
+.rr-panel,.rr-choice{background:white;border:1px solid var(--line);border-radius:8px;padding:18px}
+.rr-columns{display:grid;grid-template-columns:1fr 1fr;align-items:start;gap:22px;margin-top:18px}
+.rr-source{position:sticky;top:10px;padding:12px}.rr-source img{width:100%;height:calc(100vh - 135px);display:block;object-fit:contain;background:#e8ebee}
+.rr-source small{display:block;margin:6px 0}.rr-text,.rr textarea{font:16px/1.5 system-ui,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+.rr-text{max-height:350px;overflow:auto;padding:12px;background:#f4f6f7}.rr details{border-top:1px solid var(--line);padding:10px 0}
+.rr details summary{color:#1f5fad}.rr-panel+.rr-panel{margin-top:16px}.rr-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(275px,100%),1fr));gap:12px;margin:18px 0}
+.rr-choice{text-decoration:none;display:block}.rr-choice strong,.rr-choice small{display:block}.rr-choice:hover{border-color:var(--link)}
+.rr .rr-change{color:#6b4310;background:#fff2ce;padding:2px 6px}.rr textarea{height:320px;resize:vertical;min-height:180px;background:#fffcf5;color:var(--ink)}.rr select{display:inline-block;width:auto;margin:0 0 6px;padding:4px}
+.rr .rr-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+@media(max-width:850px){.rr-columns{grid-template-columns:1fr}.rr-source{position:static}.rr-source img{height:auto;max-height:65vh}}
+</style>
+{% endblock %}
+{% block content %}
+<div class="rr">
+  <nav><a href="{% url 'archive_research' %}">Recherche</a> / <a href="{% url 'workbench_reading' %}">OCR und Handschrift</a>{% if research %} / <a href="{{ research }}">Bilder zur Quelle</a>{% endif %}</nav>
+  {% if evidence %}
+  <h1>{{ filename }}{% if evidence.source.page %} · Blatt {{ evidence.source.page }}{% endif %}</h1>
+  <div class="rr-columns">
+    <section class="rr-panel rr-source">
+      <a href="{{ scan }}" target="_blank" rel="noopener"><img src="{{ scan }}" alt="Quelle in voller Ansicht öffnen"></a>
+      <small>{{ evidence.unit }} · {{ evidence.source.path }}</small>
+      <a href="{{ scan }}" target="_blank" rel="noopener">Scan vergrößern ↗</a>
+    </section>
+    <div>
+      <section class="rr-panel">
+        <h2>Lesungen vergleichen</h2>
+        {% for variant in variants %}
+          <details{% if forloop.first or variant.partial %} open{% endif %}>
+            <summary>{{ variant.label }}{% if variant.reused %} · wiederverwendet{% endif %}{% if variant.duplicate %} · gleicher Wortlaut{% endif %}</summary>
+            {% if variant.duplicate %}<p>Wie „{{ variant.duplicate }}“. Keine zusätzliche Bestätigung.</p>
+            {% elif variant.partial %}<p>Nur einzelne Bildbereiche. Die Reihenfolge der Ausschnitte entspricht keiner gesicherten Lesereihenfolge.</p>
+            <p><small>Zum Vergleich stehen die Tesseract-Wörter, deren Mittelpunkt im jeweiligen Ausschnitt liegt.</small></p>
+            {% for part in variant.parts %}
+              <details{% if part.text and not part.warning and not part.same and forloop.counter <= 5 %} open{% endif %}>
+                <summary>Ausschnitt {{ forloop.counter }} · {% if part.warning %}{{ part.warning }}{% elif part.same %}gleicher Wortlaut{% elif not part.bound %}Lage nicht vergleichbar{% elif not part.other %}keine Tesseract-Wörter{% else %}unterschiedliche Lesungen{% endif %}</summary>
+                {% if part.image %}<a href="{{ part.image }}" target="_blank" rel="noopener"><img src="{{ part.image }}" style="display:block;max-width:100%;max-height:240px;margin:10px 0" loading="lazy" alt="Vergleichsausschnitt {{ forloop.counter }}"></a>{% endif %}
+                <small>Pixelbereich {{ part.box|join:", " }}</small>
+                <p><strong>PaddleOCR</strong> · {{ part.text|default:"Ohne Text" }}{% if part.truncated %} · gekürzt{% endif %}</p>
+                <p><strong>Tesseract</strong> · {{ part.other|default:"Ohne zugeordnete Wörter" }}</p>
+              </details>
+            {% empty %}<p>Keine Textausschnitte vorhanden.</p>{% endfor %}
+            {% else %}
+              {% if variant.changed %}<p>Zeilen und Abstände für die Anzeige aufbereitet.</p>{% endif %}
+              {% if variant.diff %}<p><small>Markiert sind abweichende Wörter gegenüber der ersten Lesung.</small></p><div class="rr-text">{% for group in variant.diff %}{% if group.changed %}<mark class="rr-change">{{ group.text }}</mark>{% else %}{{ group.text }}{% endif %}{% endfor %}</div>
+              {% else %}<div class="rr-text">{{ variant.text|default:"Keine Textlesung vorhanden." }}</div>{% endif %}
+            {% endif %}
+            {% if variant.uncertain %}
+            <p><strong>Unsichere Stellen im Entwurf</strong></p><ul>{% for line in variant.uncertain %}<li>Zeile {{ line.line_number }} · {{ line.text }} <small>{{ line.uncertainty }}</small></li>{% endfor %}</ul>
+            {% endif %}
+            <a href="{{ variant.url }}">Zum unveränderten Extrakt</a>
+          </details>
+        {% endfor %}
+        {% if variants|length == 1 %}<small>Für diese Quelle liegt eine Lesung vor. Bitte mit dem Scan vergleichen.</small>{% endif %}
+        {% for item in excerpts %}
+          <details open><summary>Testfall {{ item.number }} · {{ item.origin }}</summary>
+            <p>Der Test betrifft einen Ausschnitt oder Vergleich. Die Lesung gilt nur für die dort gezeigte Stelle.</p>
+            <div class="rr-text">{{ item.reading }}</div><a href="{{ item.url }}">Testfall öffnen</a>
+          </details>
+        {% endfor %}
+      </section>
+      <section class="rr-panel">
+        <h2>{% if saved %}Gespeicherte Lesung{% else %}Seitenlesung bearbeiten{% endif %}</h2>
+        {% if state.stale %}<p class="notice">Die Belege haben sich geändert. Die frühere Lesung steht im Verlauf. Speichern ist gesperrt.</p>
+        {% elif not state %}<p class="notice">Die Ablage für Korrekturen ist nicht verfügbar.</p>
+        {% else %}
+          {% if saved %}<p>Version {{ saved.revision }} · {{ saved.author }} · {{ saved.created_at }}</p>
+          {% else %}<p>Arbeitsfassung aus „{{ variants.0.label }}“. Prüfen Sie Namen, Zahlen und unsichere Stellen am Scan. Unleserliches kann als [unleserlich] stehen bleiben.</p>{% endif %}
+          <form method="post">
+            {% csrf_token %}{{ form.binding }}{{ form.revision }}{{ form.non_field_errors }}{{ form.binding.errors }}{{ form.revision.errors }}{{ form.text.errors }}
+            <div class="rr-actions"><label for="{{ form.text.id_for_label }}">Text der Seite</label>
+              <label>Prüfsprache <select id="rr-language"><option value="de">Deutsch</option><option value="ru"{% if language == 'ru' %} selected{% endif %}>Русский</option></select></label>
+            </div>
+            {{ form.text }}
+            <small>Die Rechtschreibprüfung nutzt die verfügbaren Wörterbücher Ihres Browsers. Die ursprünglichen Lesungen bleiben erhalten.</small>
+            <p><button type="submit">Lesung speichern</button></p>
+          </form>
+          <script>
+            (() => {
+              const field = document.getElementById('{{ form.text.id_for_label }}');
+              const language = document.getElementById('rr-language');
+              language.onchange = () => { field.lang = language.value; field.focus(); };
+              let changed = false;
+              field.addEventListener('input', () => changed = true);
+              field.form.addEventListener('submit', () => changed = false);
+              window.addEventListener('beforeunload', e => { if (changed) { e.preventDefault(); e.returnValue = ''; } });
+            })();
+          </script>
+        {% endif %}
+        {% if state.history %}<details><summary>Verlauf · {{ state.history|length }}</summary>
+          {% for previous in state.history reversed %}<p>Version {{ previous.revision }} · {{ previous.author }} · {{ previous.created_at }}</p><div class="rr-text">{{ previous.text }}</div>{% endfor %}
+        </details>{% endif %}
+      </section>
+    </div>
+  </div>
+  {% elif unit %}
+    <h1>{{ unit }} · {{ kind_name }}</h1>
+    <div class="rr-cards">{% for row in rows %}<a class="rr-choice" href="{{ row.url }}"><strong>{{ row.filename }}{% if row.payload.page %} · Blatt {{ row.payload.page }}{% endif %}</strong><small>{{ row.snippet|default:"Ohne Text" }}</small></a>{% empty %}<p>Keine weiteren Lesungen.</p>{% endfor %}</div>
+    {% if next %}<a href="{{ next }}">Weitere Lesungen →</a>{% endif %}
+  {% else %}
+    <h1>OCR und Handschrift</h1>
+    <p>Öffnen Sie eine Seite, um den Scan mit den vorhandenen Lesungen zu vergleichen. Gespeicherte Korrekturen sind in der Recherche auffindbar.</p>
+    <p>Die Zahlen zählen importierte Einträge. Mehrere Verfahren können dieselbe Seite beschreiben.</p>
+    <div class="rr-cards">{% for item in choices %}<a class="rr-choice" href="{{ item.url }}"><strong>{{ item.unit }} · {{ item.count }}</strong><small>{{ item.name }}</small></a>{% endfor %}</div>
+    <p>Für Zeitungsausschnitte und ihre Bildunterschriften öffnen Sie <a href="{% url 'workbench_catalogue' %}?unit=wf-sender">WF-Sender</a>.</p>
+  {% endif %}
+</div>
+{% endblock %}

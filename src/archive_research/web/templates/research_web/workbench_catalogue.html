@@ -13,7 +13,8 @@
     {% elif record_key %}
       <a href="{% url 'workbench_catalogue' %}?unit=tfa">← TFA im Bestand</a>
       <h1>{% if record %}{{ record.title|default:record.inventory }}{% else %}TFA{% endif %}</h1>
-      {% if record.inventory and record.inventory != record.title %}<p class="wb-mono">{{ record.inventory }}</p>{% endif %}
+      {% if record.inventory %}<p class="wb-mono">Physischer Findhinweis · {{ record.inventory }}</p>{% endif %}
+      {% if record %}<p class="wb-mono">UID · {{ record.uid|default:"Nicht erfasst" }}</p>{% endif %}
     {% else %}
       <h1>Bestand</h1>
       <p>Inventarnummern und Titel in TFA und WF-Sender durchsuchen.</p>
@@ -50,6 +51,7 @@
       {% endif %}
       {% if record.photo %}
         <a href="{% url 'workbench_compare' %}?photo={{ record_key|urlencode:'' }}">Foto prüfen</a>
+        <a href="{% url 'archive_research' %}?item={{ record_key|urlencode:'' }}">Im Archiv recherchieren</a>
       {% else %}
         <p class="notice">Zu diesem Katalogeintrag ist keine Bilddatei zum Vergleich importiert.</p>
       {% endif %}
@@ -72,7 +74,7 @@
                 <a class="wb-catalogue-object" href="{{ row.object_url }}">
               {% endif %}
                 <span>
-                  <span class="wb-muted wb-mono">{{ row.unit_name }}{% if row.inventory %} · {{ row.inventory }}{% endif %}</span>
+                  <span class="wb-muted wb-mono">{{ row.unit_name }}{% if row.inventory %} · {% if row.physical_inventory %}Physischer Findhinweis {% endif %}{{ row.inventory }}{% endif %}{% if row.physical_inventory %} · UID {{ row.uid|default:"nicht erfasst" }}{% endif %}</span>
                   <strong>{{ row.title|default:row.inventory|default:row.unit_name }}</strong>
                 </span>
                 <span class="wb-catalogue-action">{{ row.open_label }} <span aria-hidden="true">→</span></span>

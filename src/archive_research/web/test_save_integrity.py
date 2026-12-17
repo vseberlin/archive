@@ -4,7 +4,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.db import DatabaseError, connection
 from django.test import TestCase, override_settings
@@ -63,6 +63,20 @@ class SaveIntegrityTests(TestCase):
 
     def committed_revision(self):
         return content_revision(self.evidence_path.read_bytes(), self.history_path.read_bytes())
+
+    def test_lost_database_commit_with_prior_snapshot_is_unknown(self):
+        from . import records
+        authority = records._record_bytes()
+        record = dict(snapshot()[1][-1])
+        record.update(revision=record['revision'] + 1, supersedes_revision=record['revision'],
+                      based_on_revision=snapshot()[3])
+        with (patch.object(records.authored, 'enabled', return_value=True),
+              patch.object(records.authored.Journal, 'append', side_effect=DatabaseError('lost COMMIT')),
+              patch.object(records.authored.Journal, 'read', return_value=authority[1]),
+              patch('django.db.connections', {'workbench': Mock()}),
+              self.assertRaises(SaveOutcomeUnknown)):
+            records._append_record(authority, record)
+        self.assertEqual(self.history_path.read_bytes(), authority[1])
 
     def test_exact_history_and_targeted_sqlite_refresh(self):
         other = ResearchCase.objects.get(key='object').payload

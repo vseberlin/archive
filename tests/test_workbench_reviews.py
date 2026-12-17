@@ -73,6 +73,59 @@ class WorkbenchReviewTest(unittest.TestCase):
         return self.store.dismiss_matches(self.photo, crops, expected_bindings=bindings, author=author,
                                           confirmed=(self.crop, anchor['binding'], anchor['revision']))
 
+    def test_baseline_decision_preserves_existing_reviews_and_retries(self):
+        match = self._match(self.store.match(self.photo, self.crop), 'accepted')
+        evidence = {'id': 1, 'title': 'Zeitungsfoto', 'question': 'Wer ist abgebildet?', 'locator': 'PDF-Blatt 6',
+                    'source': 'units/wf-sender/masters/issue.pdf'}
+        initial = self.store.baseline(evidence)
+        decision = {'binding': initial['binding'], 'revision': 0, 'status': 'bearbeitet', 'author': 'reviewer',
+                    'finding': '  Eine Montagegruppe.\r\nKeine Namensnennung. ', 'citation': ' WF-Sender, S. 6 ',
+                    'metrics': {'known': 'nein', 'minutes': '1.5', 'decisions': 1, 'corrections': 0, 'reopens': 2}}
+        saved = self.store.save_baseline(evidence, **decision)
+        self.assertEqual(saved['revision'], 1)
+        current = saved['current']
+        self.assertEqual(current['evidence'], evidence)
+        self.assertEqual(current['finding'], 'Eine Montagegruppe.\nKeine Namensnennung.')
+        self.assertEqual(current['citation'], 'WF-Sender, S. 6')
+        self.assertEqual(current['metrics'], decision['metrics'])
+
+        reopened = ReviewStore(self.root)
+        self.assertEqual(reopened.match(self.photo, self.crop), match)
+        with patch('archive_research.web.workbench_reviews.atomic_write') as write:
+            self.assertEqual(reopened.save_baseline(evidence, **decision), saved)
+            with self.assertRaises(ReviewConflict):
+                reopened.save_baseline(evidence, **{**decision, 'author': 'other'})
+            write.assert_not_called()
+
+        revised = reopened.save_baseline(evidence, **{**decision, 'revision': 1, 'status': 'offen', 'citation': '',
+                                                      'metrics': None})
+        self.assertEqual(revised['revision'], 2)
+        self.assertEqual(revised['current']['metrics'], {})
+        with self.assertRaises(ReviewConflict):
+            self.store.save_baseline(evidence, **{**decision, 'revision': 1, 'finding': 'Anderer Befund'})
+        changed = {**evidence, 'question': 'Wann wurde das Foto veröffentlicht?'}
+        stale = reopened.baseline(changed)
+        self.assertTrue(stale['stale'])
+        self.assertIsNone(stale['current'])
+        self.assertEqual(stale['history'], revised['history'])
+        with self.assertRaises(ReviewConflict):
+            reopened.save_baseline(changed, **{**decision, 'binding': stale['binding'], 'revision': 2})
+
+    def test_baseline_rejects_invalid_decisions_without_writing(self):
+        evidence = {'id': 2, 'title': 'Foto', 'question': 'Wann aufgenommen?', 'locator': 'Rückseite',
+                    'source': 'intake/example.jpg'}
+        initial = self.store.baseline(evidence)
+        decision = {'binding': initial['binding'], 'revision': 0, 'status': 'zurückgestellt', 'author': 'reviewer',
+                    'finding': 'Datum unlesbar', 'citation': ''}
+        for invalid in ({'status': 'bearbeitet'}, {'status': 'done'}, {'finding': ' \n '},
+                        {'metrics': {'minutes': '-1'}}, {'metrics': {'decisions': True}},
+                        {'metrics': {'known': 'vielleicht'}}, {'metrics': {'other': 1}}):
+            with self.subTest(invalid=invalid), self.assertRaises(ReviewError):
+                self.store.save_baseline(evidence, **{**decision, **invalid})
+        with self.assertRaises(ReviewError):
+            self.store.baseline({**evidence, 'source': '/private/example.jpg'})
+        self.assertFalse(self.path.exists())
+
     def test_bulk_dismissal_preserves_the_anchor_and_retries_without_writing(self):
         anchor = self._match(self.store.match(self.photo, self.crop), 'accepted')
         previous = self.path.read_bytes()

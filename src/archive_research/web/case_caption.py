@@ -11,6 +11,7 @@ from . import workbench_search as search
 from .article_reading import article_for_detail
 from .case_bindings import box, load_case_binding
 from .records import check_binding, checked_cases
+from .authored import review_backend, require_legacy
 from .workbench_reviews import ReviewStore, review_root
 
 
@@ -209,7 +210,7 @@ def case_readings(record, views):
             root = review_root(settings.MACHINE)
             if root is not None:
                 if store is None:
-                    store = ReviewStore(root)
+                    store = ReviewStore(root, backend=review_backend(), check_legacy=require_legacy)
                 state = store.line(crop, line)
                 evidence.update(correction=state['transcription']['current'],
                                 relationship=state['relationship']['current'],

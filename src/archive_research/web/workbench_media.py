@@ -104,22 +104,26 @@ def _photo(key, kind, root, alias):
                                 content_type=mime, magic=magic, attachment=True)
         if kind == 'photo-thumb':
             name = _holdings_name(metadata['access_relative_path'], 'tfa')
-            handle = stack.enter_context(_open(root, name, 'units/tfa'))
-            stamp = _verify(handle, metadata['access_sha256'])
-            require(handle.read(3) == b'\xff\xd8\xff', 'Expected a JPEG access image')
-            handle.seek(0)
-            fd = handle.fileno()
-            result = subprocess.run(
-                ['/usr/bin/convert', '-limit', 'memory', '48MiB', '-limit', 'disk', '0',
-                 '-define', 'jpeg:size=320x320', f'jpeg:/proc/self/fd/{fd}',
-                 '-thumbnail', '320x240>', '-strip', '-quality', '83', 'jpeg:-'],
-                capture_output=True, timeout=12, check=True, pass_fds=(fd,))
-            require(_stat_stamp(os.fstat(fd)) == stamp and result.stdout.startswith(b'\xff\xd8\xff'),
-                    'Unverified thumbnail')
-            return HttpResponse(result.stdout, content_type='image/jpeg')
+            return _thumbnail(root, name, 'units/tfa', metadata['access_sha256'])
         return _stream_file(stack, root, _holdings_name(metadata['access_relative_path'], 'tfa'),
                             'units/tfa', metadata['access_sha256'], content_type='image/jpeg',
                             magic=(b'\xff\xd8\xff',))
+
+
+def _thumbnail(root, name, prefix, expected):
+    with _open(root, name, prefix) as handle:
+        stamp = _verify(handle, expected)
+        require(handle.read(3) == b'\xff\xd8\xff', 'Expected a JPEG access image')
+        handle.seek(0)
+        fd = handle.fileno()
+        result = subprocess.run(
+            ['/usr/bin/convert', '-limit', 'memory', '48MiB', '-limit', 'disk', '0',
+             '-define', 'jpeg:size=320x320', f'jpeg:/proc/self/fd/{fd}',
+             '-thumbnail', '320x240>', '-strip', '-quality', '83', 'jpeg:-'],
+            capture_output=True, timeout=12, check=True, pass_fds=(fd,))
+        require(_stat_stamp(os.fstat(fd)) == stamp and result.stdout.startswith(b'\xff\xd8\xff'),
+                'Unverified thumbnail')
+        return HttpResponse(result.stdout, content_type='image/jpeg')
 
 
 def _png_dimensions(data):
@@ -133,10 +137,14 @@ def _crop(key, root, alias):
     crop = search._crop_record(key, alias)
     require(crop, 'Unknown WF crop')
     locator = crop['payload']['crop']
+    return _zip_image(locator, root, 'wf-sender')
+
+
+def _zip_image(locator, root, prefix):
     require(locator['root'] == 'research', 'Invalid crop root')
     member = locator['member']
     relative_path(member)
-    with _open(root, locator['path'], 'wf-sender') as handle:
+    with _open(root, locator['path'], prefix) as handle:
         before = _verify(handle, locator['sha256'])
         with ZipFile(handle) as archive:
             entries = [item for item in archive.infolist() if item.filename == member]
@@ -222,9 +230,52 @@ def _page(page, original, root):
     return HttpResponse(content, content_type='image/png')
 
 
+def _archive_image(key, original, alias, holdings_root, research_root):
+    from archive_research.extract_import import UNIT_FOLDERS
+    from .archive_neighbors import get_vector
+
+    row = get_vector(key, alias=alias)
+    require(row, 'Unknown view')
+    folder = UNIT_FOLDERS[row['unit']]
+    payload = row['payload']
+    locator = payload.get('input')
+    if not locator:
+        if row['unit'] == 'tfa' and payload['image_role'] in ('photo', 'photo-crop'):
+            photo = search.get_photo(payload['object_key'], alias=alias)
+            require(photo and _sha256(photo['payload']['metadata']['master_sha256']) ==
+                    _sha256(payload['source']['sha256']), 'Photograph binding changed')
+            return open_media('photo' if original else 'photo-thumb', payload['object_key'],
+                              alias=alias, holdings_root=holdings_root)
+        if row['unit'] == 'wf-sender' and payload['image_role'] == 'newspaper-crop':
+            return open_media('crop', payload['region_key'], alias=alias, research_root=research_root)
+        if payload.get('projection') == 'dinov3-pilot':
+            page = payload['prepared_page']
+            require(page['root'] == 'research' and page['path'].endswith('.png'), 'Invalid prepared page')
+            root = research_root if research_root is not None else settings.MACHINE['workbench']['research_root']
+            with ExitStack() as stack:
+                return _stream_file(stack, root, page['path'], folder + '/evidence', page['sha256'],
+                                    content_type='image/png', magic=(PNG_HEADER,))
+        raise Http404()
+    name = locator['path']
+    if locator['root'] == 'research' and name.lower().endswith('.zip'):
+        root = research_root if research_root is not None else settings.MACHINE['workbench']['research_root']
+        return _zip_image(locator, root, folder + '/evidence')
+    require(locator['root'] == 'holdings' and name.lower().endswith(('.jpg', '.jpeg')),
+            'Expected an access JPEG')
+    prefix = f'units/{folder}/export'
+    root = holdings_root if holdings_root is not None else settings.MACHINE['source_roots']['archive']
+    if not original:
+        return _thumbnail(root, name, prefix, locator['sha256'])
+    with ExitStack() as stack:
+        return _stream_file(stack, root, name, prefix, locator['sha256'],
+                            content_type='image/jpeg', magic=(b'\xff\xd8\xff',))
+
+
 def open_media(kind, key, *, alias='workbench', holdings_root=None, research_root=None):
     """Serve evidence selected by a record key. The calling view authenticates the request."""
     try:
+        if kind in ('archive-thumb', 'archive-image'):
+            return _archive_image(key, kind == 'archive-image', alias, holdings_root, research_root)
         if kind == 'crop':
             root = research_root if research_root is not None else settings.MACHINE['workbench']['research_root']
             return _crop(key, root, alias)

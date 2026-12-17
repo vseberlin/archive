@@ -1,0 +1,13 @@
+<article class="rs-image">
+  <a class="rs-preview" href="{{ hit.image }}" target="_blank" rel="noopener"><img src="{{ hit.thumb }}" alt="{{ hit.title }} vergrößern" loading="lazy"></a>
+  <div>
+    <small>{{ hit.unit }}{% if hit.page %} · Blatt {{ hit.page }}{% endif %}{% if hit.score != None %} · Kosinus {{ hit.score|floatformat:3 }}{% endif %}</small>
+    <h3><a href="{{ hit.url }}">{{ hit.title }}</a></h3>
+    {% if hit.payload.image_role == 'photo-crop' %}<p>Gesamtfoto zum Bildausschnitt</p>
+    {% elif hit.payload.projection == 'dinov3-pilot' and hit.payload.image_role != 'photo' %}<p>Seitenansicht zum Bildausschnitt</p>{% endif %}
+    <a href="{{ hit.similar }}">Ähnliche Bilder</a>
+    {% if hit.original %} · <a href="{{ hit.original }}">Zum Beleg</a>{% endif %}
+    {% if hit.review %}<p><strong>{{ hit.review }}</strong></p>{% endif %}
+    {% if hit.compare %} · <a href="{{ hit.compare }}">Paar prüfen</a>{% endif %}
+  </div>
+</article>

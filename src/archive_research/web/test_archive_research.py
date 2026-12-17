@@ -1,0 +1,209 @@
+"""Safety boundaries and evidence rules for cross-collection research."""
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from django.core.exceptions import PermissionDenied
+from django.http import Http404
+from django.template.loader import render_to_string
+from django.test import RequestFactory, SimpleTestCase, override_settings
+
+from . import archive_search, reproduction, reproduction_evidence, reproduction_search, research, workbench_media
+
+
+class ResearchTests(SimpleTestCase):
+    def test_trial_geometry_can_confirm_a_pair_without_sift_rank(self):
+        trial = dict(supported=True, method='RootSIFT', inliers=22, matched=23)
+        ranks = dict(dino=1, sift=None)
+        pairs = {('p', 'c'): dict(master='m', raster='r', to_crop=ranks,
+                                  forward=dict(supported=False), trial=trial)}
+        for reverse in (True, False):
+            ev = reproduction_evidence.evidence(pairs, 'p', 'c', 'sha256:m', 'r', reverse=reverse)
+            self.assertIsNone(ev['to_crop']['sift'])
+            html = render_to_string('research_web/reproduction_geometry.html', {'evidence': ev})
+            self.assertIn('Geometrie bestätigt · 22/23', html)
+            self.assertIn('RootSIFT + RANSAC · Versuch', html)
+        for changed in [('p', 'c', 'new', 'r'), ('p', 'c', 'm', 'new'), ('p', 'other', 'm', 'r')]:
+            self.assertIsNone(reproduction_evidence.evidence(pairs, *changed))
+
+    def test_geometry_distinguishes_unchecked_from_insufficient(self):
+        template = 'research_web/reproduction_geometry.html'
+        self.assertIn('Keine Geometrieprüfung', render_to_string(template))
+        ev = dict(check=dict(supported=False, matched=6, method='SIFT'))
+        html = render_to_string(template, {'evidence': ev})
+        self.assertIn('Geometrie offen', html)
+        self.assertIn('6 von 12', html)
+        self.assertNotIn('RANSAC', html)
+
+    @override_settings(PROJECT={'reproduction_panel': dict(geometry_report='g', geometry_report_sha256='h',
+                                                           report_sha256='a', reverse_report_sha256='b')})
+    @patch('archive_research.web.incoming._bound')
+    def test_changed_optional_geometry_snapshot_never_prevents_review(self, bound):
+        bound.return_value = b'{"panel_sha256":["x","b"],"pairs":[{"photo":"p","crop":"c"}]}'
+        self.assertEqual(reproduction_evidence.saved_pairs(), {})
+        bound.side_effect = Http404()
+        self.assertEqual(reproduction_evidence.saved_pairs(), {})
+
+    def test_reverse_suggestions_keep_crop_fixed_and_block_changed_evidence(self):
+        report = {'rows': [{'photo': 'photo', 'expected': 'known', 'leads': [{'key': 'candidate'}]}],
+                  'pins': {'photo': 'a', 'known': 'b', 'candidate': 'c'}}
+        row, = research._panel_links(report, report['pins'], reverse=True)
+        self.assertIn('quelle=known', row['search'])
+        self.assertIn('photo=candidate&crop=known', row['leads'][0]['url'])
+        row, = research._panel_links(report, dict(report['pins'], known='changed'), reverse=True)
+        self.assertFalse(row['url'] or row['search'] or row['leads'][0]['url'])
+
+    @override_settings(PROJECT={'reproduction_panel': {'report': 'p'}})
+    @patch.object(reproduction_search, 'shell_context', return_value={'workbench_enabled': True})
+    def test_live_search_only_accepts_single_local_staff_seed(self, _shell):
+        with self.assertRaises(PermissionDenied):
+            reproduction_search.search(self.request(False))
+        for value in ('../p', 'tfa:embedding:[]', ['wf-sender:region:1','wf-sender:region:2']):
+            with self.assertRaises(Http404):
+                reproduction_search.search(self.request(quelle=value))
+        with reproduction_search._LOCK:
+            response = reproduction_search.search(self.request(quelle='wf-sender:region:1'))
+            self.assertEqual(response.status_code, 429)
+
+    def test_live_search_deduplicates_views_with_both_ranks(self):
+        a, b = 'tfa:catalogue.objects:a', 'tfa:catalogue.objects:b'
+        hits = reproduction_search._merge([(a, 'x')], [(b, 'y'), (a, 'x')], True)
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(hits[0], dict(key=a, dino=1, sift=2, digest='x'))
+        self.assertEqual(hits[1], dict(key=b, sift=1, digest='y'))
+        with self.assertRaises(ValueError):
+            reproduction_search._merge([(a, 'x')], [(a, 'y')], True)
+
+    def test_dino_access_view_must_belong_to_same_catalogue_object(self):
+        view = dict(digest='master', access='jpeg')
+        self.assertEqual(reproduction_search._dino_digest(view, 'jpeg'), 'master')
+        self.assertEqual(reproduction_search._dino_digest(view, 'master'), 'master')
+        for digest in ('', None, 'another-jpeg'):
+            with self.assertRaises(ValueError):
+                reproduction_search._dino_digest(view, digest)
+
+    def test_unavailable_sift_leaves_dino_and_reimport_blocks_results(self):
+        key, other = 'wf-sender:region:a', 'tfa:catalogue.objects:b'
+        views = {key: {'digest': 'r'}, other: {'digest': 'p'}}
+        with patch.object(reproduction_search, '_imports', side_effect=[1, 1, 1, 2]), \
+                patch.object(reproduction_search, '_sift', side_effect=ValueError), \
+                patch.object(reproduction_search, '_dino', return_value=('r', [(other,'p')])), \
+                patch.object(reproduction_search, '_bound_views', return_value=views):
+            context = reproduction_search._results(key, True)
+            self.assertEqual(context['missing'], ['SIFT'])
+            self.assertEqual(context['hits'][0]['dino'], 1)
+            with self.assertRaisesRegex(ValueError, 'Import changed'):
+                reproduction_search._results(key, True)
+
+    @override_settings(PROJECT={'mode': 'synthetic'})
+    def test_sift_panel_requires_staff_and_bound_local_report(self):
+        with self.assertRaises(PermissionDenied):
+            research.reproductions(self.request(False))
+        with self.assertRaises(Http404):
+            research.reproductions(self.request())
+
+    def test_sift_stale_evidence_invalidates_only_affected_links(self):
+        report = {'rows': [{'photo': 'photo', 'expected': 'known', 'leads': [{'key': 'candidate'}]}],
+                  'pins': {'photo': 'a', 'known': 'b', 'candidate': 'c'}}
+        current = dict(report['pins'], candidate='new')
+        row, = research._panel_links(report, current)
+        self.assertIn('crop=known', row['url'])
+        self.assertFalse(row['leads'][0]['url'])
+        current.update(photo='new', candidate='c')
+        row, = research._panel_links(report, current)
+        self.assertFalse(row['url'])
+        self.assertFalse(row['leads'][0]['url'])
+
+    def request(self, staff=True, **params):
+        request = RequestFactory().get('/recherche/', params)
+        request.user = SimpleNamespace(is_authenticated=True, is_staff=staff)
+        return request
+
+    @override_settings(PROJECT={'mode': 'synthetic'})
+    def test_staff_and_local_only(self):
+        with self.assertRaises(PermissionDenied):
+            research.research(self.request(False))
+        with self.assertRaises(Http404):
+            research.research(self.request())
+
+    @patch.object(research, 'shell_context', return_value={'workbench_enabled': True})
+    def test_invalid_queries_fail_before_lookup(self, _shell):
+        for params in ({'unit': '../units'}, {'q': 'x' * 161}, {'q': 'a', 'bild': 'b'}, {'after': 'x'}):
+            with self.assertRaises(Http404):
+                research.research(self.request(**params))
+
+    @override_settings(PROJECT={})
+    def test_reviewed_photo_lookup_uses_exact_passage_or_image_region_instead_of_issue(self):
+        for kind, expected in [('passage', 'caption-key'), ('embedding', 'region-key')]:
+            row = dict(unit='wf-sender', key='caption-key', kind=kind,
+                       payload=dict(object_key='whole-issue', region_key='region-key'))
+            context = dict(item=row['key'], unit='', q='', bild='', after='')
+            with (self.subTest(kind=kind), patch.object(archive_search, 'coverage', return_value=[]),
+                  patch.object(archive_search, 'lookup', return_value=row),
+                  patch.object(archive_search, 'describe', return_value=row),
+                  patch.object(archive_search, 'related_images', return_value=[]),
+                  patch.object(archive_search, 'image_context', return_value=[]),
+                  patch.object(research.caption_review, 'configured_store', return_value='reviews'),
+                  patch.object(archive_search, 'photo_matches', return_value=[]) as matches):
+                research._results(self.request(), context)
+                matches.assert_called_once_with('', '', 'reviews', record_key=expected)
+
+    def test_identifiers_keep_namespace_and_suffix(self):
+        for value in ('12 34 567', 'TFA-1234567', '1234567'):
+            self.assertEqual(archive_search.photo_number(value), '1234567')
+        for value in ('OTHER-1234567', 'TFA-1234567-11', 'md:1234567', '1234567A'):
+            self.assertFalse(archive_search.photo_number(value))
+
+    def test_full_number_line_and_late_conflict(self):
+        self.assertTrue(reproduction._number_agrees('1234567\nBlatt Nr.', '1234567'))
+        for line in ('OTHER-1234567', '1234567A', '1234567-11', '76 54 321', '7654321'):
+            self.assertFalse(reproduction._number_agrees('1234567\n' + 'x'*13000 + '\n' + line, '1234567'))
+
+    def test_changed_receipt_is_not_used(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'receipt.json'
+            path.write_bytes(b'{}')
+            with self.assertRaisesRegex(ValueError, 'receipt changed'):
+                reproduction.receipt({'receipt': str(path), 'sha256': '0'*64})
+
+    @patch('archive_research.web.archive_neighbors.get_vector')
+    def test_bound_zip_member_and_unit(self, vector):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'trafo/evidence/a.zip'
+            path.parent.mkdir(parents=True)
+            data = workbench_media.PNG_HEADER + b'\x00\x00\x00\x01' * 6
+            with ZipFile(path, 'w') as archive:
+                archive.writestr('a.png', data)
+            inp = {'root': 'research', 'path': 'trafo/evidence/a.zip', 'member': 'a.png',
+                   'sha256': sha256(path.read_bytes()).hexdigest(), 'member_sha256': sha256(data).hexdigest()}
+            vector.return_value = {'unit': 'trafo', 'payload': {'input': inp}}
+            def read():
+                return workbench_media.open_media('archive-image', 'key', research_root=tmp)
+            self.assertEqual(read().content, data)
+            vector.return_value['unit'] = 'aeb'
+            with self.assertRaises(Http404):
+                read()
+            vector.return_value['unit'] = 'trafo'
+            inp['member_sha256'] = '0'*64
+            with self.assertRaises(Http404):
+                read()
+
+    @patch.object(archive_search.baseline, '_evidence', return_value={'source': 'units/aeb/masters/page'})
+    @patch.object(archive_search.baseline, '_assignments', return_value=[{'id': 5, 'title': 'A', 'example': True}])
+    @patch.object(archive_search.baseline, 'stale_example', return_value=False)
+    @patch.object(archive_search.caption_review, 'configured_store')
+    def test_only_current_corrections_from_selected_unit(self, store, stale, cases, evidence):
+        current = dict(status='bearbeitet', author='Editor', revision=2, binding='version', created_at='today',
+                       citation='Blatt 4', finding='Teilweise', comparison=dict(
+                           original='vorher', reading='nachher', verdict='partial', origin='OCR'))
+        self.enterContext(patch.object(archive_search.baseline, 'comparison_views', return_value=[{'url': '/scan'}]))
+        store.return_value.baseline.return_value = {'current': current}
+        hit, = archive_search.readings(None, 'nachher', 'aeb')
+        self.assertEqual((hit['original'], hit['scan'], hit['revision']), ('vorher', '/scan', 2))
+        self.assertFalse(archive_search.readings(None, 'vorher', 'aeb'))
+        self.assertFalse(archive_search.readings(None, 'nachher', 'trafo'))
+        stale.return_value = True
+        self.assertFalse(archive_search.readings(None, 'nachher', 'aeb'))

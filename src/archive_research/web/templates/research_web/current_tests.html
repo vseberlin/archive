@@ -1,0 +1,153 @@
+{% extends 'research_web/base.html' %}
+{% load l10n %}
+{% block language %}de{% endblock %}
+{% block extra_head %}{% if comparison or example %}
+<style>
+.caption-test{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1.2fr) minmax(0,.82fr);gap:18px;align-items:start}
+.caption-test .card{margin:0;padding:18px}
+.caption-test h2{margin:0 0 12px;font-size:18px}
+.caption-test img{display:block;width:100%;height:auto}
+.caption-test .portrait{height:clamp(225px,28vh,350px);object-fit:contain;background:#f3f4f5;margin-bottom:16px}
+.caption-test .citation-figure{display:block;margin:0 0 12px}
+.caption-test .citation-region{border:2px solid #00665f;box-shadow:0 0 0 1px white}
+.caption-test .proposed{border-color:#b33200;background:#ffb00044;outline:1px solid #b33200;outline-offset:1px}
+.caption-test .ocr-text{background:#f3f4f5;padding:12px;line-height:1.4;margin:6px 0 16px}
+.caption-test textarea{line-height:1.4}
+.caption-test details{margin-top:14px}
+.caption-test summary{margin-bottom:10px}
+.caption-test .helptext{margin:4px 0 10px}
+.comparison-test{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+.comparison-test figure{margin:0 0 18px}
+.comparison-test figcaption{font-size:15px;margin-bottom:8px;display:flex;justify-content:space-between;gap:12px}
+.comparison-test figure img{max-height:430px;object-fit:contain;background:#f3f4f5}
+.comparison-test .original{border-left:3px solid #00665f}
+.comparison-test figure:only-of-type img{max-height:680px}
+.comparison-test .paired{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.comparison-test .paired figcaption{display:grid;gap:4px}
+.comparison-test .paired figure:nth-child(n+3){grid-column:1/-1}
+@media(max-width:600px){.comparison-test .paired{display:block}}
+.comparison-test .context{font-size:15px;margin:12px 0}
+@media(max-width:1050px){.caption-test{grid-template-columns:1fr 1.15fr}.caption-test .page-context{grid-column:1;grid-row:2}.caption-test .answers{grid-column:2;grid-row:1/3}}
+@media(max-width:720px){.caption-test{display:flex;flex-direction:column}.caption-test .card{width:100%}.caption-test .page-context{order:3}}
+</style>
+{% endif %}{% endblock %}
+{% block title %}{% if case %}{{ case.title }}{% else %}Aktuelle Testfälle{% endif %}{% endblock %}
+{% block content %}
+{% if unavailable %}
+  <h1>Testfälle</h1>
+  <p role="alert">Die Testfälle oder ihre Entscheidungen sind derzeit nicht lesbar.</p>
+{% elif case %}
+  <a href="{% url 'workbench_cases' %}">Alle Testfälle</a>
+  <h1>{{ case.id }}. {{ case.title }}</h1>
+  {% if not comparison %}<p>{{ case.question }}</p>{% endif %}
+  <p><a href="{% url 'workbench_test_source' case.id %}{% if case.page %}#page={{ case.page }}{% endif %}" target="_blank" rel="noopener">{{ case.locator }}{% if comparison and 'PDF-Blatt' not in case.locator %}, PDF-Blatt {{ case.page }}{% endif %} öffnen</a>
+  {% if comparison %} · {{ case.caption.location }} · Ihre Prüfung zeigt, ob die Software Foto und Text richtig zuordnet und den Druck richtig liest.{% endif %}</p>
+  {% if missing_example %}
+    <p class="notice" role="alert">Die Belege stimmen nicht mehr mit dem gespeicherten Vorschlag überein oder sind nicht erreichbar. Es wurde nichts gespeichert.</p>
+  {% elif missing_caption %}
+    <p class="notice" role="alert">Das Foto oder die zugehörige Textstelle ist derzeit nicht verfügbar. Bitte laden Sie den Fall später erneut.</p>
+  {% elif stale %}
+    <p class="notice" role="alert">Die gespeicherte Entscheidung gehört zu einer früheren Fassung dieser Aufgabe. Bitte prüfen Sie die Zuordnung.</p>
+  {% else %}
+    {% if example %}
+    <div class="caption-test comparison-test">
+      <section class="card">
+        <h2>Originalbelege</h2>
+        <div{% if example.paired %} class="paired"{% endif %}>
+        {% for view in views %}
+        <figure>
+          <figcaption><strong>{{ view.label }}</strong><a href="{{ view.original }}" target="_blank" rel="noopener">Quelle öffnen</a></figcaption>
+          <a href="{{ view.url }}" target="_blank" rel="noopener"><img src="{{ view.url }}" alt="{{ view.label }} vergrößern"></a>
+        </figure>
+        {% endfor %}
+        </div>
+        <span class="helptext">Zum Vergrößern auf den Ausschnitt klicken.</span>
+      </section>
+    {% elif comparison %}
+    <div class="caption-test">
+      <section class="card">
+        <h2>Foto und Zeitungsdruck</h2>
+        <a href="{{ comparison.photo }}" target="_blank" rel="noopener"><img class="portrait" src="{{ comparison.photo }}" alt="Vorgeschlagenes Foto vergrößern"></a>
+        <h3>Vorgeschlagene Bildunterschrift</h3>
+        <a href="{{ comparison.print }}" target="_blank" rel="noopener"><img src="{{ comparison.print }}" alt="Gedruckte Textstelle vergrößern"></a>
+        <span class="helptext">Zum Vergrößern auf den Ausschnitt klicken.</span>
+        <a href="{{ comparison.link }}" target="_blank" rel="noopener">Zuordnung in „Prüfen“ öffnen</a>
+      </section>
+    {% endif %}
+    <section class="card review-form answers">
+      <h2>{% if comparison %}Zuordnung und Texterkennung{% elif example %}Vorschlag prüfen{% else %}Entscheidung{% endif %}</h2>
+      {% if current %}<p>Gespeichert von {{ current.author }} · Version {{ current.revision }}</p>{% elif recorded_in_workbook %}<p>Die bisherigen Angaben wurden aus der Arbeitsmappe übernommen.</p>{% endif %}
+      <form method="post">
+        {% csrf_token %}
+        {% for field in form.hidden_fields %}{{ field }}{{ field.errors }}{% endfor %}
+        {{ form.non_field_errors }}
+        {% if form.non_field_errors %}<p><a href="{% url 'workbench_test_decision' case.id %}" target="_blank" rel="noopener">Aktuellen Stand in neuem Tab öffnen</a></p>{% endif %}
+        {% if example %}
+          <strong>{{ example.origin }}</strong>
+          <div class="ocr-text original">{{ example.proposal }}</div>
+          {% if example.context %}<p class="context ocr-text">{{ example.context }}</p>{% endif %}
+          <label for="{{ form.verdict.id_for_label }}">{{ example.verdict }}</label>
+          {{ form.verdict.errors }}{{ form.verdict }}
+          <label for="{{ form.reading.id_for_label }}">{% if current and not form.is_bound %}Gespeicherte Fassung{% else %}{{ example.edit_label }}{% endif %}</label>
+          <span class="helptext">Sie können den Vorschlag unverändert lassen. Markieren Sie unsichere Stellen mit [?].</span>
+          {{ form.reading.errors }}{{ form.reading }}
+        {% elif comparison %}
+          {% if comparison.updated %}<p class="notice">Die Prüfung wurde inzwischen geändert. Sie sehen die aktuelle Zuordnung und Lesung aus „Prüfen“.</p>{% endif %}
+          {{ form.role.label_tag }}{{ form.role.errors }}{{ form.role }}
+          <strong>Maschinen-OCR · Original</strong>
+          <div class="ocr-text">{{ comparison.line.text }}</div>
+          {{ form.reading.label_tag }}
+          <span class="helptext">Ändern Sie nur die Fehler. Stimmt der Text, lassen Sie ihn unverändert.</span>
+          {% if comparison.saved %}<strong>Gespeicherte Lesung</strong> · {{ comparison.saved.author }}{% endif %}
+          {{ form.reading.errors }}{{ form.reading }}
+          <span class="helptext">{{ case.caption.hint|default:"Für Ort, Personen und Anlass liegen keine separaten Vorschläge vor. Hinweise dazu können Sie unter „Anmerkung“ ergänzen." }}</span>
+        {% endif %}
+        {{ form.status.label_tag }}{{ form.status.errors }}{{ form.status }}
+        {{ form.finding.label_tag }}{{ form.finding.errors }}{{ form.finding }}
+        {{ form.citation.label_tag }}<span class="helptext">Bei „Bearbeitet“ erforderlich, z. B. Signatur und Blatt.</span>{{ form.citation.errors }}{{ form.citation }}
+        <details {% if show_metrics %}open{% endif %}>
+          <summary>Zeit und Arbeitsaufwand (optional)</summary>
+          {{ form.known.label_tag }}{{ form.known.errors }}{{ form.known }}
+          {{ form.minutes.label_tag }}{{ form.minutes.errors }}{{ form.minutes }}
+          {{ form.decisions.label_tag }}{{ form.decisions.errors }}{{ form.decisions }}
+          {{ form.corrections.label_tag }}{{ form.corrections.errors }}{{ form.corrections }}
+          {{ form.reopens.label_tag }}{{ form.reopens.errors }}{{ form.reopens }}
+        </details>
+        {% if comparison %}<p class="helptext">Die Zuordnung und die Lesung sind nach dem Speichern auch in „Prüfen“ sichtbar. Die ursprüngliche OCR bleibt erhalten.</p>{% endif %}
+        {% if example %}<p class="helptext">Ihre Fassung wird mit dem Testfall gespeichert. Original, Katalog und bisherige Prüfungen bleiben unverändert.</p>{% endif %}
+        <p><button type="submit">{% if comparison or example %}Prüfung speichern{% else %}Entscheidung speichern{% endif %}</button></p>
+      </form>
+    </section>
+    {% if example %}
+    </div>
+    {% elif comparison %}
+      <section class="card page-context">
+        <h2>Fundstelle auf Blatt {{ case.page }}</h2>
+        <a class="citation-figure" href="{% url 'workbench_test_source' case.id %}#page={{ case.page }}" target="_blank" rel="noopener">
+          <img src="{{ comparison.page_image }}" alt="Ganze Zeitungsseite mit markiertem Foto und Textvorschlag">
+          {% with box=comparison.crop.box_percent %}<span class="citation-region" style="left:{{ box.left|unlocalize }}%;top:{{ box.top|unlocalize }}%;width:{{ box.width|unlocalize }}%;height:{{ box.height|unlocalize }}%"></span>{% endwith %}
+          {% with box=comparison.box %}<span class="citation-region proposed" style="left:{{ box.left|unlocalize }}%;top:{{ box.top|unlocalize }}%;width:{{ box.width|unlocalize }}%;height:{{ box.height|unlocalize }}%"></span>{% endwith %}
+        </a>
+        <span class="helptext">Grün markiert das Foto, Orange den Textvorschlag.</span>
+        <a href="{% url 'workbench_test_source' case.id %}#page={{ case.page }}" target="_blank" rel="noopener">Originalseite im PDF öffnen</a>
+      </section>
+    </div>
+    {% endif %}
+  {% endif %}
+{% else %}
+  <h1>Aktuelle Testfälle</h1>
+  <h2>Ausstehend ({{ pending|length }})</h2>
+  {% for item in pending %}
+    <article class="card">
+      <h3><a href="{% url 'workbench_test_decision' item.id %}">{{ item.id }}. {{ item.title }}</a></h3>
+      <p>{{ item.question }}</p>
+      <a href="{% url 'workbench_test_source' item.id %}{% if item.page %}#page={{ item.page }}{% endif %}" target="_blank" rel="noopener">{{ item.locator }} öffnen</a> ·
+      <a href="{% url 'workbench_test_decision' item.id %}">{% if item.stale %}Zuordnung prüfen{% elif item.caption %}Foto und Text vergleichen{% elif item.example %}Vorschlag prüfen{% else %}Entscheidung erfassen{% endif %}</a>
+    </article>
+  {% empty %}<p>Es stehen keine Testfälle aus.</p>{% endfor %}
+  {% if recorded %}
+    <h2>Erfasst ({{ recorded|length }})</h2>
+    <ul>{% for item in recorded %}<li><a href="{% url 'workbench_test_decision' item.id %}">{{ item.id }}. {{ item.title }}</a> · {{ item.status|capfirst }}</li>{% endfor %}</ul>
+  {% endif %}
+{% endif %}
+{% endblock %}

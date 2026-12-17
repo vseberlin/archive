@@ -17,6 +17,8 @@
   </form>
   {% if offline %}<p role="status">Die Datenbank ist zurzeit nicht erreichbar.</p>
   {% elif detail %}
+    {% if reading %}<a href="{{ reading }}">Lesungen vergleichen und korrigieren</a>{% endif %}
+    <a href="{% url 'archive_research' %}?item={{ request.GET.key|urlencode:'' }}">Quelle und Bilder in der Recherche öffnen</a>
     <article><h2>{% if kind == 'extract.draft_transcript' %}Handschrift · Transkriptentwurf{% else %}{{ kind }}{% endif %}</h2>
       <p>Sammlung <strong>{{ unit }}</strong></p>
       {% if kind == 'extract.draft_transcript' %}<p>Maschinelle Lesung. Unsichere Stellen sind an der jeweiligen Zeile vermerkt.</p>{% endif %}

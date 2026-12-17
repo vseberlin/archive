@@ -1,7 +1,7 @@
 {% extends 'research_web/base.html' %}{% load l10n %}
 {% block language %}de{% endblock %}{% block title %}Quellenvergleich{% endblock %}
 {% block body_class %}wb-compare{% endblock %}
-{% block extra_head %}{% include 'research_web/workbench_compare_style.html' %}{% endblock %}
+{% block extra_head %}{% include 'research_web/workbench_compare_style.html' %}{% include 'research_web/reproduction_geometry_style.html' %}{% endblock %}
 {% block content %}
 {% if offline %}<section class="wb-message"><h1>Suchindex nicht erreichbar</h1><p>Der Quellenvergleich steht wieder zur Verfügung, sobald PostgreSQL erreichbar ist.</p><a href="{% url 'workbench_cases' %}">Recherchefälle öffnen</a></section>
 {% elif empty %}<section class="wb-message"><span class="wb-kicker">Prüfen</span><h1>Quellen vergleichen</h1><p>Wählen Sie eine Fotografie oder eine Zeitungsausgabe aus dem Bestand.</p><form action="{% url 'workbench_catalogue' %}"><label for="pick-photo">Titel oder Signatur</label><input id="pick-photo" type="search" name="q"><button>Bestand durchsuchen</button></form></section>
@@ -29,12 +29,40 @@
     <ol class="wb-hit-list">{% for hit in rejected_hits %}<li>{% include 'research_web/workbench_hit_link.html' %}</li>{% endfor %}</ol></details>{% endif %}
   {% endif %}
   <form class="wb-text-form" action="{% url 'workbench_compare' %}">{% if photo %}<input type="hidden" name="photo" value="{{ photo.key }}">{% endif %}<label for="text-search">Im Zeitungstext suchen</label><input id="text-search" type="search" name="text" value="{{ text_query }}" placeholder="Name, Ort oder Begriff"><button>Suchen</button></form>
+  {% if reviewed_photos %}<h3>Geprüfte Archivfotos</h3>
+  <ol class="wb-text-list">{% for pair in reviewed_photos %}
+    <li><a href="{{ pair.comparison }}"><b>{{ pair.inventory }} · {{ pair.label }}</b>
+      <small>{{ pair.citation }}{% if pair.note %} · {{ pair.note|truncatechars:110 }}{% endif %}</small></a></li>
+  {% endfor %}</ol>{% endif %}
   {% if enriched %}<h3>Gespeicherte Lesungen</h3><ol class="wb-text-list">{% for hit in enriched %}<li><a href="{{ hit.url }}"><b>{{ hit.page }}</b><small>{{ hit.text }}</small></a></li>{% endfor %}</ol>{% endif %}
   {% if text_query %}<h3>Texttreffer · {{ passages|length }}</h3><ol class="wb-text-list">{% for hit in passages %}<li><a href="{{ hit.url }}" {% if hit.key == passage.key %}aria-current="true"{% endif %}><b>{{ hit.payload.page_key }}</b><small>{{ hit.text|truncatechars:90 }}</small></a></li>{% empty %}<li>Keine Textstelle zu „{{ text_query }}“ gefunden.</li>{% endfor %}</ol>{% endif %}
 </aside>
 <section class="wb-stage" aria-label="Vergleich">
   <span class="wb-kicker">Prüfen · Quellenvergleich</span>
   <h1>{% if photo %}{{ photo.payload.metadata.title|default:photo.payload.metadata.inventory }}{% elif page %}{{ page.payload.metadata.inventory }} · Seite {{ page.payload.source.page }}{% else %}Zeitungstext{% endif %}</h1>
+  <nav aria-label="Bildrecherche">
+  {% if reproduction_enabled %}
+  {% if photo %}<a href="{% url 'reproduction_search' %}?quelle={{ photo.key|urlencode:'' }}">Abdruck im WF-Sender suchen</a>{% endif %}
+  {% if crop %}<a href="{% url 'reproduction_search' %}?quelle={{ crop.key|urlencode:'' }}">Original im TFA suchen</a>{% endif %}
+  {% endif %}
+  {% if photo %}<a href="{% url 'archive_research' %}?bild={{ photo.key|urlencode:'' }}">Ähnliche Archivfotos suchen</a>{% endif %}
+  {% if crop %}<a href="{% url 'archive_research' %}?bild={{ crop.key|urlencode:'' }}">Ausschnitt im Archiv suchen</a>{% endif %}
+  </nav>
+  {% if pair_evidence %}
+  <section class="wb-pair-result" aria-label="Gespeicherter Bildvergleich">
+    {% if pair_evidence.to_crop %}
+    <div>
+      <b>Foto → Abdruck</b> · DINOv3 #{{ pair_evidence.to_crop.dino }} · SIFT {% if pair_evidence.to_crop.sift %}#{{ pair_evidence.to_crop.sift }}{% else %}–{% endif %}<br>
+      <b>Abdruck → Foto</b> · DINOv3 #{{ pair_evidence.to_photo.dino }} · SIFT {% if pair_evidence.to_photo.sift %}#{{ pair_evidence.to_photo.sift }}{% else %}–{% endif %}
+      <small>Gespeicherte Ränge · SIFT – bedeutet außerhalb der ersten 50.</small>
+    </div>
+    {% endif %}
+    <div>
+      {% include 'research_web/reproduction_geometry.html' with evidence=pair_evidence only %}
+      <small>Gespeicherte Prüfung{% if pair_evidence.trial %} mit angepasstem Foto{% endif %} · {% if pair_evidence.check.matched >= 12 %}passende Punkte / geprüfte Punkte{% else %}zu wenige Punkte für RANSAC{% endif %}</small>
+    </div>
+  </section>
+  {% endif %}
   <div class="wb-panes {% if not photo or not page and not crop %}wb-single{% endif %}">
   {% if photo %}<article><h2>Archivfotografie</h2><figure><a href="{{ photo_image }}" target="_blank" rel="noopener"><img src="{{ photo_image }}" alt="{{ photo.payload.metadata.title }}"></a><figcaption><span>TFA</span><b>{{ photo.payload.metadata.inventory }}</b></figcaption></figure><a class="wb-action" href="{{ photo_original }}">Original öffnen</a></article>{% endif %}
   {% if page or crop %}<article><h2>{% if show_crop %}Zeitungsausschnitt{% else %}Zeitungsseite{% endif %}</h2><figure>

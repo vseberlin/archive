@@ -1,6 +1,5 @@
 """Staff entry points for the imported TFA and WF-Sender holdings."""
 
-import json
 from urllib.parse import urlencode
 
 from django.contrib.auth.decorators import login_required
@@ -9,8 +8,10 @@ from django.http import Http404
 from django.shortcuts import render
 from django.views.decorators.http import require_GET
 
+from archive_research.identity import valid_uid
 from archive_research.workbench_inputs import _key
 
+from .inventory import photo_number
 from .views import operator
 from .workbench import shell_context
 
@@ -18,7 +19,6 @@ from .workbench import shell_context
 UNITS = {'tfa': 'TFA', 'wf-sender': 'WF-Sender'}
 PAGE_SIZE = 24
 MAX_PAGE = 1000
-EXAMPLE_CASE = 'R01'
 
 
 def _imported_counts(cursor):
@@ -27,54 +27,6 @@ def _imported_counts(cursor):
         FROM workbench.unit_import WHERE unit = ANY(%s)
     """, [list(UNITS)])
     return {unit: (objects, pages) for unit, objects, pages in cursor.fetchall()}
-
-
-def _resume_photo(cursor, key):
-    if not isinstance(key, str) or not key.startswith('tfa:catalogue.objects:') or len(key) > 512 or '\x00' in key:
-        return None
-    cursor.execute("""
-        SELECT record_key, payload->'metadata'->>'inventory', payload->'metadata'->>'title'
-        FROM workbench.record
-        WHERE unit = 'tfa' AND kind = 'catalogue.objects' AND record_key = %s
-          AND payload->'metadata'->>'master_relative_path' <> ''
-    """, [key])
-    row = cursor.fetchone()
-    return {'key': row[0], 'inventory': row[1], 'title': row[2]} if row else None
-
-
-def _example(cursor):
-    cursor.execute("""
-        SELECT payload->'metadata'->>'title', (payload->'metadata'->'views')::text
-        FROM workbench.record WHERE unit = 'wf-sender' AND kind = 'historical_case' AND record_key = %s
-          AND payload->'synthetic' = 'false'::jsonb
-    """, [_key('wf-sender', 'historical_case', EXAMPLE_CASE)])
-    selected = cursor.fetchone()
-    if not selected:
-        return None
-    title, serialized_views = selected
-    views = json.loads(serialized_views or '[]')
-    items = list(dict.fromkeys(view['item_key'] for view in views if view.get('item_key')))
-    cursor.execute("""
-        SELECT unit, record_key, payload->'metadata'->>'inventory', payload->'metadata'->>'title'
-        FROM workbench.record
-        WHERE kind = 'catalogue.objects' AND unit = ANY(%s)
-          AND payload->'metadata'->>'inventory' = ANY(%s)
-          AND (unit <> 'tfa' OR payload->'metadata'->>'master_relative_path' <> '')
-        ORDER BY record_key
-    """, [list(UNITS), items])
-    photos = {}
-    issues = {}
-    for unit, key, inventory, caption in cursor.fetchall():
-        if unit == 'tfa':
-            photos.setdefault(inventory, []).append({'key': key, 'inventory': inventory, 'title': caption})
-        else:
-            issues[inventory] = key
-    issue = next((issues[item] for item in items if item in issues), None)
-    return {
-        'case': EXAMPLE_CASE, 'title': title,
-        'photos': [photos[item][0] for item in items if len(photos.get(item, [])) == 1][:3],
-        'issue_url': '?' + urlencode({'unit': 'wf-sender', 'issue': issue}) if issue else None,
-    }
 
 
 @login_required
@@ -90,8 +42,6 @@ def workbench_home(request):
             context.update(
                 units=[{'key': key, 'label': label, 'counts': counts.get(key)}
                        for key, label in UNITS.items()],
-                example=_example(cursor),
-                resume=_resume_photo(cursor, request.session.get('workbench_last_photo')),
             )
     except DatabaseError:
         context = {'offline': True}
@@ -102,37 +52,45 @@ def workbench_home(request):
 def _objects(cursor, unit, query, offset):
     pattern = query.replace('!', '!!').replace('%', '!%').replace('_', '!_')
     pattern = f'%{pattern}%'
+    number = photo_number(query)
     cursor.execute("""
         SELECT unit, record_key, payload->'metadata'->>'inventory', payload->'metadata'->>'title',
+               payload->>'uid',
                COALESCE(payload->'metadata'->>'master_relative_path', '') <> ''
         FROM workbench.record
         WHERE kind = 'catalogue.objects' AND unit = ANY(%s)
-          AND (%s = '' OR payload->'metadata'->>'inventory' ILIKE %s ESCAPE '!'
+          AND (%s = '' OR (unit = 'tfa' AND upper(payload->'metadata'->>'inventory') = %s)
+                       OR payload->'metadata'->>'inventory' ILIKE %s ESCAPE '!'
                        OR payload->'metadata'->>'title' ILIKE %s ESCAPE '!')
         ORDER BY unit, payload->'metadata'->>'inventory', record_key
         LIMIT %s OFFSET %s
-    """, [[unit] if unit else list(UNITS), query, pattern, pattern, PAGE_SIZE + 1, offset])
+    """, [[unit] if unit else list(UNITS), query, 'TFA-' + number if number else None,
+          pattern, pattern, PAGE_SIZE + 1, offset])
     return [
         {'unit_name': UNITS[key], 'key': record_key, 'inventory': inventory, 'title': title,
+         'physical_inventory': key == 'tfa', 'uid': uid if valid_uid(uid) else None,
          'photo': key == 'tfa' and has_master,
          'object_url': '?' + urlencode({'unit': key, 'issue' if key == 'wf-sender' else 'record': record_key}),
          'open_label': 'Blätter öffnen' if key == 'wf-sender'
          else ('Foto prüfen' if has_master else 'Katalogeintrag öffnen')}
-        for key, record_key, inventory, title, has_master in cursor.fetchall()
+        for key, record_key, inventory, title, uid, has_master in cursor.fetchall()
     ]
 
 
 def _tfa_details(cursor, key):
     cursor.execute("""
         SELECT payload->'metadata'->>'inventory', payload->'metadata'->>'title',
-               payload->'metadata'->>'object_type', payload->'metadata'->>'date_text',
+               payload->'metadata'->>'object_type', payload->'metadata'->>'date_text', payload->>'uid',
                COALESCE(payload->'metadata'->>'master_relative_path', '') <> ''
         FROM workbench.record
         WHERE unit = 'tfa' AND kind = 'catalogue.objects' AND record_key = %s
     """, [key])
     row = cursor.fetchone()
     if row:
-        return dict(zip(('inventory', 'title', 'object_type', 'date', 'photo'), row))
+        record = dict(zip(('inventory', 'title', 'object_type', 'date', 'uid', 'photo'), row))
+        if not valid_uid(record['uid']):
+            record['uid'] = None
+        return record
     return None
 
 

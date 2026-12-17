@@ -1,0 +1,41 @@
+{% extends 'research_web/base.html' %}
+{% block language %}de{% endblock %}
+{% block title %}{% if reverse %}Original im TFA suchen{% else %}Abdruck im WF-Sender suchen{% endif %}{% endblock %}
+{% block body_class %}workbench-page{% endblock %}
+{% block extra_head %}
+<style>
+.matches{max-width:1150px;margin:auto;overflow-wrap:anywhere}
+.matches .source{display:grid;grid-template-columns: minmax(200px,32%) auto;gap:24px;align-items:center;border-top:4px solid #206259}
+.matches h1{margin-top:12px}.matches h2{margin:8px 0}
+.matches .tiles{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(255px,100%),1fr))}
+.matches article{margin:0;padding:14px}.matches .tiles article{display:flex;flex-direction:column;gap:9px}
+.matches img{width:100%;height:185px;object-fit:contain;background:#eef0f1;display:block}
+.matches .source img{height:240px}.matches .tiles a:last-child{margin-top:auto}
+.matches .ranks{font-size:.92rem;color:#17544f;display:flex;gap:12px}.matches p{max-width:75ch;line-height:1.55}
+@media(max-width:680px){.matches .source{grid-template-columns:1fr;gap:10px}}
+</style>
+{% include 'research_web/reproduction_geometry_style.html' %}
+{% endblock %}
+{% block content %}
+<div class="matches">
+  <small><a href="{% url 'archive_research' %}">Recherche</a> · <a href="{% url 'reproduction_panel' %}{% if reverse and has_reverse %}?richtung=ausschnitt{% endif %}">Vergleich der Suchverfahren</a></small>
+  <h1>{% if reverse %}Vom Zeitungsausschnitt zur TFA-Fotografie{% else %}Von der TFA-Fotografie zum Zeitungsabdruck{% endif %}</h1>
+  <article class="card source">
+    <img src="{{ seed.thumb }}" alt="Ausgangspunkt · {{ seed.label }}">
+    <div><small>Ausgangspunkt</small><h2>{{ seed.label }}</h2>{{ seed.title }}
+    <p>DINOv3 und SIFT suchen unabhängig voneinander. Jedes Verfahren liefert bis zu zehn Vorschläge. Steht ein Bild auf beiden Listen, sehen Sie beide Ränge. Rang 1 ist jeweils der erste Treffer.</p>
+    <p>Ein Strich bedeutet, dass das Bild in der jeweiligen Trefferliste fehlt. Gespeicherte Geometrieprüfungen zeigen passende und geprüfte Bildpunkte. „Versuch“ kennzeichnet die Prüfung mit angepasstem Foto. Die Suche speichert keine Zuordnung.</p></div>
+  </article>
+  {% if missing %}<p role="alert" class="notice">Keine verwertbaren Vorschläge von {{ missing|join:" und " }}. Möglicherweise fehlen passende Bildmerkmale oder der Index muss aktualisiert werden.</p>{% endif %}
+  <h2>{{ hits|length }} Vorschläge aus {% if reverse %}dem TFA{% else %}dem WF-Sender{% endif %}</h2>
+  <div class="tiles">{% for hit in hits %}
+    <article class="card">
+      <a href="{{ hit.compare }}"><img loading="lazy" src="{{ hit.thumb }}" alt="{{ hit.label }} vergleichen"></a>
+      <div class="ranks"><b>DINOv3 · {{ hit.dino|default:"–" }}</b><b>SIFT · {{ hit.sift|default:"–" }}</b></div>
+      {% include 'research_web/reproduction_geometry.html' with evidence=hit.evidence only %}
+      <strong>{{ hit.label }}</strong>{% if hit.title %}<span>{{ hit.title }}</span>{% endif %}
+      <a href="{{ hit.compare }}">Paar prüfen</a>
+    </article>
+  {% endfor %}</div>
+</div>
+{% endblock %}

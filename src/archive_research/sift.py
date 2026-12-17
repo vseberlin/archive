@@ -114,6 +114,10 @@ def compare_features(self, source, target):
         return result
     good = mask.ravel().astype(bool)
     n = int(good.sum())
+    if not n:
+        # OpenCV can return a finite matrix with an empty consensus set.
+        # There are no points to project and the geometry is unsupported.
+        return result
     def coverage(points, shape):
         return float(cv.contourArea(cv.convexHull(points))) / float(np.prod(shape)) if len(points) >= 3 else 0.0
     sc, tc = coverage(a[good], ss), coverage(b[good], ts)

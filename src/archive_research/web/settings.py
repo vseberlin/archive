@@ -5,6 +5,7 @@ import tomllib
 from archive_research.common import require, work_root, plain_file
 
 from archive_research.config import Configuration
+from archive_research.workbench_inputs import CLIP_SPACE
 
 CONFIG = Configuration.load()
 PROJECT_FILE, MACHINE_FILE = CONFIG.project_file, CONFIG.machine_file
@@ -31,8 +32,15 @@ TEMPLATES = [{'BACKEND': 'django.template.backends.django.DjangoTemplates', 'APP
                            'django.contrib.messages.context_processors.messages']}}]
 DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3',
                         'NAME': PILOT_ROOT / 'pilot.sqlite3', 'OPTIONS': {'timeout': 10}}}
+workbench = MACHINE.get('workbench', {})
+WORKBENCH_VISUAL_SPACE = workbench.get('visual_space', CLIP_SPACE)
+WORKBENCH_VISUAL_LIMIT = workbench.get('visual_limit', 20)
+require(isinstance(WORKBENCH_VISUAL_SPACE, str) and WORKBENCH_VISUAL_SPACE
+        and WORKBENCH_VISUAL_SPACE == WORKBENCH_VISUAL_SPACE.strip() and '\x00' not in WORKBENCH_VISUAL_SPACE,
+        'workbench.visual_space must be a nonempty vector space name without surrounding whitespace')
+require(type(WORKBENCH_VISUAL_LIMIT) is int and WORKBENCH_VISUAL_LIMIT > 0,
+        'workbench.visual_limit must be a positive integer')
 if 'workbench' in MACHINE:
-    workbench = MACHINE['workbench']
     DATABASES['workbench'] = {
         'ENGINE': 'django.db.backends.postgresql',
         'NAME': workbench['database'],

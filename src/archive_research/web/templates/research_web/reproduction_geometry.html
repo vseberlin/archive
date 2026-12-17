@@ -1,0 +1,10 @@
+{% if evidence %}
+  {% with g=evidence.check %}
+    <span class="repro-check{% if g.supported %} repro-supported{% endif %}">
+      <strong>{% if g.supported %}Geometrie bestätigt{% else %}Geometrie offen{% endif %}{% if g.matched >= 12 %} · {{ g.inliers }}/{{ g.matched }}{% endif %}</strong>
+      <small>{{ g.method }}{% if g.matched >= 12 %} + RANSAC{% else %} · {{ g.matched }} von 12 nötigen Punkten{% endif %}{% if evidence.trial %} · Versuch{% endif %}</small>
+    </span>
+  {% endwith %}
+{% else %}
+  <span class="repro-check">Keine Geometrieprüfung verfügbar</span>
+{% endif %}

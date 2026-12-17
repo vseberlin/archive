@@ -1,0 +1,111 @@
+{% extends 'research_web/base.html' %}
+{% block language %}de{% endblock %}
+{% block title %}{{ report.title }}{% endblock %}
+{% block body_class %}workbench-page{% endblock %}
+{% block extra_head %}
+<style>
+.enquiry{max-width:1180px;margin:auto;overflow-wrap:anywhere}
+.enquiry h2{margin:28px 0 12px}.enquiry h3{margin:6px 0}.enquiry p{margin:7px 0 13px}
+.enquiry small,.enquiry figcaption{color:var(--muted);font-size:.89rem}
+.enquiry img{display:block;max-width:100%;margin:auto}.enquiry figure{margin:0}
+.enquiry .spread,.enquiry .tiles,.enquiry .pair{display:grid;grid-template-columns:1.55fr 1fr;gap:22px;align-items:start}
+.enquiry .tiles{grid-template-columns:repeat(auto-fit,minmax(min(268px,100%),1fr));gap:14px}
+.enquiry .pair{grid-template-columns:1fr 1fr;gap:10px}
+.enquiry .card{padding:16px;margin:0;height:100%}.enquiry .preview{width:100%;height:182px;object-fit:contain;background:#e6e9eb}
+.enquiry .strip{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.enquiry .strip a{display:block;padding:6px 14px;border:1px solid var(--line);border-radius:5px;background:white;text-decoration:none}
+.enquiry .strip a[aria-current]{background:#183332;color:white}
+.enquiry .clip{max-height:234px;margin:8px auto}.enquiry .evidence{border-top:4px solid var(--accent)}
+.enquiry .selected{display:grid;gap:16px;grid-template-columns:1fr 1fr;align-items:center;margin-bottom:14px}
+.enquiry details{padding:16px 0;border-bottom:1px solid var(--line)}
+.enquiry section{scroll-margin:20px}.enquiry .jump{display:flex;flex-wrap:wrap;gap:16px;margin:0 0 18px}
+.enquiry .portrait{grid-template-columns:0.85fr 1.15fr}.enquiry .portrait img{max-height:650px}
+.enquiry .lines{white-space:pre-wrap;font:inherit;line-height:1.55;margin:10px 0}
+.enquiry .field{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:12px 0}
+.enquiry .field b{display:block}.enquiry .wide{overflow:auto}.enquiry table{width:100%;border-collapse:collapse;text-align:left;background:white}
+.enquiry td,.enquiry th{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+.enquiry .facade img{max-height:300px;object-fit:contain}.enquiry .facade{align-items:center;margin-top:12px}
+.enquiry .notes{grid-template-columns:1.2fr 1fr}.enquiry .wide table{min-width:540px}
+.enquiry .flag{background:#fff3dc;border-left:4px solid #bc6e10;padding:10px 14px}
+@media(max-width:800px){.enquiry .spread,.enquiry .selected,.enquiry .facade{grid-template-columns:1fr}}
+</style>
+{% endblock %}
+{% block content %}
+<div class="enquiry">
+  <small><a href="{% url 'archive_research' %}">Recherche</a> / Externe Bildvorlage · Arbeitsstand {{ report.date }}</small>
+  <h1>{{ report.title }}</h1>
+  {% if entity_url %}<p><a href="{{ entity_url }}">Gebäude und zugehörige Fundstellen in der Recherche</a></p>{% endif %}
+  <div class="jump">{% if report.metadata %}<a href="#zuordnung">Foto und Notiz</a><a href="#vergleich">Gebäudevergleich</a><a href="#begriffe">Normdaten</a>{% else %}<a href="#fotos">Vergleichsfotos</a>{% endif %}<a href="#texte">Zeitungen und Dokumente</a><a href="#ansicht">Einzelbilder und Suchtreffer</a></div>
+  {% if stale %}<p role="alert" class="notice">Einzelne Belege fehlen oder wurden geändert. Die Einordnung und der Bildvergleich sind bis zur erneuten Prüfung eingeschränkt.</p>{% endif %}
+  <div class="spread{% if report.metadata %} portrait{% endif %}">
+    <figure><a href="{{ sheet_url }}"><img src="{{ sheet_url }}" alt="{{ report.title }} · ganze Vorlage"></a>
+      <figcaption>{{ report.origin }} · <a href="{{ sheet_url }}">In Originalgröße ansehen</a></figcaption>
+    </figure>
+    <article class="card evidence">
+      {% if description_prompt and report.metadata.photo_description_de %}
+      <small>{{ report.heading }} · Katalogvorschlag</small>
+      <h3>{{ report.metadata.photo_title_de }}</h3>
+      {{ report.metadata.photo_description_de|linebreaks }}
+      <p><a href="#zuordnung">Datierung und Belege</a> · <a href="#anfrage">Rechercheanfrage</a></p>
+      {% else %}
+      <small>{{ report.heading|default:"Beschriftung · Lesung" }}</small><h3>{{ report.note }}</h3>
+      <p>{{ report.observed }}</p>
+      {% if not stale %}<strong>Einordnung</strong><p>{{ report.conclusion }}</p>{% endif %}
+      <strong>Offen</strong><p>{{ report.open }}</p>
+      {% endif %}
+      <a href="{% url 'archive_research' %}?q={{ report.query|urlencode }}">Nach „{{ report.query }}“ weitersuchen</a>
+    </article>
+  </div>
+  {% if detail_image and not stale %}
+    <section class="spread card" style="margin-top:16px">
+      <div><small>Bilddetail · {{ report.detail.status }}</small><h3>{{ report.detail.title }}</h3><p>{{ report.detail.text }}</p>
+        <a href="{{ detail_image.image }}">Vergleichsbild öffnen</a></div>
+      <div class="pair">{% for part in report.detail.pair %}<figure><img src="data:image/jpeg;base64,{{ part.data }}" alt="{{ part.label }}"><figcaption>{{ part.label }}</figcaption></figure>{% endfor %}</div>
+    </section>
+  {% endif %}
+  {% if report.metadata %}{% include 'research_web/incoming_metadata.html' %}{% endif %}
+  {% if report.photos %}<section id="fotos">
+    <h2>Vergleichsfotos aus dem Archiv</h2>{% if not stale %}<p>{{ report.caution }}</p>{% endif %}
+    <div class="tiles">{% for c in report.photos %}{% if c.record %}
+      <article class="card">
+        <a href="{{ c.visual_record.image }}"><img loading="lazy" class="preview" src="{{ c.visual_record.thumb }}" alt="{{ c.name }}"></a>
+        <small>{{ c.label }}</small><h3>{{ c.name }}</h3><p>{{ c.finding }}</p>
+        <a href="{{ c.record.url }}">Findstelle</a> · <a href="{{ c.visual_record.similar }}">Ähnliche Bilder</a>
+      </article>
+    {% endif %}{% endfor %}</div>
+  </section>{% endif %}
+  <section id="texte">
+    <h2>Was die Schriftquellen belegen</h2>
+    <div class="tiles">{% for c in report.sources %}{% if c.record %}
+      <article class="card">
+        <small>{{ c.label }}</small><h3>{{ c.name }}</h3><p>{{ c.finding }}</p>
+        <a href="{{ c.scan }}">{% for clip in c.clips %}<img loading="lazy" class="clip" src="data:image/jpeg;base64,{{ clip }}" alt="Ausschnitt {{ forloop.counter }} aus {{ c.label }}">{% endfor %}</a>
+        <a href="{{ c.scan }}">Ganze Seite</a> · <a href="{{ c.record.reading|default:c.record.original }}">Text und Quelle</a>
+      </article>
+    {% endif %}{% endfor %}</div>
+  </section>
+  <section id="ansicht">
+    <h2>Einzelbilder im automatischen Vergleich</h2>
+    <p>{% if not report.metadata %}Bildfolge von links oben nach rechts unten.{% endif %} {{ report.method }}</p>
+    <div class="strip">{% for v in report.views %}<a href="?{% if case %}case={{ case|urlencode }}&amp;{% endif %}view={{ forloop.counter }}#ansicht" {% if forloop.counter == number %}aria-current="true"{% endif %}>{{ v.short|default:"Bild" }} {{ forloop.counter }}</a>{% endfor %}</div>
+    <div class="card selected"><img src="data:image/png;base64,{{ selected.data }}" alt="{{ selected.name }}">
+      <div><small>Bild {{ number }} · {{ selected.place }}</small><h3>{{ selected.name }}</h3>{% if not stale %}<p>{{ selected.finding }}</p>{% endif %}</div>
+    </div>
+    <div class="tiles">{% for m in selected.matches %}{% if m.record %}
+      <article class="card">
+        <a href="{{ m.record.image }}"><img class="preview" loading="lazy" src="{{ m.record.thumb }}" alt="{{ m.record.filename }}"></a>
+        <small>{% if m.encoder %}{{ m.encoder }} · {% endif %}Rang {{ m.rank }} · Kosinus {{ m.score|floatformat:3 }} · {{ m.record.unit }}</small>
+        <h3><a href="{{ m.record.url }}">{{ m.record.filename }}{% if m.record.page %} · Scan {{ m.record.page }}{% endif %}</a></h3>
+        <a href="{{ m.record.similar }}">Ähnliche Bilder</a>
+      </article>
+    {% endif %}{% endfor %}</div>
+  </section>
+  {% if report.supplement %}<details><summary>{{ report.supplement.title }}</summary>
+    <p>{{ report.supplement.text }}</p><img src="data:image/jpeg;base64,{{ report.supplement.data }}" alt="{{ report.supplement.title }}">
+  </details>{% endif %}
+  <details><summary>Herkunft und Suchumfang</summary>
+    <p>{{ report.provenance }}</p><p>{{ report.technique }}</p>
+    <small>PDF SHA-256 · {{ report.pdf_sha256 }}<br>Vorlage SHA-256 · {{ report.sheet_sha256 }}</small>
+  </details>
+</div>
+{% endblock %}

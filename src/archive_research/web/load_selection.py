@@ -14,6 +14,7 @@ django.setup()
 
 from django.conf import settings
 from archive_research.common import atomic_write, checked_member, file_lock, read_bytes, require
+from .authored import require_legacy
 from .records import check_binding, rebuild, snapshot, _snapshot, _project, validate_records
 
 EXPECTED = {f'P{i:02}' for i in range(1, 9)} | {f'D{i:02}' for i in range(1, 5)} | {f'L{i:02}' for i in range(1, 5)}
@@ -100,6 +101,7 @@ def prepare(plan, image_python=None, additions=False):
 
 
 def apply():
+    require_legacy()
     require(settings.PROJECT.get('mode') == 'local_review', 'Local review must be explicitly configured')
     root = settings.PILOT_ROOT
     prepared = json.loads(read_bytes(root / 'cache/real-prepared.json'))['cases']
@@ -110,6 +112,7 @@ def apply():
             if view['preview']:
                 check_binding(view['preview'])
     with file_lock(root / 'records/.research.lock'):
+        require_legacy()
         evidence_path = root / 'records/evidence.json'
         assertions_path = root / 'records/assertions.jsonl'
         evidence = json.loads(read_bytes(evidence_path))
@@ -139,12 +142,14 @@ def apply():
 
 def apply_additions():
     """Append the explicit prepared sample, retaining every existing review byte."""
+    require_legacy()
     require(settings.PROJECT.get('mode') == 'local_review', 'Local review must be explicitly configured')
     root = settings.PILOT_ROOT
     packet = json.loads(read_bytes(root / 'cache/research-additions-prepared.json'))
     cases = packet['cases']
     require(1 <= len(cases) <= 8, 'Bounded prepared selection required')
     with file_lock(root / 'records/.research.lock'):
+        require_legacy()
         evidence, _, _, revision = _snapshot()
         require(revision == packet['expected_revision'], 'Reviews changed since preparation; prepare again')
         existing = {c['key'] for c in evidence['cases']}

@@ -1,0 +1,27 @@
+{% with f=entity.finding %}
+<div id="befund">
+  {% if f.latest %}
+    <h3>Befund zu {{ entity.label }}</h3>
+    {% if f.latest.stale %}<p class="notice">Die Fundstelle hat sich geändert. Bitte den bisherigen Befund erneut prüfen.</p>{% endif %}
+    <p>{{ f.latest.text|linebreaksbr }}</p>
+    <small>{% if f.latest.status == 'open' %}Offen{% else %}Belegt{% endif %} · {{ f.latest.author }} · {{ f.latest.created_at|slice:":10" }} · Stand {{ f.revision }}</small>
+    <details><summary>Frühere Fassungen und Belege</summary>
+      {% for entry in f.history reversed %}<p id="befund-{{ entry.revision }}">Stand {{ entry.revision }} · {{ entry.author }} · {{ entry.created_at|slice:":10" }} · {% if entry.status == 'open' %}Offen{% else %}Belegt{% endif %}<br>{{ entry.text|linebreaksbr }}<br>{{ entry.citation }}{% if entry.origin.case %} · Testfall {{ entry.origin.case }}, Stand {{ entry.origin.revision }}{% endif %}</p>{% endfor %}
+    </details>
+  {% endif %}
+  {% if f.blocked %}<p class="notice">Befund erst nach erneuter Prüfung der Quellen bearbeitbar.</p>{% else %}
+  <details><summary>{% if f.latest %}Befund überarbeiten{% else %}Befund zu {{ entity.label }} festhalten{% endif %}</summary>
+    <form method="post" action="{% url 'save_entity_finding' %}">
+      {% csrf_token %}
+      <input type="hidden" name="entity" value="{{ entity.key }}">
+      <input type="hidden" name="revision" value="{{ f.revision }}">
+      <input type="hidden" name="binding" value="{{ f.binding }}">
+      <p>Fundstelle · {{ f.citation }}{% if f.origin.case %} · Testfall {{ f.origin.case }}, Stand {{ f.origin.revision }}{% endif %}</p>
+      <label>Befund<br><textarea name="text" rows="4" style="width:100%" required maxlength="3000" lang="de" spellcheck="true">{{ f.latest.text }}</textarea></label>
+      <p><label>Bewertung <select name="status"><option value="open">Offen</option><option value="supported"{% if f.latest.status == 'supported' and not f.latest.stale %} selected{% endif %}>Belegt</option></select></label>
+      <button type="submit">Befund speichern</button></p>
+    </form>
+  </details>
+  {% endif %}
+</div>
+{% endwith %}
