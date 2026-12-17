@@ -113,18 +113,25 @@ class PostgresImportRecoveryTest(unittest.TestCase):
         from archive_research.web.workbench_search import visual_neighbors
 
         clip = [1., 0.] + [0.] * 510
-        photo = {'object_key': 'photo', 'image_role': 'photo'}
+        photo = {'object_key': 'photo', 'image_role': 'photo', 'compatibility': 'compatible',
+                 'source': {'sha256': 'a' * 64}}
 
         def read(unit, **roots):
-            yield ProjectionRow(unit, 'catalogue.objects', 'photo' if unit == 'tfa' else 'issue', {})
+            yield ProjectionRow(unit, 'catalogue.objects', 'photo' if unit == 'tfa' else 'issue',
+                                {'metadata': {'master_sha256': 'sha256:' + 'a' * 64}})
             if unit == 'tfa':
                 yield ProjectionRow(unit, 'embedding', 'dino-view', photo, '', [1., 0.], 'dinov3:test')
                 yield ProjectionRow(unit, 'embedding', 'clip-view', photo, '', clip, CLIP_SPACE)
             else:
                 for key, vector in [('closest', clip), ('second', [0., 1.] + [0.] * 510)]:
-                    yield ProjectionRow(unit, 'region', key, {'method': 'wf-figure', 'page_key': 'page'})
-                    yield ProjectionRow(unit, 'embedding', key, {'region_key': key, 'method': 'clip',
-                                        'image_role': 'newspaper-crop'}, '', vector, CLIP_SPACE)
+                    evidence = {'source': {'sha256': 'b' * 64, 'page': 1},
+                                'crop': {'member_sha256': 'c' * 64}}
+                    yield ProjectionRow(unit, 'region', key,
+                                        {**evidence, 'method': 'wf-figure', 'page_key': 'page'})
+                    yield ProjectionRow(unit, 'embedding', key, {
+                        **evidence, 'region_key': key, 'method': 'openclip',
+                        'image_role': 'newspaper-crop', 'compatibility': 'compatible',
+                    }, '', vector, CLIP_SPACE)
 
         def keys():
             return [row['key'] for row in visual_neighbors('photo', alias=self.alias)]
@@ -138,6 +145,243 @@ class PostgresImportRecoveryTest(unittest.TestCase):
                 with override_settings(WORKBENCH_VISUAL_SPACE='dinov3:test'):
                     self.assertEqual(keys(), [])
             transaction.set_rollback(True, using=self.alias)
+
+    def test_visual_search_binds_vectors_to_current_photo_and_crop(self):
+        from django.db import transaction
+        from django.test import override_settings
+        from archive_research.workbench_dinov3_batch import BATCH_PROJECTION, BATCH_SPACE
+        from archive_research.workbench_inputs import ProjectionRow, _key
+        from archive_research.web import archive_neighbors, reproduction_search, workbench_search
+        from archive_research.web.postgres_projection import refresh
+
+        photo = _key('tfa', 'catalogue.objects', 'photo')
+        crops = [_key('wf-sender', 'region', 'wf-figure', name) for name in ('closest', 'second')]
+        photo_embedding = _key('tfa', 'embedding', BATCH_PROJECTION, photo)
+        crop_embeddings = [_key('wf-sender', 'embedding', BATCH_PROJECTION, key) for key in crops]
+        photo_metadata = {
+            'master_relative_path': 'masters/photo.tif', 'master_sha256': 'sha256:' + 'a' * 64,
+            'access_relative_path': 'export/photo.jpg', 'access_sha256': 'sha256:' + 'b' * 64,
+        }
+        page = {'root': 'holdings', 'path': 'units/wf-sender/masters/issue.pdf',
+                'sha256': 'd' * 64, 'page': 2, 'representation': 'master'}
+        members = ['e' * 64, 'f' * 64]
+
+        def crop_payload(index):
+            return {'source': page, 'page_key': 'issue-p002', 'region_key': crops[index],
+                    'crop': {'root': 'research', 'path': 'crops.zip',
+                             'member': f'views/{index}.png', 'member_sha256': members[index]}}
+
+        def core(unit, **roots):
+            if unit == 'tfa':
+                yield ProjectionRow(unit, 'catalogue.objects', photo, {'metadata': photo_metadata})
+            else:
+                yield ProjectionRow(unit, 'catalogue.objects', _key(unit, 'catalogue.objects', 'issue'), {})
+                for index, key in enumerate(crops):
+                    yield ProjectionRow(unit, 'region', key, {**crop_payload(index), 'method': 'wf-figure'})
+
+        def vectors(unit, **roots):
+            common = {'method': 'dinov3', 'projection': BATCH_PROJECTION, 'compatibility': 'compatible'}
+            if unit == 'tfa':
+                payload = {
+                    **common, 'object_key': photo, 'image_role': 'photo',
+                    'source': {'sha256': photo_metadata['master_sha256'].removeprefix('sha256:')},
+                    'input': {'sha256': photo_metadata['access_sha256'].removeprefix('sha256:')},
+                }
+                yield ProjectionRow(unit, 'embedding', photo_embedding, payload, '', [1., 0.] + [0.] * 382,
+                                    BATCH_SPACE)
+            else:
+                for index, key in enumerate(crop_embeddings):
+                    vector = [1., 0.] if index == 0 else [0., 1.]
+                    payload = {**crop_payload(index), **common, 'image_role': 'newspaper-crop'}
+                    yield ProjectionRow(unit, 'embedding', key, payload, '', vector + [0.] * 382, BATCH_SPACE)
+
+        def load(units, reader, **kwargs):
+            fixture = Path('/fixture')
+            refresh(units, fixture, fixture, alias=self.alias, reader=reader, **kwargs)
+
+        def comparison():
+            return workbench_search.visual_neighbors(photo, alias=self.alias)
+
+        def general(seed):
+            return [r['key'] for r in archive_neighbors.visual_neighbors(seed, space=BATCH_SPACE,
+                                                                         limit=1, alias=self.alias)]
+
+        def dino(seed, reverse=False):
+            return [key for key, _ in reproduction_search._dino(seed, reverse, alias=self.alias)[1]]
+
+        both = ['tfa', 'wf-sender']
+        with transaction.atomic(using=self.alias), override_settings(
+                WORKBENCH_VISUAL_SPACE=BATCH_SPACE, WORKBENCH_VISUAL_LIMIT=1):
+            load(both, core)
+            load(both, vectors, embedding_projection=BATCH_PROJECTION)
+            first, = comparison()
+            self.assertEqual(first['key'], crops[0])
+            self.assertEqual(general(photo), crop_embeddings[:1])
+            self.assertEqual(dino(photo), crops)
+            self.assertEqual(dino(crops[0], reverse=True), [photo])
+
+            members[0] = '3' * 64
+            load(['wf-sender'], core)
+            self.assertEqual([r['key'] for r in comparison()], crops[1:])
+            self.assertEqual(general(photo), crop_embeddings[1:])
+            self.assertFalse(archive_neighbors.get_vector(crop_embeddings[0], alias=self.alias))
+            self.assertEqual(dino(photo), crops[1:])
+            self.assertEqual(dino(crops[0], reverse=True), [])
+            load(['wf-sender'], vectors, embedding_projection=BATCH_PROJECTION)
+            restored, = comparison()
+            self.assertEqual(restored['key'], crops[0])
+            self.assertNotEqual(first['crop_revision'], restored['crop_revision'])
+
+            photo_metadata['access_sha256'] = 'sha256:' + '4' * 64
+            load(['tfa'], core)
+            self.assertEqual(comparison(), [])
+            self.assertEqual(general(photo), [])
+            self.assertEqual(general(crops[0]), [])
+            self.assertEqual(dino(photo), [])
+            self.assertEqual(dino(crops[0], reverse=True), [])
+            load(['tfa'], vectors, embedding_projection=BATCH_PROJECTION)
+            self.assertNotEqual(first['photo_revision'], comparison()[0]['photo_revision'])
+
+            photo_metadata['master_sha256'] = 'sha256:' + '5' * 64
+            load(['tfa'], core)
+            self.assertEqual(comparison(), [])
+            self.assertEqual(dino(crops[0], reverse=True), [])
+            load(['tfa'], vectors, embedding_projection=BATCH_PROJECTION)
+            self.assertEqual([r['key'] for r in comparison()], crops[:1])
+            self.assertEqual(general(photo_embedding), crop_embeddings[:1])
+            self.assertEqual(dino(crops[0], reverse=True), [photo])
+            transaction.set_rollback(True, using=self.alias)
+
+    def test_import_cannot_enter_between_final_photo_lookup_and_save(self):
+        import psycopg
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from django.test import RequestFactory
+        from archive_research.web import authored, workbench
+
+        request = RequestFactory().post('/pruefen/speichern/', {
+            'action': 'match', 'photo': 'photo', 'crop': 'crop', 'binding': 'old',
+            'revision': 0, 'status': 'unsure', 'reason': 'Mein Entwurf'})
+        request.user = SimpleNamespace(is_staff=True, is_authenticated=True, get_username=lambda: 'tester')
+        settings = self.conn.settings_dict
+        store = Mock()
+        lock = "SELECT pg_try_advisory_xact_lock(hashtext('iss_archive_workbench_import'))"
+        with (psycopg.connect(dbname=self.name, host=settings['HOST'], port=settings['PORT']) as other,
+              patch.object(authored, 'ALIAS', self.alias),
+              patch.object(workbench, 'shell_context', return_value={'workbench_enabled': True}),
+              patch.object(workbench.reviews, 'configured_store', return_value=store),
+              patch.object(workbench.search, 'get_photo') as lookup,
+              patch.object(workbench.search, 'get_crop', return_value={'page': {'key': 'page'}}),
+              patch.object(workbench.messages, 'success') as success):
+            # The importer is already publishing. No reads or decisions may slip through.
+            self.assertTrue(other.execute(lock).fetchone()[0])
+            response = workbench.save_review(request)
+            self.assertEqual(response.status_code, 409)
+            self.assertIn(b'Mein Entwurf', response.content)
+            lookup.assert_not_called()
+            store.save_match.assert_not_called()
+            other.rollback()
+
+            def check_lock(*args, **kwargs):
+                self.assertFalse(other.execute(lock).fetchone()[0])
+                return {'key': 'photo'}
+
+            lookup.side_effect = check_lock
+            store.save_match.side_effect = check_lock
+            self.assertEqual(workbench.save_review(request).status_code, 302)
+            store.save_match.assert_called_once()
+            success.assert_called_once()
+            self.assertTrue(other.execute(lock).fetchone()[0])
+            other.rollback()
+
+    def test_import_and_committed_reading_use_one_generation(self):
+        """Exercise both lock orders with real imports, journal commits and a fresh reader."""
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from django.db import OperationalError, connections, transaction
+        from django.test import override_settings
+        from archive_research.workbench_inputs import ProjectionRow, _key
+        from archive_research.web import authored, page_readings, postgres_projection
+        from archive_research.web.workbench_reviews import ReviewConflict, ReviewStore
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        cfg = dict(database=self.name, cutover='2026-01-01T00:00:00Z', backup=str(root / 'test.dump'))
+        self.enterContext(override_settings(PROJECT=dict(mode='local_review', authored_history=cfg)))
+        self.enterContext(patch.object(authored, 'ALIAS', self.alias))
+        self.enterContext(patch.object(page_readings.search, 'connections', {'workbench': self.conn}))
+        importer = 'reading_test_import'
+        self.assertNotIn(importer, connections.databases)
+        connections.databases[importer] = dict(self.conn.settings_dict)
+        self.addCleanup(connections.databases.pop, importer)
+        self.addCleanup(connections.__delitem__, importer)
+        self.addCleanup(connections[importer].close)
+        key = _key('aeb', 'extract.ocr', 'page')
+        source = dict(root='holdings', path='units/aeb/masters/report.pdf', page=2, sha256='a'*64)
+
+        def refresh(secondary):
+            def rows(unit, **roots):
+                yield ProjectionRow(unit, 'extract.artifact', 'manifest', {})
+                yield ProjectionRow(unit, 'extract.inventory', 'index', {})
+                yield ProjectionRow(unit, 'extract.ocr', key, dict(source=source), 'M0ntage')
+                yield ProjectionRow(unit, 'extract.prior_ocr', _key(unit, 'extract.prior_ocr', 'page'),
+                                    dict(source=source), secondary)
+            postgres_projection.refresh(['aeb'], root, root, alias=importer, reader=rows, extracts=True)
+
+        # Refuse to replace an existing journal or projection, even in a test database.
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT current_database(), to_regclass('workbench.record'), "
+                        "to_regclass('workbench.unit_import'), to_regclass('workbench.authored_stream'), "
+                        "to_regclass('workbench.authored_entry')")
+            self.assertEqual(cur.fetchone(), (self.name, None, None, None, None))
+        refresh('first')
+        old = page_readings.comparison(key)['evidence']
+        seed = ReviewStore(root)
+        seed.save_page_reading(old, binding=seed.page_reading(old)['binding'], revision=0,
+                               text='Montage', author='first')
+        with transaction.atomic(using=self.alias), self.conn.cursor() as cur:
+            authored.initialize(cur, dict(reviews=seed.path.read_bytes(), entities=b'{}\n',
+                                          assertions=b'{}\n'), cfg['cutover'])
+
+        def cleanup():
+            with self.conn.cursor() as cur:
+                cur.execute('DROP TABLE workbench.authored_entry, workbench.authored_stream, '
+                            'workbench.record, workbench.unit_import')
+        self.addCleanup(cleanup)
+
+        def reopen():
+            return ReviewStore(root, backend=authored.Journal('reviews'))
+
+        store = reopen()
+        with transaction.atomic(using=importer), transaction.atomic(using=self.alias):
+            refresh('second')
+            with self.conn.cursor() as cur:
+                cur.execute("SET LOCAL lock_timeout = '200ms'")
+            with self.assertRaises(ReviewConflict), authored.stable_projection(store):
+                self.fail('Writer entered during an import')
+        with self.assertRaises(ReviewConflict), authored.stable_projection(store):
+            page_readings.verify_inputs(old)
+        current = page_readings.comparison(key)['evidence']
+        self.assertEqual(current['inputs'][0], old['inputs'][0])
+        self.assertNotEqual(current['inputs'][1], old['inputs'][1])
+        state = store.page_reading(current)
+        self.assertTrue(state['can_reuse'])
+        edit = dict(binding=state['binding'], revision=1, text='Montage geprüft', author='second',
+                    confirm_scan=True)
+        with authored.stable_projection(store):
+            page_readings.verify_inputs(current)
+            with self.assertRaises(OperationalError) as blocked, transaction.atomic(using=importer):
+                with connections[importer].cursor() as cur:
+                    cur.execute("SET LOCAL lock_timeout = '200ms'")
+                refresh('third')
+            self.assertEqual(blocked.exception.__cause__.sqlstate, '55P03')
+            store.save_page_reading(current, **edit)
+        self.assertTrue(Path(cfg['backup']).read_bytes().startswith(b'PGDMP'))
+        self.conn.close()
+        saved = reopen().page_reading(current)
+        self.assertEqual([r['text'] for r in saved['history']], ['Montage', 'Montage geprüft'])
+        self.assertEqual(reopen().save_page_reading(current, **edit), saved)
+        refresh('third')
+        self.assertTrue(reopen().page_reading(page_readings.comparison(key)['evidence'])['stale'])
 
     def test_interruption_offline_retry_and_clean_rebuild(self):
         import psycopg
@@ -172,8 +416,9 @@ class PostgresImportRecoveryTest(unittest.TestCase):
         with psycopg.connect(dbname=name, host=conn.settings_dict['HOST'],
                              port=conn.settings_dict['PORT'], autocommit=True) as observer:
             with observer.cursor() as c:
-                c.execute("SELECT current_database(), to_regclass('workbench.record')")
-                self.assertEqual(c.fetchone(), (name, None))
+                c.execute("SELECT current_database(), to_regclass('workbench.record'), "
+                          "to_regclass('workbench.unit_import')")
+                self.assertEqual(c.fetchone(), (name, None, None))
             self.assertEqual(run()['changes']['added'], 5)
             first = snapshot(observer)
             self.assertEqual(run()['changes'], {'added': 0, 'updated': 0, 'deleted': 0})
@@ -218,3 +463,5 @@ class PostgresImportRecoveryTest(unittest.TestCase):
                 c.execute('DROP TABLE workbench.record, workbench.unit_import')
             run()
             self.assertEqual(snapshot(observer), recovered)
+            with conn.cursor() as c:
+                c.execute('DROP TABLE workbench.record, workbench.unit_import')

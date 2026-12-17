@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from archive_research.common import ReviewError, atomic_write
 from archive_research.web.workbench_reviews import (
-    BULK_DISMISS_LIMIT, BULK_DISMISS_REASON, HISTORY_NAME, ReviewConflict, ReviewStore, review_root,
+    HISTORY_NAME, ReviewConflict, ReviewStore, review_root,
 )
 from archive_research.workbench_inputs import _key
 
@@ -66,13 +66,6 @@ class WorkbenchReviewTest(unittest.TestCase):
                                     transcription_revision=state['transcription']['revision'], role=role,
                                     text=text, author=author)
 
-    def _dismiss(self, anchor, *, crops=None, bindings=None, author='reviewer'):
-        crops = [self.other_crop, self.third_crop] if crops is None else crops
-        if bindings is None:
-            bindings = {crop['key']: self.store.match(self.photo, crop)['binding'] for crop in crops}
-        return self.store.dismiss_matches(self.photo, crops, expected_bindings=bindings, author=author,
-                                          confirmed=(self.crop, anchor['binding'], anchor['revision']))
-
     def test_baseline_decision_preserves_existing_reviews_and_retries(self):
         match = self._match(self.store.match(self.photo, self.crop), 'accepted')
         evidence = {'id': 1, 'title': 'Zeitungsfoto', 'question': 'Wer ist abgebildet?', 'locator': 'PDF-Blatt 6',
@@ -126,103 +119,25 @@ class WorkbenchReviewTest(unittest.TestCase):
             self.store.baseline({**evidence, 'source': '/private/example.jpg'})
         self.assertFalse(self.path.exists())
 
-    def test_bulk_dismissal_preserves_the_anchor_and_retries_without_writing(self):
+    def test_legacy_bulk_rejections_remain_readable_with_individual_judgments(self):
         anchor = self._match(self.store.match(self.photo, self.crop), 'accepted')
+        legacy_reason = 'Weitere Vorschläge gemeinsam verworfen.'
+        for crop in (self.other_crop, self.third_crop):
+            self._match(self.store.match(self.photo, crop), 'rejected', crop=crop, reason=legacy_reason)
         previous = self.path.read_bytes()
-        with patch('archive_research.web.workbench_reviews.atomic_write', wraps=atomic_write) as write:
-            saved = self._dismiss(anchor)
-            self.assertEqual(self._dismiss(anchor), saved)
-            write.assert_called_once()
+
+        self.store = ReviewStore(self.root)
+        former_rejection = self.store.match(self.photo, self.other_crop)
+        self.assertEqual(former_rejection['current']['reason'], legacy_reason)
+        self.assertEqual(former_rejection['current']['status'], 'rejected')
+        additional = self._match(former_rejection, 'accepted', crop=self.other_crop, author='second-reviewer')
+
         reopened = ReviewStore(self.root)
-        self.assertEqual(reopened.match(self.photo, self.crop), anchor)
         self.assertTrue(self.path.read_bytes().startswith(previous))
-        operations = [json.loads(row) for row in self.path.read_bytes()[len(previous):].splitlines()]
-        self.assertEqual(len(operations), 2)
-        for operation, crop in zip(operations, [self.other_crop, self.third_crop], strict=True):
-            self.assertEqual((operation['schema'], operation['metadata_adopted']), (1, False))
-            self.assertEqual(len(operation['records']), 1)
-            reviewed = reopened.match(self.photo, crop)
-            self.assertEqual(reviewed, saved[crop['key']])
-            self.assertEqual(reviewed['revision'], 1)
-            self.assertEqual(reviewed['current']['status'], 'rejected')
-            self.assertEqual(reviewed['current']['reason'], BULK_DISMISS_REASON)
-
-    def test_bulk_dismissal_rejects_concurrent_target_changes(self):
-        anchor = self._match(self.store.match(self.photo, self.crop), 'accepted')
-        bindings = {crop['key']: self.store.match(self.photo, crop)['binding']
-                    for crop in (self.other_crop, self.third_crop)}
-        concurrent = ReviewStore(self.root)
-        state = concurrent.match(self.photo, self.third_crop)
-        concurrent.save_match(self.photo, self.third_crop, binding=state['binding'], revision=0,
-                              status='unsure', author='other')
-        previous = self.path.read_bytes()
-        with self.assertRaises(ReviewConflict):
-            self._dismiss(anchor, bindings=bindings)
-        self.assertEqual(self.path.read_bytes(), previous)
-        self.assertEqual(ReviewStore(self.root).match(self.photo, self.other_crop)['revision'], 0)
-
-    def test_bulk_dismissal_rejects_a_mixed_retry(self):
-        anchor = self._match(self.store.match(self.photo, self.crop), 'accepted')
-        self._dismiss(anchor, crops=[self.third_crop])
-        previous = self.path.read_bytes()
-        with self.assertRaises(ReviewConflict):
-            self._dismiss(anchor)
-        self.assertEqual(self.path.read_bytes(), previous)
-
-    def test_bulk_dismissal_rechecks_confirmed_revision_under_lock(self):
-        initial = self.store.match(self.photo, self.crop)
-        anchor = self._match(initial, 'accepted')
-        with self.assertRaises(ReviewConflict):
-            self._dismiss(initial)
-        concurrent = ReviewStore(self.root)
-        concurrent.save_match(self.photo, self.crop, binding=anchor['binding'], revision=anchor['revision'],
-                              status='accepted', reason='Neue Begründung', author='other')
-        previous = self.path.read_bytes()
-        with self.assertRaises(ReviewConflict):
-            self._dismiss(anchor)
-        self.assertEqual(self.path.read_bytes(), previous)
-
-    def test_bulk_dismissal_with_legacy_anchor_rejects_changed_evidence(self):
-        anchor = self.store.match(self.photo, self.crop)
-        crops = [self.other_crop, self.third_crop]
-        bindings = {crop['key']: self.store.match(self.photo, crop)['binding'] for crop in crops}
-        changed_crop = deepcopy(self.third_crop)
-        changed_crop['payload']['crop']['member_sha256'] = 'f' * 64
-        with self.assertRaises(ReviewConflict):
-            self._dismiss(anchor, crops=[self.other_crop, changed_crop], bindings=bindings)
-        self.assertFalse(self.path.exists())
-        self._dismiss(anchor, bindings=bindings)
-        self.assertEqual(self.store.match(self.photo, self.crop), anchor)
-
-    def test_bulk_dismissal_rejects_invalid_target_sets(self):
-        anchor = self._match(self.store.match(self.photo, self.crop), 'accepted')
-        previous = self.path.read_bytes()
-        for crops in ([], [self.crop], [self.other_crop, self.other_crop], [self.third_crop] * (BULK_DISMISS_LIMIT + 1)):
-            with self.subTest(count=len(crops)), self.assertRaises(ReviewError):
-                self._dismiss(anchor, crops=crops)
-        with self.assertRaises(ReviewError):
-            self._dismiss(anchor, bindings={})
-        self.assertEqual(self.path.read_bytes(), previous)
-
-    def test_bulk_dismissal_retry_after_atomic_replace_failure(self):
-        anchor = self._match(self.store.match(self.photo, self.crop), 'accepted')
-        previous = self.path.read_bytes()
-        with patch('archive_research.web.workbench_reviews.atomic_write', side_effect=OSError('pre-replacement')):
-            with self.assertRaisesRegex(OSError, 'pre-replacement'):
-                self._dismiss(anchor)
-        self.assertEqual(self.path.read_bytes(), previous)
-
-        def fail_after_replacement(path, data):
-            atomic_write(path, data)
-            raise OSError('post-replacement')
-
-        with patch('archive_research.web.workbench_reviews.atomic_write', side_effect=fail_after_replacement):
-            with self.assertRaisesRegex(OSError, 'post-replacement'):
-                self._dismiss(anchor)
-        replacement = self.path.read_bytes()
-        self.assertEqual(len(replacement.splitlines()), 3)
-        self.assertEqual(len(self._dismiss(anchor)), 2)
-        self.assertEqual(self.path.read_bytes(), replacement)
+        self.assertEqual(reopened.match(self.photo, self.crop), anchor)
+        self.assertEqual(reopened.match(self.photo, self.other_crop), additional)
+        self.assertEqual(additional['history'][0], former_rejection['current'])
+        self.assertEqual(reopened.match(self.photo, self.third_crop)['current']['status'], 'rejected')
 
     def test_match_reloads_history_and_retries_without_adding_a_revision(self):
         before = self.store.match(self.photo, self.crop)

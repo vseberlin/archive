@@ -10,6 +10,9 @@
 .rs-form input,.rs-form select,.rs-form button{margin:4px 0 0;height:48px}
 .rs-form input,.rs-form select{background:white;color:var(--ink);font-weight:400}
 .rs-form button{font-weight:600}.rs-form label{min-width:0}
+.rs-terms{margin:14px 0;padding:12px 16px;border-left:3px solid #347464;background:#f2f7f5}
+.rs-terms summary{cursor:pointer}.rs-terms ul{margin:6px 0;padding-left:20px}
+.rs-terms a{display:inline-block;margin-right:6px}.rs-terms small{margin-right:12px}
 .rs-hit,.rs-image,.rs-trail,.rs-table{background:white;border:1px solid var(--line);border-radius:8px}
 .rs-hit{margin:10px 0;padding:16px 20px}.rs-hit p{white-space:pre-line}.rs-hit h3 a,.rs-image h3 a{text-decoration:none}
 .rs-gallery,.rs-pair{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(245px,100%),1fr));gap:16px;margin:16px 0}
@@ -27,6 +30,7 @@
 <div class="rs">
   <small><a href="{% url 'archive_research' %}">Alle Sammlungen</a> · <a href="{% url 'workbench_reading' %}">OCR und Handschrift</a></small>
   <h1>Recherche</h1>
+  <p><a href="{% url 'intake' %}">Fotorecherche vorbereiten · Archivfoto oder eigene Datei</a></p>
   {% if has_panel %}<p><a href="{% url 'reproduction_panel' %}">Abdrucksuche · TFA und WF-Sender im Vergleich</a></p>{% endif %}
   {% for slug, entry in incoming_cases.items %}<p><a href="{% url 'incoming' %}?case={{ slug|urlencode }}">Bildrecherche · {{ entry.title }}</a></p>{% endfor %}
   {% if incoming_title %}<p><a href="{% url 'incoming' %}">Bildrecherche · {{ incoming_title }}</a></p>{% endif %}
@@ -105,15 +109,66 @@
     {% endif %}
     {% if q %}
       <h2>Fundstellen für „{{ q }}“</h2>
-      <p>Bis zu 40 Fundstellen, nach Sammlung gemischt. Namensgleichheit allein belegt keine Identität.</p>
+      {% if word_part %}
+        <p>Bis zu 40 Fundstellen mit diesem Wortteil, nach Sammlung geordnet.
+          <a href="?q={{ q|urlencode }}&amp;unit={{ unit|urlencode }}">Zur normalen Suche</a></p>
+      {% else %}
+        <p>Bis zu 40 Fundstellen, nach Sammlung gemischt. Namensgleichheit allein belegt keine Identität.</p>
+        {% if can_search_part %}<p><a href="?q={{ q|urlencode }}&amp;unit={{ unit|urlencode }}&amp;wortteil=1">„{{ q }}“ als Wortteil in Katalog und OCR suchen</a></p>{% endif %}
+      {% endif %}
+      {% if vocabulary %}
+      <aside class="rs-terms" aria-label="Suchbegriffe">
+        {% if vocabulary.variants %}<p><b>Auch suchen nach</b> · {% for v in vocabulary.variants %}<a href="{{ v.url }}">{{ v.word }}</a><small>{{ v.sources|join:", " }}</small>{% endfor %}</p>{% endif %}
+        {% if vocabulary.hits %}<p><a href="#weitere-treffer">Weitere Fundstellen über {{ vocabulary.automatic|join:", " }} ↓</a></p>{% endif %}
+        {% if vocabulary.ideas %}<details><summary>Weitere Suchideen aus OpenThesaurus</summary>
+          <p>Die Bedeutung kann abweichen. Erst ein Klick startet die Suche.</p>
+          {% for v in vocabulary.ideas %}<a href="{{ v.url }}">{{ v.word }}</a>{% endfor %}
+        </details>{% endif %}
+        {% if vocabulary.refs %}<details><summary>Begriffe und Quellen</summary><ul>
+          {% for ref in vocabulary.refs %}
+          <li>{{ ref.label }} · {% if ref.general %}<a rel="noreferrer" href="https://www.openthesaurus.de/about/download">OpenThesaurus</a> · Zeile {{ ref.ref }} · LGPL 2.1+{% else %}{{ ref.name }} · {{ ref.ref }}{% endif %}
+          {% for id in ref.gnd %}<a rel="noreferrer" href="https://d-nb.info/gnd/{{ id|urlencode }}">GND {{ id }}</a>{% endfor %}</li>
+          {% endfor %}
+        </ul></details>{% endif %}
+      </aside>
+      {% endif %}
       {% for hit in hits %}{% include 'research_web/research_hit.html' %}{% empty %}<p>Keine Fundstellen im importierten Text.</p>{% endfor %}
+      {% if vocabulary.hits %}
+        <h2 id="weitere-treffer">Auch gefunden über andere Begriffe</h2>
+        <p>Bis zu fünf zusätzliche Texttreffer aus derselben Auswahl. Bitte den Zusammenhang prüfen.</p>
+        {% for hit in vocabulary.hits %}<small>Über „{{ hit.via }}“ · museum-digital</small>{% include 'research_web/research_hit.html' %}{% endfor %}
+      {% endif %}
     {% endif %}
     {% if record or seed %}
+      {% if record.unit == 'tfa' and record.kind == 'catalogue.objects' %}
+        <p><a class="button" href="{% url 'intake' %}?item={{ record.key|urlencode:'' }}">Fall vorbereiten</a></p>
+      {% elif seed.unit == 'tfa' and seed.payload.object_key %}
+        <p><a class="button" href="{% url 'intake' %}?item={{ seed.payload.object_key|urlencode:'' }}">Fall vorbereiten</a></p>
+      {% endif %}
       {% if seed %}<h2>Ausgangsbild</h2><div class="rs-source">{% include 'research_web/research_image.html' with hit=seed %}</div>
       {% elif record.image %}<div class="rs-source">{% include 'research_web/research_image.html' with hit=record %}</div>
       {% else %}{% include 'research_web/research_hit.html' with hit=record %}{% endif %}
       {% if record.path %}<small>Quelle · {{ record.path }}</small>{% endif %}
       {% if related %}<h2>Belege zur Aufnahme oder Seite</h2>{% for hit in related %}{% include 'research_web/research_hit.html' %}{% endfor %}{% endif %}
+      {% if description %}
+        <aside class="rs-terms" aria-label="Katalogbeschreibung">
+          {% if description.leads or description.page %}
+            <h3>Suchspuren aus der Beschreibung</h3>
+            {% if description.page %}
+              <p>„{{ description.page.phrase }}“ · <a href="{{ description.page.url }}">Mögliche PDF-Seite prüfen</a></p>
+            {% endif %}
+            <p>Begriff in allen Sammlungen suchen. Die Zuordnung zum Foto bleibt zu prüfen.</p>
+            {% for lead in description.leads %}
+              <div><small>{{ lead.role }}</small> <a href="{{ lead.url }}">{{ lead.phrase }}</a></div>
+            {% endfor %}
+          {% endif %}
+          <details>
+            <summary>Vollständige Beschreibung und Quelle</summary>
+            <p style="white-space:pre-line">{{ description.text }}</p>
+            <small>TFA · {{ description.source }} · Beschreibung · Stand {{ description.revision }}</small>
+          </details>
+        </aside>
+      {% endif %}
     {% endif %}
     {% if seed %}<h2>Ähnliche Bilder</h2><p>Bis zu 20 Treffer im selben Bildmodell. Der Wert misst Bildähnlichkeit. Er belegt weder einen Abdruck noch die Identität einer Person.</p>
     {% elif images and record %}<h2>Bilder zur Quelle</h2>

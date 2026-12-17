@@ -242,8 +242,12 @@ def _archive_image(key, original, alias, holdings_root, research_root):
     if not locator:
         if row['unit'] == 'tfa' and payload['image_role'] in ('photo', 'photo-crop'):
             photo = search.get_photo(payload['object_key'], alias=alias)
-            require(photo and _sha256(photo['payload']['metadata']['master_sha256']) ==
-                    _sha256(payload['source']['sha256']), 'Photograph binding changed')
+            require(photo, 'Missing photograph')
+            metadata = photo['payload']['metadata']
+            sources = {_sha256(metadata['master_sha256'])}
+            if payload.get('method') == 'dinov3' and metadata.get('access_sha256'):
+                sources.add(_sha256(metadata['access_sha256']))
+            require(_sha256(payload['source']['sha256']) in sources, 'Photograph binding changed')
             return open_media('photo' if original else 'photo-thumb', payload['object_key'],
                               alias=alias, holdings_root=holdings_root)
         if row['unit'] == 'wf-sender' and payload['image_role'] == 'newspaper-crop':

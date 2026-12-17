@@ -2,12 +2,13 @@
 from django.http import Http404
 from django.test import SimpleTestCase
 from .caption_review import crop_review
+from .workbench import _media_url
 
 
 class CaptionSelectionTests(SimpleTestCase):
     def setUp(self):
         def line(key, rect):
-            return {'key': key, 'payload': {'box_pdf_pt_xyxy': rect}, 'text': key}
+            return {'key': key, 'digest': 'a' * 64, 'payload': {'box_pdf_pt_xyxy': rect}, 'text': key}
         self.crop = {'key': 'figure', 'payload': {'box_pdf_pt_xyxy': [200, 80, 500, 300]},
                      'captions': [line('neighbor', [3, 304, 125, 317]),
                                   line('heading', [229, 61, 460, 78]),
@@ -15,12 +16,13 @@ class CaptionSelectionTests(SimpleTestCase):
                                   line('caption', [247, 305, 455, 318])]}
     def context(self, line=''):
         return crop_review(None, self.crop, line, lambda **kwargs: str(kwargs),
-                           lambda kind, key: kind + key, None)
+                           _media_url, None)
 
     def test_select_caption_then_heading_without_mixing_columns(self):
         ctx = self.context()
         self.assertEqual([r['key'] for r in ctx['near_lines']], ['caption', 'heading'])
         self.assertEqual(ctx['review_line']['key'], 'caption')
+        self.assertIn('revision=' + 'a' * 64, ctx['review_line']['image'])
         self.assertEqual(self.context('heading')['review_line']['label'], 'Direkt über dem Foto')
         self.assertEqual(self.context('neighbor')['review_line']['key'], 'neighbor')
         with self.assertRaises(Http404):

@@ -68,10 +68,11 @@
       </section>
       <section class="rr-panel">
         <h2>{% if saved %}Gespeicherte Lesung{% else %}Seitenlesung bearbeiten{% endif %}</h2>
-        {% if state.stale %}<p class="notice">Die Belege haben sich geändert. Die frühere Lesung steht im Verlauf. Speichern ist gesperrt.</p>
+        {% if state.stale and not state.can_reuse %}<p class="notice">Die Belege haben sich geändert. Die frühere Lesung steht im Verlauf. Speichern ist gesperrt.</p>
         {% elif not state %}<p class="notice">Die Ablage für Korrekturen ist nicht verfügbar.</p>
         {% else %}
-          {% if saved %}<p>Version {{ saved.revision }} · {{ saved.author }} · {{ saved.created_at }}</p>
+          {% if state.can_reuse %}<p class="notice">Neue Texterkennung für denselben Scan. Prüfen Sie die frühere Lesung im Textfeld. Sie bleibt im Verlauf erhalten.</p>
+          {% elif saved %}<p>Version {{ saved.revision }} · {{ saved.author }} · {{ saved.created_at }}</p>
           {% else %}<p>Arbeitsfassung aus „{{ variants.0.label }}“. Prüfen Sie Namen, Zahlen und unsichere Stellen am Scan. Unleserliches kann als [unleserlich] stehen bleiben.</p>{% endif %}
           <form method="post">
             {% csrf_token %}{{ form.binding }}{{ form.revision }}{{ form.non_field_errors }}{{ form.binding.errors }}{{ form.revision.errors }}{{ form.text.errors }}
@@ -80,7 +81,8 @@
             </div>
             {{ form.text }}
             <small>Die Rechtschreibprüfung nutzt die verfügbaren Wörterbücher Ihres Browsers. Die ursprünglichen Lesungen bleiben erhalten.</small>
-            <p><button type="submit">Lesung speichern</button></p>
+            {% if state.can_reuse %}{{ form.confirm_scan.errors }}<label>{{ form.confirm_scan }} {{ form.confirm_scan.label }}</label>{% endif %}
+            <p><button type="submit">{% if state.can_reuse %}Als neue Lesung speichern{% else %}Lesung speichern{% endif %}</button></p>
           </form>
           <script>
             (() => {

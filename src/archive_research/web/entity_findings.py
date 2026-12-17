@@ -25,7 +25,7 @@ def line(record):
 
 def equipment_source(card):
     cfg = settings.PROJECT['reproduction_example']
-    return dict(key=card['key'], kind=card['kind'], label=card['label'], aliases=cfg.get('aliases', []),
+    return dict(key=card['key'], kind=card['kind'], label=card['label'],
                 receipt=cfg['sha256'], review_case=cfg['review_case'], review_binding=cfg['review_binding'],
                 photo=card['photo']['key'], photo_revision=cfg['photo_revision'],
                 figure=card['figure']['payload']['view_key'], page=card['page']['key'],
@@ -38,7 +38,7 @@ def building_source(slug):
     review = report['review']
     require('photo_address' in review['confirmed_fields'], 'No confirmed address')
     return dict(key=cfg['entity_key'], kind='building', label=review['photo_address'],
-                aliases=cfg.get('aliases', []), case=slug, origin=report['origin'],
+                case=slug, origin=report['origin'],
                 report=cfg['report_sha256'], sheet=cfg['sheet_sha256'], review=review,
                 street_context=[dict(key=r['key'], revision=report['pins'][r['key']], label=r['label'])
                                 for r in report['sources']])
@@ -67,10 +67,12 @@ def attach(card, data):
     seeds = [r['source'] for r in rows if r['kind']=='entity' and r['source']['key']==card['key']]
     require(len(seeds)==1, 'Unknown entity')
     seed = seeds[0]
+    # Older journals included lookup aliases. Compare only the evidence, but
+    # keep the exact saved seed in the binding so existing citations still open.
+    evidence = {k: v for k, v in seed.items() if k != 'aliases'}
     if card['kind']=='equipment_type':
-        current = equipment_source(card)
-        require(current == {k:v for k,v in seed.items() if k != 'links'}, 'Changed equipment evidence')
-        links = seed['links']
+        links = evidence.pop('links')
+        require(equipment_source(card) == evidence, 'Changed equipment evidence')
         cfg = settings.PROJECT['reproduction_example']
         card['stale'] = (links['comparison_only'] != card['comparison_key']
                          or links['comparison_revision'] != cfg['alternative_revision'])
@@ -79,7 +81,7 @@ def attach(card, data):
         origin = dict(case=card['review']['number'], revision=review['revision'],
                       verdict=review['comparison']['verdict'], binding=review['comparison']['binding'])
     else:
-        require(seed == building_source(seed['case']) and seed['label'] == card['label'],
+        require(evidence == building_source(seed['case']) and seed['label'] == card['label'],
                 'Changed building evidence')
         citation = seed['origin']
         origin = dict(report=seed['report'], sheet=seed['sheet'])

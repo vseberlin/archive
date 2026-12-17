@@ -1,6 +1,7 @@
 """Readable staff review history for exact workbench evidence bindings."""
 from datetime import datetime, timezone
 from functools import cached_property
+from itertools import islice
 import json
 from math import isfinite
 from pathlib import Path
@@ -16,8 +17,6 @@ from archive_research.workbench_inputs import _key
 MATCH_STATUSES = ('accepted', 'rejected', 'unsure')
 BASELINE_STATUSES = ('bearbeitet', 'offen', 'zurückgestellt')
 COMPARISON_VERDICTS = ('yes', 'partial', 'no', 'unsure')
-BULK_DISMISS_LIMIT = 20
-BULK_DISMISS_REASON = 'Weitere Vorschläge gemeinsam verworfen.'
 LINE_ROLES = ('caption', 'heading', 'context', 'unrelated', 'unsure')
 HISTORY_NAME = 'workbench-reviews.jsonl'
 
@@ -374,36 +373,45 @@ class ReviewStore:
 
     def find_transcriptions(self, query, limit=10):
         """Find retained readings whose bindings callers can verify against current passages."""
+        require(type(limit) is int and 0 <= limit <= 50, 'Invalid transcription search limit')
+        return list(islice(self.iter_transcriptions(query), limit))
+
+    def iter_transcriptions(self, query):
         query = query.strip().casefold()
         if not query:
-            return []
-        require(type(limit) is int and 0 <= limit <= 50, 'Invalid transcription search limit')
+            return ()
         return sorted(({'passage_key': keys[0], 'text': latest['text'], 'revision': latest['revision']}
                        for (kind, keys), history in self._index.items() if kind == 'transcription'
                        for latest in history[-1:] if query in latest['text'].casefold()
                        and latest['text'] != _line_endings(latest['evidence']['line']['raw_ocr'])),
-                      key=lambda result: result['passage_key'])[:limit]
+                      key=lambda result: result['passage_key'])
 
     def page_reading(self, evidence):
         _page_reading_evidence(evidence)
-        return {'binding': _fingerprint(evidence),
-                **_state(self._index, 'page_reading', _reading_keys(evidence), evidence)}
+        state = _state(self._index, 'page_reading', _reading_keys(evidence), evidence)
+        previous = state['history'][-1] if state['stale'] else None
+        # A new OCR producer can supersede a reading only for the very same scan.
+        can_reuse = bool(previous and previous['evidence']['source'] == evidence['source'])
+        return {'binding': _fingerprint(evidence), 'can_reuse': can_reuse, **state}
 
-    def save_page_reading(self, evidence, *, binding, revision, text, author):
+    def save_page_reading(self, evidence, *, binding, revision, text, author, confirm_scan=False):
         _page_reading_evidence(evidence)
         text = _text(text, 'reviewed page reading', 50000, nonempty=True)
         self._save(binding, evidence, author, [
             ('page_reading', _reading_keys(evidence), evidence, revision, {'text': text}),
-        ])
+        ], confirm_scan=confirm_scan)
         return self.page_reading(evidence)
 
     def page_hits(self, query, unit=''):
+        return list(islice(self.iter_page_hits(query, unit), 20))
+
+    def iter_page_hits(self, query, unit=''):
         term = query.strip().casefold()
-        if not term:
-            return []
-        return [history[-1] for (kind, _), history in self._index.items()
-                if kind == 'page_reading' and (not unit or history[-1]['evidence']['unit'] == unit)
-                and term in history[-1]['text'].casefold()][:20]
+        if term:
+            for (kind, _), history in self._index.items():
+                if kind == 'page_reading' and (not unit or history[-1]['evidence']['unit'] == unit):
+                    if term in history[-1]['text'].casefold():
+                        yield history[-1]
 
     def save_match(self, photo, crop, *, binding, revision, status, reason='', author):
         require(status in MATCH_STATUSES, 'Invalid match decision')
@@ -432,53 +440,6 @@ class ReviewStore:
         self._save(binding, evidence, author, updates)
         return self.baseline(evidence)
 
-    def dismiss_matches(self, photo, crops, *, expected_bindings, author, confirmed):
-        """Reject a group of unreviewed matches in a single history replacement."""
-        require(isinstance(crops, list) and 1 <= len(crops) <= BULK_DISMISS_LIMIT, 'Invalid number of clippings')
-        author = _text(author, 'review author', 150, nonempty=True).strip()
-        photograph = _photo_evidence(photo)
-        targets = {}
-        for crop in crops:
-            clipping = _crop_evidence(crop)
-            targets[clipping['key']] = {'photo': photograph, 'crop': clipping}
-        require(len(targets) == len(crops), 'Duplicate clipping')
-        require(isinstance(expected_bindings, dict) and targets.keys() == expected_bindings.keys(),
-                'Missing or unexpected clipping bindings')
-        if any(expected_bindings[key] != _fingerprint(evidence) for key, evidence in targets.items()):
-            raise ReviewConflict('Comparison evidence changed. Reopen the comparison.')
-
-        with file_lock(self.root / (HISTORY_NAME + '.lock')):
-            data = self._read()
-            index = _load_history(data)
-            confirmed_crop, binding, revision = confirmed
-            clipping = _crop_evidence(confirmed_crop)
-            require(clipping['key'] not in targets, 'Cannot dismiss the confirmed clipping')
-            require(type(revision) is int and revision >= 0, 'Invalid confirmed revision')
-            evidence = {'photo': photograph, 'crop': clipping}
-            anchor = _state(index, 'match', [photograph['key'], clipping['key']], evidence)
-            # Revision zero means the caller verified acceptance in the legacy case.
-            if (binding != _fingerprint(evidence) or anchor['revision'] != revision
-                    or (revision and (not anchor['current'] or anchor['current']['status'] != 'accepted'))):
-                raise ReviewConflict('The confirmed match changed. Reopen the comparison.')
-
-            states = [_state(index, 'match', [photograph['key'], key], evidence)
-                      for key, evidence in targets.items()]
-            proposed = {'status': 'rejected', 'reason': BULK_DISMISS_REASON}
-            if all(state['revision'] == 0 for state in states):
-                groups = [[{'kind': 'match', 'keys': [photograph['key'], key], 'revision': 1,
-                            'supersedes': None, 'binding': expected_bindings[key],
-                            'evidence': evidence, **proposed}]
-                          for key, evidence in targets.items()]
-                index = self._append_operations(data, author, groups)
-            else:
-                decisions = [state['current'] for state in states if state['revision'] == 1 and state['current']]
-                if (len(decisions) != len(states) or len({decision['created_at'] for decision in decisions}) != 1
-                        or any(decision['author'] != author or decision['status'] != proposed['status']
-                               or decision['reason'] != proposed['reason'] for decision in decisions)):
-                    raise ReviewConflict('A clipping was already reviewed. Reopen the comparison.')
-            self._index = index
-        return {crop['key']: self.match(photo, crop) for crop in crops}
-
     def save_line(self, crop, passage, *, binding, relationship_revision, transcription_revision, role, text=None,
                   author):
         relationship, updates = self._line_updates(crop, passage, binding=binding,
@@ -501,7 +462,7 @@ class ReviewStore:
              None if text is None else {'text': text}),
         ]
 
-    def _save(self, binding, primary_evidence, author, updates):
+    def _save(self, binding, primary_evidence, author, updates, *, confirm_scan=False):
         author = _text(author, 'review author', 150, nonempty=True).strip()
         if binding != _fingerprint(primary_evidence):
             raise ReviewConflict('Comparison evidence changed. Reopen the comparison.')
@@ -514,7 +475,9 @@ class ReviewStore:
             for kind, keys, evidence, expected, proposed in updates:
                 require(type(expected) is int and expected >= 0, 'Invalid expected revision')
                 state = _state(index, kind, keys, evidence)
-                if state['stale']:
+                if state['stale'] and not (
+                        kind == 'page_reading' and confirm_scan is True and expected == state['revision']
+                        and state['history'][-1]['evidence']['source'] == evidence['source']):
                     raise ReviewConflict('A saved judgment cites earlier evidence. Reopen its history.')
                 current = state['current']
                 if kind == 'baseline' and current and ('comparison' in current or 'comparison' in proposed):

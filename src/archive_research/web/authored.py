@@ -1,4 +1,6 @@
 """Append-only staff decisions. Imported catalogue rows are never write targets."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from hashlib import sha256
 import json
 import logging
@@ -6,12 +8,13 @@ from pathlib import Path
 import subprocess
 
 from django.conf import settings
-from django.db import connections, transaction
+from django.db import DatabaseError, connections, transaction
 
 from archive_research.common import atomic_write, plain_file, require
 from .workbench_reviews import ReviewConflict
 
 ALIAS = 'workbench'
+backup_failed = ContextVar('backup_failed', default=False)
 TABLES = ('workbench.authored_stream', 'workbench.authored_entry')
 
 
@@ -84,9 +87,56 @@ def initialize(cur, streams, cutover):
         _insert(cur, stream, 1, lines)
 
 
+@contextmanager
+def stable_projection(store):
+    """Keep the final evidence lookup and journal commit on one import generation."""
+    if not settings.DATABASES.get(ALIAS, {}).get('ENGINE'):
+        # Synthetic forms have no projection or importer.
+        yield
+        return
+    completed = False
+    try:
+        with transaction.atomic(using=ALIAS):
+            with connections[ALIAS].cursor() as cur:
+                _lock_projection(cur)
+            yield
+            completed = True
+    except DatabaseError:
+        # COMMIT may have succeeded before the connection failed. Confirm the
+        # exact appended bytes from a new connection, without retrying a write.
+        journal = store.backend
+        if not completed or not isinstance(journal, Journal) or not journal.expected:
+            raise
+        connections[ALIAS].close()
+        try:
+            confirmed = journal.read().startswith(journal.expected)
+        except (DatabaseError, OSError, ValueError):
+            confirmed = False
+        if not confirmed:
+            raise
+        backup_after_save()
+
+
+def _lock_projection(cur):
+    # A writer may already hold a file lock. Never queue behind an importer
+    # waiting for a shared reader that needs that same file lock.
+    cur.execute("SELECT pg_try_advisory_xact_lock_shared(hashtext('iss_archive_workbench_import'))")
+    if not cur.fetchone()[0]:
+        raise ReviewConflict('Import in progress. Reopen the evidence.')
+
+
+def hold_assertions():
+    db = connections[ALIAS]
+    require(db.in_atomic_block, 'Confirmation needs the review transaction')
+    with db.cursor() as cur:
+        cur.execute("SELECT head FROM workbench.authored_stream WHERE stream='assertions' FOR SHARE")
+        require(cur.fetchone(), 'Missing assertion history')
+
+
 class Journal:
     def __init__(self, stream):
         self.stream = stream
+        self.expected = None
 
     def _snapshot(self, cur):
         cur.execute("""SELECT s.head,s.head_sha256,e.position,e.entry::text
@@ -107,7 +157,7 @@ class Journal:
     def append(self, before, suffix):
         lines = _lines(suffix)
         with transaction.atomic(using=ALIAS), connections[ALIAS].cursor() as cur:
-            cur.execute("SELECT pg_advisory_xact_lock_shared(hashtext('iss_archive_workbench_import'))")
+            _lock_projection(cur)
             cur.execute("SELECT stream FROM workbench.authored_stream WHERE stream=%s FOR UPDATE",
                         [self.stream])
             actual, position = self._snapshot(cur)
@@ -116,6 +166,7 @@ class Journal:
             _insert(cur, self.stream, position + 1, lines)
             cur.execute("UPDATE workbench.authored_stream SET head=%s,head_sha256=%s WHERE stream=%s",
                         [position + len(lines), _hash(before + suffix), self.stream])
+            self.expected = before + suffix
             transaction.on_commit(backup_after_save, using=ALIAS, robust=True)
 
 
@@ -151,6 +202,7 @@ def backup_after_save():
     try:
         backup(config()['backup'])
     except Exception:
+        backup_failed.set(True)
         logging.getLogger(__name__).exception('Decision committed. Refresh of the separate backup failed.')
 
 

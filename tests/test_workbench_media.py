@@ -81,7 +81,9 @@ class WorkbenchEvidenceTest(unittest.TestCase):
                     self.assertEqual(response['Content-Type'], mime)
                     self.assertEqual(b''.join(response.streaming_content), data)
                 finally:
-                    response.close()
+                    # Standalone media tests have no Django request or configured database.
+                    with patch('django.http.response.signals.request_finished.send'):
+                        response.close()
                 path.write_bytes(b'wrong format')
                 metadata['master_sha256'] = sha256(path.read_bytes()).hexdigest()
                 with self.assertRaises(Http404):

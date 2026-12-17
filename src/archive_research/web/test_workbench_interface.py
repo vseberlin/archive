@@ -42,6 +42,61 @@ class WorkbenchNavigationTests(SimpleTestCase):
         self.assertFalse(_recorded({**row, 'H': 'bearbeitet'}))
         self.assertTrue(_recorded({**row, 'H': 'bearbeitet', 'J': 'Signatur, Blatt 2'}))
 
+    def test_replaced_crop_refuses_old_shortlist_link(self):
+        with patch.object(workbench, 'shell_context', return_value={'workbench_enabled': True}), \
+                patch.object(workbench.reviews, 'configured_store', return_value=None), \
+                patch.object(workbench.search, 'get_crop', return_value={'key': 'crop', 'digest': 'b'*64}):
+            response = workbench.compare(self.request(dict(crop='crop', crop_revision='a'*64)))
+        self.assertEqual(response.status_code, 409)
+
+    def test_backup_failure_warns_only_the_saving_request(self):
+        from django.http import HttpResponseRedirect
+        from . import authored, views
+        def respond(request):
+            if request.method == 'POST':
+                authored.backup_after_save()
+            return HttpResponseRedirect('/')
+        handle = views.PrivateResponseMiddleware(respond)
+        with (patch.object(authored, 'config', return_value={'backup': 'fixture'}),
+              patch.object(authored, 'backup', side_effect=OSError('full')),
+              patch.object(views.messages, 'warning') as warning, self.assertLogs(authored.__name__)):
+            self.assertEqual(handle(RequestFactory().post('/')).status_code, 302)
+            handle(self.request())
+        warning.assert_called_once()
+        self.assertIn('Sicherung ist fehlgeschlagen', warning.call_args.args[1])
+        self.assertFalse(authored.backup_failed.get())
+
+    def test_commit_disconnect_requires_exact_confirmation_and_never_retries(self):
+        from contextlib import contextmanager
+        from django.db import DatabaseError
+        from unittest.mock import Mock
+        from . import authored
+
+        @contextmanager
+        def disconnected(**kwargs):
+            yield
+            raise DatabaseError('commit interrupted')
+
+        db = Mock()
+        from contextlib import nullcontext
+        db.cursor.return_value = nullcontext()
+        journal = authored.Journal('reviews')
+        store = SimpleNamespace(backend=journal)
+        with (patch.object(authored, 'connections', {'workbench': db}),
+              patch.object(authored, 'settings', DATABASES={'workbench': {'ENGINE': 'postgresql'}}),
+              patch.object(authored, '_lock_projection'),
+              patch.object(authored.transaction, 'atomic', disconnected),
+              patch.object(authored, 'backup_after_save') as backup,
+              patch.object(journal, 'read', side_effect=[b'old', b'old-new-more'])):
+            journal.expected = b'old-new'
+            with self.assertRaises(DatabaseError), authored.stable_projection(store):
+                pass
+            backup.assert_not_called()
+            with authored.stable_projection(store):
+                pass
+            backup.assert_called_once()
+            self.assertEqual(db.close.call_count, 2)
+
     def test_caption_origin_must_be_an_explicitly_linked_crop(self):
         passage = {'key': 'cap', 'payload': {'method': 'caption'}, 'page': None}
         crop = {'key': 'figure', 'captions': [{'key': 'cap'}]}
@@ -54,78 +109,85 @@ class WorkbenchNavigationTests(SimpleTestCase):
                 workbench._comparison(self.request({'passage': 'cap', 'from_crop': 'figure'}))
 
 
-class BulkVisualReviewTests(SimpleTestCase):
+class VisualSuggestionTests(SimpleTestCase):
     def setUp(self):
         from unittest.mock import Mock
         self.store = Mock()
-        self.photo = {'key': 'photo'}
-        self.hits = [{'key': key, 'page': {'key': 'page'}} for key in
-                     ('anchor', 'second', 'unsure', 'dismiss', 'keep', 'changed')]
+        self.photo = {'key': 'photo', 'payload': {'metadata': {
+            'master_relative_path': 'photo.tif', 'inventory': 'TFA-1'}}}
+        self.hits = [{'key': key, 'page': {'key': 'page'}, 'distance': 0.1, 'payload': {'page_key': key}}
+                     for key in ('anchor', 'second', 'unsure', 'selected', 'alternative', 'changed', 'rejected')]
+        self.statuses = {'anchor': 'accepted', 'second': 'accepted', 'unsure': 'unsure', 'rejected': 'rejected'}
+
         def match(photo, hit):
-            status = {'anchor': 'accepted', 'second': 'accepted', 'unsure': 'unsure'}.get(hit['key'])
-            return {'binding': hit['key'] + '-binding', 'revision': int(bool(status)),
-                    'stale': hit['key'] == 'changed', 'current': {'status': status} if status else None}
+            status = self.statuses.get(hit['key'])
+            stale = hit['key'] == 'changed'
+            return {'binding': hit['key'] + '-binding', 'revision': int(bool(status) or stale),
+                    'stale': stale, 'current': {'status': status} if status else None}
+
         self.store.match.side_effect = match
-        search = patch.object(workbench.search, 'visual_neighbors', side_effect=lambda key: [dict(h) for h in self.hits])
-        search.start()
-        self.addCleanup(search.stop)
 
-    def form(self, targets):
-        return RequestFactory().post('/pruefen/speichern/', {
-            'crop': 'anchor', 'binding': 'anchor-binding', 'revision': '1', 'target': targets,
-        }).POST
-
-    def test_only_checked_open_hits_are_dismissed(self):
+    def comparison(self, selected='selected'):
         from . import visual_review
-        hits = visual_review.shortlist(self.photo, self.store)
-        self.assertEqual([h['key'] for h in hits if h.get('dismissible')], ['dismiss', 'keep'])
-        count = visual_review.dismiss_selected(self.photo, self.store, self.form(['dismiss-binding']), 'staff')
-        self.assertEqual(count, 1)
-        args, kwargs = self.store.dismiss_matches.call_args
-        self.assertEqual([h['key'] for h in args[1]], ['dismiss'])
-        self.assertEqual(kwargs['expected_bindings'], {'dismiss': 'dismiss-binding'})
-        self.assertEqual(kwargs['confirmed'][0]['key'], 'anchor')
 
-    def test_bulk_rejects_protected_or_obsolete_selections_before_writing(self):
-        from . import visual_review
-        from .workbench_reviews import ReviewConflict
-        for binding in ('second-binding', 'unsure-binding', 'changed-binding', 'missing-binding'):
-            with self.subTest(binding=binding), self.assertRaises(ReviewConflict):
-                visual_review.dismiss_selected(self.photo, self.store, self.form(['dismiss-binding', binding]), 'staff')
-        self.store.dismiss_matches.assert_not_called()
+        request = RequestFactory().get('/pruefen/', {'photo': 'photo', 'crop': selected})
+        crop = {'key': selected, 'payload': {'page_key': selected}}
+        with (patch.object(workbench.search, 'get_photo', return_value=self.photo),
+              patch.object(workbench.search, 'get_crop', return_value=crop),
+              patch.object(workbench.search, 'visual_neighbors', return_value=[dict(hit) for hit in self.hits]),
+              patch.object(visual_review, 'captions_for_photo', return_value=[]),
+              patch.object(workbench.reviews, 'configured_store', return_value=self.store),
+              patch.object(workbench.reviews, 'crop_review', return_value={})):
+            return workbench._comparison(request)
 
-    def test_retained_confirmation_is_rechecked_and_locked_until_save(self):
-        from contextlib import contextmanager
-        from . import visual_review
-        from .workbench_reviews import ReviewConflict
-        held = []
-        @contextmanager
-        def case_lock():
-            held.append(True)
-            try:
-                yield ['locked case']
-            finally:
-                held.pop()
-        hits = [{'key': 'anchor', 'binding': 'anchor-binding', 'revision': 0, 'status': 'accepted'},
-                {'key': 'dismiss', 'binding': 'dismiss-binding', 'dismissible': True}]
-        data = self.form(['dismiss-binding']).copy()
-        data.update({'revision': '0', 'case_revision': '2'})
-        def save(*args, **kwargs):
-            self.assertTrue(held)
-        self.store.dismiss_matches.side_effect = save
-        with patch.object(visual_review, 'shortlist', return_value=hits), \
-                patch.object(visual_review, 'locked_cases', case_lock), \
-                patch.object(visual_review.search, 'get_crop', return_value=hits[0]), \
-                patch.object(visual_review, 'prior_review') as prior:
-            for status, revision in [('rejected', 3), ('accepted', 4)]:
-                prior.return_value = {'reproduction': {'review': status, 'revision': revision}}
-                with self.assertRaises(ReviewConflict):
-                    visual_review.dismiss_selected(self.photo, self.store, data, 'staff')
-            self.store.dismiss_matches.assert_not_called()
-            prior.return_value = {'reproduction': {'review': 'accepted', 'revision': 2}}
-            visual_review.dismiss_selected(self.photo, self.store, data, 'staff')
-            self.store.dismiss_matches.assert_called_once()
-            self.assertFalse(held)
+    def test_open_alternatives_can_be_hidden_without_changing_review_state_or_rank(self):
+        from django.template.loader import render_to_string
+
+        context = self.comparison()
+        self.assertEqual([hit['key'] for hit in context['active_hits']],
+                         ['anchor', 'second', 'unsure', 'selected', 'changed'])
+        self.assertEqual([(hit['key'], hit['rank']) for hit in context['open_hits']], [('alternative', 5)])
+        self.assertEqual([hit['key'] for hit in context['rejected_hits']], ['rejected'])
+        self.assertEqual(context['selected_hit']['rank'], 4)
+        html = render_to_string('research_web/workbench_compare.html', context)
+        self.assertIn('<details class="wb-suggestions" open>', html)
+        self.assertIn('Weitere Vorschläge ausblenden', html)
+        self.assertIn('Weitere Vorschläge einblenden (1)', html)
+        self.assertNotIn('name="target"', html)
+        self.assertNotIn('value="dismiss"', html)
+        self.store.save_match.assert_not_called()
+
+    def test_twenty_one_alternatives_remain_available_for_a_second_reprint(self):
+        self.hits = [self.hits[0]] + [dict(self.hits[1], key=f'other-{i}') for i in range(21)]
+        context = self.comparison('anchor')
+        self.assertEqual(len(context['open_hits']), 21)
+        self.assertEqual([hit['key'] for hit in context['active_hits']], ['anchor'])
+        self.assertEqual(context['rejected_hits'], [])
+        self.assertTrue(all(hit['url'] for hit in context['open_hits']))
+        self.store.save_match.assert_not_called()
+        self.statuses['other-20'] = 'accepted'
+        context = self.comparison('other-20')
+        self.assertEqual([hit['key'] for hit in context['active_hits']], ['anchor', 'other-20'])
+        self.assertEqual(len(context['open_hits']), 20)
+
+    def test_open_alternatives_stay_in_rank_order_without_a_confirmed_match(self):
+        self.statuses.update(anchor='unsure', second='unsure')
+        context = self.comparison()
+        self.assertEqual(context['open_hits'], [])
+        self.assertEqual([hit['key'] for hit in context['active_hits']],
+                         ['anchor', 'second', 'unsure', 'selected', 'alternative', 'changed'])
+
+    def test_obsolete_bulk_post_returns_to_comparison_before_opening_store(self):
+        request = RequestFactory().post('/pruefen/speichern/', {
+            'action': 'dismiss', 'photo': 'photo', 'crop': 'anchor', 'target': ['alternative-binding'],
+        })
+        request.user = SimpleNamespace(is_authenticated=True, is_staff=True)
+        with (patch.object(workbench, 'shell_context', return_value={'workbench_enabled': True}),
+              patch.object(workbench.reviews, 'configured_store') as configured_store):
+            response = workbench.save_review(request)
+        self.assertEqual(response.status_code, 409)
+        self.assertContains(response, 'offene Vorschläge ausblenden', status_code=409)
+        configured_store.assert_not_called()
 
 
 class BaselineDecisionTests(SimpleTestCase):
@@ -236,6 +298,33 @@ class BaselineDecisionTests(SimpleTestCase):
         return dict(data, status='bearbeitet', citation='Ausgabe A, PDF-Blatt 3, Foto unten links',
                     role='caption', reading='Am Werk')
 
+    def test_failed_write_preserves_caption_note_and_citation_without_claiming_success(self):
+        from django.db import DatabaseError
+        from .workbench_reviews import ReviewStore
+        self.caption_fixture()
+        data = dict(self.caption_data(), finding='Testentwurf', citation='Blatt drei')
+        with patch.object(ReviewStore, 'save_baseline', side_effect=DatabaseError('test disconnect')):
+            response = self.baseline.decision(self.request(data), 1)
+        for text in ('Am Werk', 'Testentwurf', 'Blatt drei', 'nicht bestätigt'):
+            self.assertContains(response, text, status_code=503)
+
+    def test_missing_passages_do_not_hide_current_captions(self):
+        from archive_research.workbench_inputs import _key
+        from . import caption_review
+        crop, line = self.caption_fixture()
+        store = caption_review.configured_store()
+        for i in range(11):
+            cid = f'{i:02d}'
+            line['payload']['caption_id'] = cid
+            line['key'] = _key('wf-sender', 'passage', 'caption', 'leaf', cid)
+            store.save_line(crop, line, binding=store.line(crop, line)['binding'], relationship_revision=0,
+                            transcription_revision=0, role='caption', text=f'Werk {i}', author='Editor')
+        present = dict(line, page=crop['page'], digest='f'*64)
+        with patch.object(caption_review.search, 'get_passage',
+                          side_effect=lambda key: present if key == present['key'] else None):
+            hits = caption_review.enrichment_hits('Werk', caption_review.configured_store())
+        self.assertEqual([hit['text'] for hit in hits], ['Werk 10'])
+
     def test_caption_comparison_reopens_shared_reading_and_keeps_raw_ocr(self):
         from .caption_review import configured_store
         crop, line = self.caption_fixture()
@@ -320,6 +409,8 @@ class BaselineDecisionTests(SimpleTestCase):
                             access_sha256='b' * 64)
             photos[inventory] = dict(key=key, payload={'metadata': metadata}, digest='f' * 64)
         photo_by_key = {photo['key']: photo for photo in photos.values()}
+        self.enterContext(patch.object(archive_search, '_inventory_photos', side_effect=lambda term, number: {
+            photo['key']: photo for inventory, photo in photos.items() if inventory.casefold() == term}))
         self.enterContext(patch.object(archive_search.search, 'get_photo',
                                      side_effect=lambda key, **kwargs: photo_by_key.get(key)))
         self.enterContext(patch.object(archive_search.search, 'get_passage',
@@ -431,10 +522,10 @@ class BaselineDecisionTests(SimpleTestCase):
         self.assertContains(self.baseline.current_tests(self.request()), 'Ausstehend (1)')
         self.assertContains(self.baseline.decision(self.request(), 1), 'Im Werk')
         self.case['source'] = '/archive/units/wf-sender/masters/other.pdf'
-        self.assertEqual(self.baseline.decision(self.request(data), 1).status_code, 503)
+        self.assertContains(self.baseline.decision(self.request(data), 1), data['reading'], status_code=409)
         self.case['source'] = '/archive/units/wf-sender/masters/demo.pdf'
         crop['captions'].clear()
-        self.assertEqual(self.baseline.decision(self.request(data), 1).status_code, 503)
+        self.assertContains(self.baseline.decision(self.request(data), 1), data['reading'], status_code=409)
         self.assertEqual(before, store.path.read_bytes())
 
     def test_caption_concurrent_edit_after_form_validation_preserves_both_revisions(self):
@@ -513,7 +604,7 @@ class BaselineDecisionTests(SimpleTestCase):
         self.assertEqual(self.baseline.decision(self.request(data), 1).status_code, 409)
         target['proposal'] = data['reading']
         image.write_bytes(b'different source')
-        self.assertEqual(self.baseline.decision(self.request(data), 1).status_code, 503)
+        self.assertContains(self.baseline.decision(self.request(data), 1), data['reading'], status_code=409)
         self.assertFalse(configured_store().path.exists())
 
     def test_comparison_detail_requires_current_source_staff_and_valid_slot(self):

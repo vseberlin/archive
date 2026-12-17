@@ -68,9 +68,9 @@ def comparison_views(case, evidence, *, verify_source=False):
         else:
             record = _reference(view)
             if kind == 'leaf':
-                original = _media_url('leaf-original', view['key']) + '#page=' + str(record['payload']['source']['page'])
+                original = _media_url('leaf-original', view['key'], record.get('digest')) + '#page=' + str(record['payload']['source']['page'])
             else:
-                image = _media_url(kind, view['key'])
+                image = _media_url(kind, view['key'], record.get('digest'))
                 original = image if kind == 'photo' else _url(
                     'workbench_compare', **{'crop' if kind == 'crop' else 'passage': view['key']})
         views.append(dict(label=view['label'], url=image, original=original))

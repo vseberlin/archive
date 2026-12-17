@@ -1,2 +1,2 @@
 {% extends 'research_web/base.html' %}{% block title %}Prüfung offen{% endblock %}
-{% block content %}<section class="wb-message" role="alert"><h1>Prüfung nicht gespeichert</h1><p>{{ problem }}</p>{% if draft %}<h2>Ihre Eingabe</h2><p>{{ draft }}</p>{% endif %}<a href="{{ back }}">Aktuellen Vergleich öffnen</a></section>{% endblock %}
+{% block content %}<section class="wb-message" role="alert"><h1>Speicherung nicht bestätigt</h1><p>{{ problem }}</p>{% if draft %}<h2>Ihre Eingabe</h2><div class="ocr-text">{{ draft }}</div>{% endif %}<a href="{{ back }}">Aktuellen Stand öffnen</a></section>{% endblock %}

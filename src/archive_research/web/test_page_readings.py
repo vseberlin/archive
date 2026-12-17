@@ -104,6 +104,54 @@ class PageReadingTests(SimpleTestCase):
         self.assertEqual(self.store.page_reading(dict(changed, source=dict(self.src, page=4)))['revision'], 0)
         self.assertFalse(self.store.find_transcriptions('Zwei'))
 
+    def test_stale_pages_do_not_consume_the_twenty_visible_places(self):
+        pages = {}
+        for page in range(1, 23):
+            key = f'aeb:extract.ocr:["{page}"]'
+            evidence = dict(self.evidence, key=key, source=dict(self.src, page=page),
+                            inputs=[dict(key=key, digest='a'*64)])
+            self.store.save_page_reading(evidence, binding=self.store.page_reading(evidence)['binding'],
+                                         revision=0, text=f'Lesung {page}', author='Tester')
+            pages[key] = dict(evidence=deepcopy(evidence), filename='a.pdf')
+            if page <= 20:
+                pages[key]['evidence']['inputs'][0]['digest'] = 'b'*64
+        with (patch.object(archive_search.baseline, '_assignments', return_value=[]),
+              patch.object(pg, 'comparison', side_effect=pages.__getitem__)):
+            hits = archive_search.readings(None, 'Lesung', 'aeb', store=self.store)
+        self.assertEqual([hit['text'] for hit in hits], ['Lesung 21', 'Lesung 22'])
+
+    def test_changed_ocr_requires_confirmation_and_identical_physical_scan(self):
+        first = self.save()
+        changed = dict(self.evidence, inputs=[dict(key=self.row['key'], digest='c'*64)])
+        state = self.store.page_reading(changed)
+        self.assertTrue(state['can_reuse'])
+        def carry(evidence, confirm):
+            return self.store.save_page_reading(evidence, binding=self.store.page_reading(evidence)['binding'],
+                                                revision=1, text='März', author='Editor', confirm_scan=confirm)
+        with self.assertRaises(ReviewConflict):
+            carry(changed, False)
+        replaced = dict(changed, source=dict(self.src, sha256='d'*64))
+        self.assertFalse(self.store.page_reading(replaced)['can_reuse'])
+        with self.assertRaises(ReviewConflict):
+            carry(replaced, True)
+        saved = carry(changed, True)
+        self.assertEqual(saved['revision'], 2)
+        self.assertEqual(saved['history'][0], first['current'])
+        self.assertEqual(saved['current']['evidence'], changed)
+
+    def test_second_producer_changes_between_scan_and_save_preserve_draft(self):
+        other = dict(self.row, key='aeb:extract.prior_ocr:["b"]', kind='extract.prior_ocr', digest='c'*64)
+        request = RequestFactory().post('/', dict(binding=self.state['binding'], revision=0, text='Entwurf'))
+        request.user = SimpleNamespace(is_staff=True, is_authenticated=True, get_username=lambda:'reviewer')
+        with (patch.object(rv.caption_review, 'configured_store', return_value=self.store),
+              patch.object(rv, '_excerpts', return_value=[]), patch.object(rv, '_scan'),
+              patch.object(pg, 'comparison', return_value=self.detail),
+              patch.object(pg, 'record', return_value=self.row),
+              patch.object(pg, 'siblings', return_value=[self.row, other])):
+            response = rv._detail(request, self.row['key'])
+        self.assertContains(response, 'Entwurf', status_code=409)
+        self.assertFalse(self.store.path.exists())
+
     def test_only_latest_bound_page_is_searchable(self):
         self.save()
         with (patch.object(archive_search.caption_review, 'configured_store', return_value=self.store),

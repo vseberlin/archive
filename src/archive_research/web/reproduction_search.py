@@ -14,6 +14,7 @@ from archive_research.common import plain_file
 from archive_research.contracts import require
 from archive_research.workbench_dinov3_batch import BATCH_SPACE
 from archive_research.workbench_inputs import _stat_stamp
+from .vector_bindings import vector_is_current, vector_target_join
 from .views import operator
 from . import reproduction_evidence
 from .workbench import _media_url, _url, shell_context
@@ -51,36 +52,41 @@ def _sift(key, reverse, imports):
     return seed, [row for row, _ in sift.candidates(scores, rows, DEPTH)]
 
 
-def _dino(key, reverse):
+def _dino(key, reverse, *, alias='workbench'):
     """Rank distinct eligible views in the seed's installed DINOv3 space."""
     photo = ('tfa', 'photo', 'object_key')
     crop = ('wf-sender', 'newspaper-crop', 'region_key')
     source, target = (crop, photo) if reverse else (photo, crop)
-    with transaction.atomic(using='workbench'), connections['workbench'].cursor() as cur:
+    with transaction.atomic(using=alias), connections[alias].cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '30s'")
-        cur.execute("""
+        cur.execute(f"""
             WITH seed AS MATERIALIZED (
-                SELECT embedding, vector_space, payload#>>'{source,sha256}' AS master,
-                       payload#>>'{crop,member_sha256}' AS raster
-                FROM workbench.record
+                SELECT embedding, vector_space, payload#>>'{{source,sha256}}' AS master,
+                       payload#>>'{{crop,member_sha256}}' AS raster
+                FROM workbench.record {vector_target_join()}
                 WHERE unit=%s AND kind='embedding' AND payload->>'image_role'=%s
                   AND payload->>%s=%s AND vector_space=%s
                   AND embedding IS NOT NULL AND payload->>'compatibility'='compatible'
+                  AND {vector_is_current()}
                 ORDER BY record_key LIMIT 1
             ), ranked AS (
                 -- Older compatible receipts can repeat a view. Use the same
                 -- canonical record as the benchmark before limiting the list.
                 SELECT DISTINCT ON (view_key) r.payload->>%s AS view_key,
-                       r.payload#>>'{source,sha256}' AS photo_sha,
-                       r.payload#>>'{crop,member_sha256}' AS crop_sha,
-                       seed.master, seed.raster, r.embedding <=> seed.embedding AS distance
+                       r.payload#>>'{{source,sha256}}' AS photo_sha,
+                       r.payload#>>'{{crop,member_sha256}}' AS crop_sha,
+                       seed.master, seed.raster,
+                       CASE WHEN vector_dims(r.embedding) = vector_dims(seed.embedding)
+                            THEN r.embedding <=> seed.embedding END AS distance
                 FROM workbench.record r JOIN seed USING (vector_space)
+                {vector_target_join('r')}
                 WHERE r.unit=%s AND r.kind='embedding' AND r.payload->>'image_role'=%s
                   AND r.embedding IS NOT NULL AND r.payload->>'compatibility'='compatible'
+                  AND {vector_is_current('r')}
                 ORDER BY view_key, r.record_key
             )
             SELECT view_key, photo_sha, crop_sha, master, raster
-            FROM ranked ORDER BY distance, view_key LIMIT %s
+            FROM ranked WHERE distance IS NOT NULL ORDER BY distance, view_key LIMIT %s
         """, [*source, key, BATCH_SPACE, target[2], target[0], target[1], DEPTH])
         found = cur.fetchall()
     if not found:
@@ -121,7 +127,7 @@ def _bound_views(keys):
         require(digest, 'Missing source revision')
         kind = 'photo-thumb' if photo else 'crop'
         result[key] = dict(label=inventory if photo else page, title=title if photo else '',
-                           digest=digest.removeprefix('sha256:'),
+                           digest=digest.removeprefix('sha256:'), revision=rev,
                            access=(access or '').removeprefix('sha256:') if photo else '',
                            thumb=_media_url(kind, key) + '&revision=' + rev)
     return result
@@ -165,7 +171,8 @@ def _results(key, reverse):
         master, raster = (view, seed) if reverse else (seed, view)
         hit['evidence'] = reproduction_evidence.evidence(
             pairs, photo, crop, master['digest'], raster['digest'], reverse=reverse)
-        hit.update(view, compare=_url('workbench_compare', photo=photo, crop=crop))
+        hit.update(view, compare=_url('workbench_compare', photo=photo, crop=crop,
+                                       photo_revision=master.get('revision'), crop_revision=raster.get('revision')))
     return dict(seed=seed, hits=hits, reverse=reverse, missing=missing)
 
 

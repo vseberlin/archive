@@ -83,6 +83,11 @@ def read_csv(name: str) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    with path.open(encoding="utf-8") as handle:
+        return [json.loads(line) for line in handle if line.strip()]
+
+
 def base_inventory(value: str) -> str:
     return re.sub(r"_\d+$", "", value.strip().upper())
 

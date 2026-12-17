@@ -1,0 +1,66 @@
+{% for warning in warnings %}<p role="alert" class="notice">{{ warning }}</p>{% endfor %}
+<section class="card source">
+  {% if upload %}<img id="local-photo" alt="Gewähltes Foto">
+  {% elif image %}<a href="{{ image }}" target="_blank" rel="noopener"><img src="{{ image }}" alt="{{ record.title }}"></a>{% endif %}
+  <div>
+    {% if upload %}
+      <small>Lokale Datei · {{ upload.width }} × {{ upload.height }} Pixel</small>
+      <h2>Eigenes Foto</h2>
+      {% if note %}<p>Eigener Suchbegriff · {{ note }}</p>{% endif %}
+      <details><summary>Datei prüfen</summary>SHA-256 · {{ upload.sha256 }}</details>
+    {% else %}
+      <small>{{ record.unit }} · <a href="{{ record.url }}">{{ record.title }}</a></small>
+      <h2>{{ meta.title|default:record.filename }}</h2>
+      {% if meta.date_text or meta.places %}<p>{{ meta.date_text }} · {{ meta.places }}</p>{% endif %}
+      {% if meta.description %}<p class="ocr-text">{{ meta.description }}</p>{% endif %}
+      {% if description.page %}<p><a href="{{ description.page.url }}">{{ description.page.phrase }} · PDF-Seite prüfen</a></p>{% endif %}
+      {% if record.original %}<a href="{{ record.original }}">Quelle öffnen</a>{% endif %}
+      {% if compare %} · <a href="{{ compare }}">Foto und Ausschnitt prüfen</a>{% endif %}
+      <details><summary>Quelle und Stand</summary><small>{{ record.key }} · {% firstof record.revision_hash record.vector_revision %}</small></details>
+    {% endif %}
+    {% if readings %}
+      <details open><summary>Lesungen zur Quelle ({{ readings|length }})</summary>
+      {% for reading in readings %}
+        <small>{% if reading.correction %}Korrigiert · Stand {{ reading.correction }}{% else %}{% firstof reading.payload.method reading.label %} · ungeprüft{% endif %}
+        {% if reading.url %} · <a href="{{ reading.url }}">Fundstelle</a>{% endif %}</small>
+        <div class="ocr-text">{{ reading.text|truncatechars:640 }}</div>
+      {% endfor %}</details>
+    {% else %}<p class="muted">Keine lesbare OCR verfügbar.</p>{% endif %}
+  </div>
+</section>
+{% for pair in matches %}<p class="card"><a href="{{ pair.url }}">{{ pair.citation }} · {{ pair.label }}</a>
+  {% for line in pair.lines %}<br>{{ line.text }}{% endfor %}</p>{% endfor %}
+<p><a href="#pictures">Ähnliche Bilder ({{ images|length }}) ↓</a>{% if follow %} · <a href="#follow">Folgesuche zu {{ follow.phrase }} ↓</a>{% endif %}</p>
+<h2>Welche Spuren gehören zum Foto?</h2>
+<p>Eine Bestellung nennt den Auftraggeber. Eine Kennung im selben Text kann sich auf ein anderes Gerät beziehen. Ort, Personen und Gerät einzeln prüfen.</p>
+{% if follow %}
+<section class="card follow" id="follow">
+  <small>Einmalige Folgesuche · Zusammenhang offen</small>
+  <h2>{{ follow.origin.title }} → <a href="{{ follow.url }}">{{ follow.phrase }}</a></h2>
+  <a href="#origin">Zur Textstelle mit der Kennung ↓</a>
+  {% include 'research_web/intake_hits.html' with group=follow %}
+</section>
+{% endif %}
+{% for group in groups %}
+<section class="card">
+  <small>{{ group.role }}</small>
+  <h2><a href="{{ group.url }}">{{ group.phrase }}</a></h2>
+  {% if group.terms %}
+    <details><summary>Begriffe und Quellen</summary>
+      {% for term in group.terms.refs %}<div>{{ term.label }} · {{ term.name }} · {{ term.ref }}</div>{% endfor %}
+      {% for v in group.terms.variants %}<a href="{{ v.url }}">{{ v.word }}</a> · {{ v.sources|join:", " }}<br>{% endfor %}
+      {% if group.terms.ideas %}Weitere Suchideen · {% for v in group.terms.ideas %}<a href="{{ v.url }}">{{ v.word }}</a> {% endfor %}{% endif %}
+    </details>
+  {% endif %}
+  {% include 'research_web/intake_hits.html' %}
+</section>
+{% empty %}<p>Keine geeignete Textspur im Ausgangsmaterial. Welche Aufschrift lässt sich im Bild erkennen?</p>{% endfor %}
+{% if description.leads %}<details><summary>Alle Suchspuren der Beschreibung</summary>
+  {% for clue in description.leads %}<div>{{ clue.role }} · <a href="{{ clue.url }}">{{ clue.phrase }}</a></div>{% endfor %}
+</details>{% endif %}
+<h2 id="pictures">Ähnliche Bilder</h2>
+<p>Bis zu sechs Vergleichsbilder. Ähnlichkeit allein belegt weder dieselbe Person noch dasselbe Gerät.</p>
+<div class="gallery">
+  {% for hit in images %}{% include 'research_web/research_image.html' %}
+  {% empty %}<p>Keine Vergleichsbilder verfügbar.</p>{% endfor %}
+</div>

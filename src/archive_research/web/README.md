@@ -515,7 +515,20 @@ Run the read-only [retrieval health SQL](../../../tools/workbench-retrieval-heal
 with psql against the configured database. It checks import counts, vector
 dimensions, zero norms, exact-vector pairs and clipping-to-caption coverage.
 Use compatible non-null vector spaces for nearest-neighbour comparisons. Use
-current reviewed photo–crop pairs as relevance labels for Recall@k.
+current, individually confirmed photo–crop pairs as relevance labels for
+Recall@k. Keep unresolved reviews and historical bulk rejections out of the
+confirmed labels.
+
+After confirming a reprint, **Weitere Vorschläge ausblenden** collapses
+open alternatives on the current comparison page. Expand the list to check
+another possible reprint. The control writes no judgments. **Kein Abdruck**
+applies to the individual pair. Submitting a retired bulk form returns 409
+and a link back to the comparison. Earlier decisions remain readable.
+
+Entity aliases are search terms. New entity records omit them. When checking
+an older record, compare its evidence without the saved aliases and retain
+the entire original record when calculating the citation binding. A change
+to the source, review or cited revision still requires verification.
 
 The optional machine settings `workbench.visual_space` and `workbench.visual_limit`
 select the exact named vector space and number of visual candidates per photograph.
@@ -524,7 +537,196 @@ candidates. Both the photograph and the WF-Sender crops must have vectors in the
 selected space. Set the limit to a positive integer and restart the local workbench
 after changing either setting.
 
+For integration tests, use a disposable PostgreSQL instance with a test-only
+project and machine configuration. Create a fresh database named
+`archive_workbench_test_…` on its local socket, distinct from the project
+database, with the extensions above and an empty `workbench` schema. Set
+`ARCHIVE_WORKBENCH_TEST_DATABASE` to its name. Run
+`python -B -m unittest test_workbench_postgres` with `src` and `tests` on
+`PYTHONPATH` and `DJANGO_SETTINGS_MODULE=archive_research.web.settings`.
+The tests create and drop their fixture tables. They skip without a test
+database. The reading test uses two connections to exercise both lock orders,
+checks a changed secondary OCR input, then commits, backs up, reopens and
+retries the same correction before another refresh.
+
+## Offline vocabulary for Recherche
+
+The shared directory `<workbench.research_root>/vocabularies/` holds all
+five original ZIPs, `sources.json` and the derived `search-terms.json`.
+Move the directory together with the research area. The web application
+reads the index locally. It does not fetch files, send queries to providers
+or require another database. No vocabulary is installed per collection.
+
+Run the existing guarded web command with `manage workbench_vocabulary`
+to rebuild from local files. The command expects an existing directory.
+The source receipt maps each key below to its ZIP basename in `file`,
+the lowercase SHA-256 in `sha256`, the provider or URL in `source`,
+the acquisition date in `retained` and attribution and rights notes in
+`usage`. Retain the source archives with their notices. Verify a replacement
+before updating its receipt. A failed validation leaves the previous index
+available. Identical builds keep the existing file. Set
+`vocabulary_enabled = false` under `[workbench]` in the machine configuration
+and restart to disable hints without removing any files.
+
+| Key | Input and use |
+| --- | --- |
+| `iss` | Historical ISS workbook bundle with its internal `provenance.json`. Read selected keyword columns and explicit Synonym cells. Each term keeps its workbook, sheet and cell. |
+| `technik` | [Technikthesaurus](https://term.museum-digital.de/downloads#other-vocabularies-technikthesaurus) German JSON tags. |
+| `tags`, `places` | [museum-digital](https://term.museum-digital.de/downloads) German JSON terms and places. Only records marked `+` enter the index. GND identifiers are supplied cross-references. |
+| `open` | [OpenThesaurus](https://www.openthesaurus.de/about/download), Daniel Naber, LGPL 2.1 or later. Keep the text ZIP with LICENSE.txt. Suggest words from individual groups matching ISS or technical terms. |
+
+Use an ordinary whole-term search such as **Messgerät**. Click a suggested
+spelling to run the standard search with the current collection filter,
+including reviewed readings. The original list and local evidence prompt
+stay independent of the extra results. Word-part, quoted, operator and
+numbered searches bypass the vocabulary. The spelling hints for Meßgerät
+and Meßinstrument come from local rules.
+
+One extra query may show up to five results for at most three alternatives.
+Both labels must have a reciprocal, checked museum-digital synonym link,
+a single matching GND identifier and local or technical support on each
+side. At least one label must occur in the ISS sheets. Conflicting authority
+references, place matches and multiple OpenThesaurus groups prevent automatic
+expansion. Broader concepts and related processes never supply synonyms.
+No variant updates a citation, review, transcription or catalogue field.
+
+On 17 December 2026, 271 Django tests and three ISS reader tests passed.
+After excluding unlocated extraction bundles, 31 affected Django checks
+and the three reader tests passed again. A read-only comparison with hints
+enabled and disabled preserved the original results, order and evidence
+prompt in 20 searches. Eight searches displayed 38 additional leads.
+Review of the excerpts found 34 plausible uses and four inconclusive
+contexts. This selected sample cannot establish archive-wide precision.
+
+## Research leads from TFA descriptions
+
+Open a TFA catalogue record or its linked photograph in **Recherche**.
+**Suchspuren aus der Beschreibung** offers up to eight search terms.
+Expand **Vollständige Beschreibung und Quelle** for the unabridged text,
+record key and revision. The view reads the current description on every
+request. No extracted clue is saved or inserted into an evidence prompt.
+
+The local rules inspect the first 12,000 characters. They favour identifiers
+and short opening phrases, keep job roles and dates tied to explicit labels
+and also look for report titles, series and activities. Only ISS and
+Technikthesaurus entries can add technical terms from the opening phrase.
+Missing vocabulary files leave the text rules available. A term can still
+have another meaning. An orderer may be absent from the photograph, and
+a matching type code cannot identify an individual device.
+
+**Fotobestellung** shows the unit explicitly named as ordering the photo.
+Keep the printed Abt. or Bereich in the search. A separately labelled
+Abteilung can refer to the requester. The workplace shown may be different.
+**Findbuch** identifies a quoted historical label. Multiword labels use
+phrase search so a leading hyphen inside the label cannot exclude a word.
+If the opening already shows the same wording, the label appears once.
+A single word in later prose adds no new link. Uncertain readings remain
+in the full description. All suggestions follow the current record revision.
+
+Searches run on click across collections. A single explicit HF-Sender or
+WF-Sender citation with issue, year and page can also produce a direct link.
+The view checks the imported page key, PDF path and page number with one
+local lookup. Compare the printed page number and the image before citing it.
+No model call, external lookup, catalogue write or OCR update occurs.
+
+On 17 December 2026 the full web suite passed 281 tests. After the last
+parsing changes, 55 focused tests passed again. A read-only sample of 22
+TFA descriptions yielded 73 suggestions. Each phrase was present in the
+description and the panel retained its record key and revision. The sample
+helped tune the rules and cannot establish accuracy. Six of ten selected
+search links found the literal phrase in at least one other result. The
+remaining four produced no additional verbatim match. A short code composed
+of single characters timed out in testing. The link now keeps a printed
+manufacturer when present and skips the bare code. Manual searches retain
+their existing timeout.
+
+## Local photo intake
+
+Open **Fotorecherche vorbereiten** from Start or Recherche. Select a TFA
+photograph by title or number, choose **Fall vorbereiten** on an indexed
+image, or supply a single JPEG or PNG and an optional literal phrase.
+The preparation runs while the tab remains open. Other workbench pages
+remain available. Only one preparation runs at a time. Reloading an archive
+case reads the current sources again. A new file must be selected again.
+
+The local review view uses a read-only database snapshot. It shows the
+source, available OCR, up to six similar images and current TFA pair
+judgments where applicable. Open the comparison to review a proposed
+reproduction. A person or department in an order can lead to related
+records without identifying the person or equipment in the photograph.
+
+The workbench tries up to three distinct quoted searches in source order,
+starting with an optional operator phrase. It checks the current corrected
+readings, filters for literal occurrences, displays up to three additional
+sources per phrase and offers vocabulary links. A single further search
+can use a different code from a displayed passage. It links back to that
+passage. Repeated pages and returns to the starting photo are suppressed.
+Results are suggestions. OCR can mix columns or separate words at line
+breaks. Check the linked scan. A timeout is shown separately from an empty
+result. No catalogue edit, new review record or language model call occurs.
+
+The optional picker needs absolute paths in the launching environment.
+Set `ARCHIVE_INTAKE_PYTHON` to the existing offline image environment's
+Python and `ARCHIVE_INTAKE_RUNNER` to its DINOv3 runner ZIP. Only the
+checksum-verified safetensors data is loaded from that bundle. Without
+both settings the archive search remains available. The approved local
+exception accepts a raw body up to 16 MiB and a single frame up to 32 MP.
+The processor uses stdin, German Tesseract and the installed CPU encoder.
+It composites transparency on white. The workbench keeps the file and
+query vector in memory and never adds either to the collection or index.
+The separate prepared Bildrecherche reports keep their original bindings.
+
+### Intake verification on 17 December 2026
+
+The development checkout passed 299 Django tests in an isolated synthetic
+runtime and five image processor tests in the offline image environment.
+Three reference images reproduced the stored DINOv3 query vectors to six
+decimal places of cosine similarity. Browser checks covered login, progress,
+a second request during preparation, a local PNG, the source photograph,
+the follow-up excerpt, six comparison images and a narrow mobile viewport.
+
+Ten catalogue photographs were selected in deterministic order after
+excluding known pilot and comparison records. All ten cases opened twice
+with six visual candidates each. Nine yielded additional literal text hits.
+Six had useful catalogue comparisons by subject or series on inspection.
+One follow-up reached the statement timeout and the primary results
+remained available. The final pass suppressed a redundant search for a
+result's own inventory number. First-pass median preparation took 7.5
+seconds. This small exercise measured machine work only. It established
+neither recognition time nor an archive-wide identification rate.
+
 ## M2 workbench test results
+
+### M2.1 verification
+
+On 17 December 2026 the full Django web suite passed 262 tests, the
+selected Python suites passed 132, and the isolated PostgreSQL suite
+passed all six. Six additional peer-review regressions passed, including
+the replacement-crop case on PostgreSQL. These checks overlap in coverage.
+
+The PostgreSQL rehearsal verified both import/save orderings, the saved
+revision after reconnecting and the unchanged revision after an identical
+retry. A separate disposable rehearsal reopened a cited finding from a
+second record after a spelling was added. Revising it to an open question
+removed the superseded claim from search and the local evidence prompt.
+
+The following measurements used a temporary PostgreSQL 17 instance and
+synthetic photo–clipping decisions. Each column gives the median of three
+trials at each starting size. The read includes reconstruction of the review
+history. The save includes the synchronous backup, timed separately. The
+other two streams held minimal fixtures. No timings include rendering,
+human input or recognition.
+
+| Starting decisions | Read | Save including backup | Backup alone |
+| ---: | ---: | ---: | ---: |
+| 100 | 13 ms | 172 ms | 140 ms |
+| 1,000 | 125 ms | 440 ms | 174 ms |
+| 5,000 | 642 ms | 1,736 ms | 411 ms |
+
+The save still rereads and validates the history. Keep backups enabled and
+profile that work before increasing the review volume.
+
+### Earlier M2 verification
 
 On 17 December 2026, all 137 focused tests passed against the release source.
 Django reported no system check issues. This run covered the modules below.

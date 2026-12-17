@@ -1,4 +1,5 @@
 """Small, read-only joins across the imported collections and current review history."""
+from itertools import chain
 import json
 from pathlib import PurePosixPath
 import re
@@ -11,6 +12,7 @@ from . import baseline, caption_review, workbench_search as search
 from .archive_neighbors import get_vector
 from .inventory import photo_number
 from . import page_readings
+from .vector_bindings import vector_is_current, vector_target_join
 from .workbench import _media_url, _url
 
 LABELS = {'catalogue.objects': 'Katalog', 'extract.catalogue_paths': 'Findmittel',
@@ -20,6 +22,7 @@ LABELS = {'catalogue.objects': 'Katalog', 'extract.catalogue_paths': 'Findmittel
           'passage': 'Textstelle', 'embedding': 'Bild', 'extract.faces': 'Gesichtsanalyse',
           'extract.face-regions': 'Gesichtsregionen'}
 FIELDS = 'unit, kind, record_key AS key, search_text AS text, payload::text'
+IMAGE_FIELDS = FIELDS + ', content_sha256 AS vector_revision, target_revision'
 
 
 def coverage():
@@ -50,14 +53,8 @@ def lookup(key):
     return rows[0] if rows else None
 
 
-def text_hits(query, unit='', limit=40):
-    """Rank across units. Keep repeated representations from crowding out other collections."""
-    number = photo_number(query)
-    term = f'"TFA-{number}" OR "{number}"' if number else query
-    identifier = bool(re.fullmatch(r'[\w.-]+[-:]\d[\w.-]*', query))
-    if identifier and not number:
-        term = '"' + query + '"'
-    rows = search._rows('workbench', """
+def _ranked_text_rows(term, unit, limit):
+    return search._rows('workbench', """
         WITH term AS (SELECT websearch_to_tsquery('german', %s) AS q),
         ranked AS (
             SELECT unit, kind, record_key, ts_rank_cd(to_tsvector('german',search_text),q,32) AS score
@@ -74,7 +71,47 @@ def text_hits(query, unit='', limit=40):
         CROSS JOIN LATERAL (
           SELECT * FROM workbench.record WHERE (unit,kind,record_key)=(hit.unit,hit.kind,hit.record_key) LIMIT 1
         ) AS r ORDER BY hit.n, hit.score DESC, r.unit, r.record_key
-    """, [term, unit, unit, limit * 2])
+    """, [term, unit, unit, limit])
+
+
+def can_search_part(query):
+    return 4 <= len(query) <= 40 and query.isalpha()
+
+
+def _compound_rows(query, unit, limit):
+    if not can_search_part(query):
+        return
+    # The catalogue title has a trigram index for matching within a word.
+    yield from search._rows('workbench', f"""
+        SELECT {FIELDS} FROM workbench.record
+        WHERE kind='catalogue.objects' AND (%s='' OR unit=%s)
+          AND payload->'metadata'->>'title' ILIKE %s
+        ORDER BY unit, record_key LIMIT %s
+    """, [unit, unit, f'%{query}%', limit])
+
+
+def text_hits(query, unit='', limit=40, *, word_part=False):
+    """Rank across units. Keep repeated representations from crowding out other collections."""
+    if limit <= 0:
+        return []
+    number = photo_number(query)
+    term = f'"TFA-{number}" OR "{number}"' if number else query
+    identifier = bool(re.fullmatch(r'[\w.-]+[-:]\d[\w.-]*', query))
+    if identifier and not number:
+        term = '"' + query + '"'
+    if word_part:
+        # Only the title has a trigram index. Search OCR literally on explicit
+        # request, within the research view's existing statement timeout.
+        if not can_search_part(query):
+            return []
+        rows = search._rows('workbench', f"""
+            SELECT {FIELDS} FROM workbench.record
+            WHERE (starts_with(kind,'extract.') OR kind IN ('passage','catalogue.objects'))
+              AND (%s='' OR unit=%s) AND search_text ILIKE %s
+            ORDER BY unit,kind,record_key LIMIT %s
+        """, [unit, unit, f'%{query}%', limit * 2])
+    else:
+        rows = _ranked_text_rows(term, unit, limit * 2)
     if identifier or number:
         inventory = 'TFA-' + number if number else query
         exact = search._rows('workbench', f"""
@@ -95,7 +132,7 @@ def text_hits(query, unit='', limit=40):
         """, [[unit] if unit else sorted(UNIT_FOLDERS), inventory, query, unit, unit, inventory, query])
         rows = exact + rows
     seen, hits = set(), []
-    for row in rows:
+    for row in chain(rows, () if word_part else _compound_rows(query, unit, limit * 2)):
         identity = row['key']
         if row['kind'] == 'extract.paddle':
             # Model messages remain available in the raw extract and at review.
@@ -112,7 +149,9 @@ def text_hits(query, unit='', limit=40):
         if identity not in seen:
             hits.append(describe(row, query))
             seen.add(identity)
-    return hits[:limit]
+            if len(hits) == limit:
+                break
+    return hits
 
 
 def source_of(row):
@@ -148,12 +187,13 @@ def describe(row, query=''):
     elif kind == 'passage' and unit == 'wf-sender':
         row['original'] = _url('workbench_compare', passage=key)
     elif kind == 'embedding':
-        row.update(thumb=_media_url('archive-thumb', key), image=_media_url('archive-image', key),
+        row.update(thumb=_media_url('archive-thumb', key, row.get('vector_revision')),
+                   image=_media_url('archive-image', key, row.get('vector_revision')),
                    similar=_url('archive_research', bild=key))
         if unit == 'tfa' and p.get('object_key'):
             row['original'] = _url('workbench_catalogue', unit=unit, record=p['object_key'])
         elif unit == 'wf-sender' and p.get('region_key'):
-            row['original'] = _url('workbench_compare', crop=p['region_key'])
+            row['original'] = _url('workbench_compare', crop=p['region_key'], crop_revision=row.get('target_revision'))
     else:
         row['original'] = _url('workbench_extracts', unit=unit, key=key)
         if kind in page_readings.KINDS:
@@ -163,7 +203,8 @@ def describe(row, query=''):
 
 def gallery(unit, after=''):
     rows = search._rows('workbench', f"""
-        SELECT {FIELDS} FROM workbench.record WHERE unit=%s AND kind='embedding'
+        SELECT {IMAGE_FIELDS} FROM workbench.record {vector_target_join()}
+        WHERE unit=%s AND kind='embedding' AND {vector_is_current()}
         AND embedding IS NOT NULL AND record_key>%s AND payload->>'method'='dinov3'
         AND payload->>'compatibility'='compatible' ORDER BY record_key LIMIT 13
     """, [unit, after])
@@ -181,7 +222,8 @@ def related_images(row):
         if not source.get('sha256'):
             return []
         rows = search._rows('workbench', f"""
-            SELECT {FIELDS} FROM workbench.record WHERE unit=%s AND kind='embedding'
+            SELECT {IMAGE_FIELDS} FROM workbench.record {vector_target_join()}
+            WHERE unit=%s AND kind='embedding' AND {vector_is_current()}
               AND embedding IS NOT NULL AND payload->>'compatibility'='compatible'
               AND payload->>'projection'='dinov3-batch'
               AND ((payload->'source'->>'sha256'=%s AND payload->'source'->>'path'=%s
@@ -194,13 +236,15 @@ def related_images(row):
     if not keys:
         return []
     rows = search._rows('workbench', f"""
-        SELECT {FIELDS} FROM workbench.record WHERE unit=%s AND kind='embedding'
+        SELECT {IMAGE_FIELDS} FROM workbench.record {vector_target_join()}
+        WHERE unit=%s AND kind='embedding' AND {vector_is_current()}
           AND embedding IS NOT NULL AND payload->>'compatibility'='compatible'
           AND record_key=ANY(%s) ORDER BY record_key LIMIT 12
     """, [unit, [_key(unit, 'embedding', 'dinov3-batch', k) for k in keys]])
     if unit == 'tfa' and not rows:
         rows = search._rows('workbench', f"""
-            SELECT {FIELDS} FROM workbench.record WHERE unit='tfa' AND kind='embedding'
+            SELECT {IMAGE_FIELDS} FROM workbench.record {vector_target_join()}
+            WHERE unit='tfa' AND kind='embedding' AND {vector_is_current()}
             AND embedding IS NOT NULL AND payload->>'compatibility'='compatible'
             AND payload->>'object_key'=%s AND payload->>'image_role'='photo'
             ORDER BY (payload->>'method'='dinov3') DESC, record_key LIMIT 1
@@ -225,8 +269,23 @@ def _caption_evidence(store, photo, crop, key):
     revision = '&revision=' + passage['digest']
     return dict(key=key, text=saved.get('text', passage['text']), original=passage['text'],
                 relationship=_revision(relation), transcription=_revision(saved) if saved else None,
-                comparison=_url('workbench_compare', photo=photo['key'], crop=crop['key'], line=key) + '#line-review',
+                comparison=_url('workbench_compare', photo=photo['key'], crop=crop['key'], line=key,
+                                photo_revision=photo.get('digest'), crop_revision=crop.get('digest')) + '#line-review',
                 detail=_media_url('line', key) + revision, scan=_media_url('passage-page', key) + revision)
+
+
+def _inventory_photos(term, number):
+    # The normalized number also matches grouped digits in older catalogue rows.
+    space = '[ \u00a0]?'
+    pattern = (f'^(tfa[- ]?)?{number[:2]}{space}{number[2:4]}{space}{number[4:]}$'
+               if number else None)
+    rows = search._rows('workbench', f"""
+        SELECT record_key AS key, payload::text, content_sha256 AS digest
+        FROM workbench.record WHERE {search.PHOTO_FILTER}
+          AND (lower(payload->'metadata'->>'inventory')=ANY(%s)
+               OR lower(payload->'metadata'->>'inventory') ~ %s)
+    """, [[term, 'tfa-' + term], pattern])
+    return {row['key']: row for row in rows}
 
 
 def photo_matches(query, unit, store, *, record_key=''):
@@ -236,23 +295,24 @@ def photo_matches(query, unit, store, *, record_key=''):
     term = query.strip().casefold()
     number = photo_number(term)
     inventory_query = number or re.fullmatch(r'(?:tfa[- ]?[0-9]+|[0-9]{6,})(?:-[0-9]+)*', term)
+    inventory_photos = None
     hits = []
     for candidate, captions in store.reviewed_pairs():
         photo_key, crop_key = candidate['keys']
         endpoint = record_key in (photo_key, crop_key)
         note_hit = bool(term and term in candidate.get('reason', '').casefold())
         caption_hit = record_key in captions or (term and any(term in text.casefold() for text in captions.values()))
-        if not (endpoint or note_hit or inventory_query or caption_hit):
+        if inventory_query and inventory_photos is None:
+            inventory_photos = _inventory_photos(term, number)
+        photo = (inventory_photos or {}).get(photo_key)
+        by_number = photo is not None
+        if not (by_number or endpoint or note_hit or caption_hit):
             continue
-        photo = search.get_photo(photo_key)
+        if not by_number:
+            photo = search.get_photo(photo_key)
         if not photo or photo['key'] != photo_key:
             continue
         inventory = photo['payload']['metadata'].get('inventory') or ''
-        by_number = bool(inventory_query and (term == inventory.casefold()
-                         or (number and number == photo_number(inventory))
-                         or term == inventory.casefold().removeprefix('tfa-')))
-        if not (by_number or endpoint or note_hit or caption_hit):
-            continue
         crop = search.get_crop(crop_key)
         if not crop or crop['key'] != crop_key or not crop.get('page'):
             continue
@@ -274,7 +334,8 @@ def photo_matches(query, unit, store, *, record_key=''):
         if not (lines or by_number or note_hit or endpoint):
             continue
         source = crop['payload']['source']
-        pair = _url('workbench_compare', photo=photo_key, crop=crop_key)
+        pair = _url('workbench_compare', photo=photo_key, crop=crop_key,
+                    photo_revision=photo.get('digest'), crop_revision=crop.get('digest'))
         revision = '&revision=' + photo['digest']
         status = current['status']
         hits.append(dict(**_revision(current), inventory=inventory, status=status,
@@ -348,7 +409,7 @@ def readings(request, query, unit, *, store=None):
         return []
     hits = []
     cases = baseline._assignments(request)
-    for saved in store.page_hits(query, unit):
+    for saved in store.iter_page_hits(query, unit):
         key = saved['evidence']['key']
         try:
             page = page_readings.comparison(key)
@@ -363,6 +424,8 @@ def readings(request, query, unit, *, store=None):
                              text=saved['text'], original=evidence['original'], citation=citation,
                              scan=_media_url('reading-page', key) + '&revision=' + digest,
                              url=page_readings.reading_url(key)))
+            if len(hits) == 20:
+                break
     if unit in ('', 'wf-sender'):
         hits.extend(_caption_hits(query, cases, store))
     for case in cases:

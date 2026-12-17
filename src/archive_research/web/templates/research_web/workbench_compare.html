@@ -11,20 +11,13 @@
 <aside class="wb-hits" aria-label="Treffer">
   <h2>{% if photo %}Bildtreffer{% else %}Textsuche{% endif %}</h2>
   {% if photo %}<p class="wb-sub">WF-Sender · {{ visual|length }} Ausschnitte</p>
-  {% if bulk_anchor and dismissible_count %}
-  <form method="post" class="wb-bulk" action="{% url 'workbench_save' %}">{% csrf_token %}
-    <input type="hidden" name="action" value="dismiss"><input type="hidden" name="photo" value="{{ photo.key }}">
-    <input type="hidden" name="crop" value="{{ bulk_anchor.key }}"><input type="hidden" name="binding" value="{{ bulk_anchor.binding }}">
-    <input type="hidden" name="revision" value="{{ bulk_anchor.revision }}">{% if bulk_anchor.case_revision %}<input type="hidden" name="case_revision" value="{{ bulk_anchor.case_revision }}">{% endif %}<input type="hidden" name="text_query" value="{{ text_query }}">
-    <details class="wb-bulk-toggle"><summary>Offene Treffer ablehnen ({{ dismissible_count }})</summary>
-      <p>Alle offenen Treffer sind ausgewählt. Entfernen Sie das Häkchen bei möglichen weiteren Abdrucken.</p>
-    </details>
-  {% endif %}
   <ol class="wb-hit-list">{% for hit in active_hits %}<li>
-    {% if bulk_anchor and hit.dismissible %}<label class="wb-bulk-choice"><input type="checkbox" name="target" value="{{ hit.binding }}" checked aria-label="Treffer {{ hit.rank }} auf {{ hit.payload.page_key }} ablehnen"></label>{% endif %}
     {% include 'research_web/workbench_hit_link.html' %}
   </li>{% empty %}{% if not visual %}<li>Für dieses Foto liegt kein kompatibler Bildvektor vor.</li>{% endif %}{% endfor %}</ol>
-  {% if bulk_anchor and dismissible_count %}<button class="wb-bulk-submit">Auswahl als „Kein Abdruck“ speichern</button></form>{% endif %}
+  {% if open_hits %}<details class="wb-suggestions" open>
+    <summary><span class="wb-hide-suggestions">Weitere Vorschläge ausblenden</span><span class="wb-show-suggestions">Weitere Vorschläge einblenden ({{ open_hits|length }})</span></summary>
+    <ol class="wb-hit-list">{% for hit in open_hits %}<li>{% include 'research_web/workbench_hit_link.html' %}</li>{% endfor %}</ol>
+  </details>{% endif %}
   {% if rejected_hits %}<details class="wb-dismissed"{% if selected_hit.status == 'rejected' %} open{% endif %}><summary>Abgelehnte Treffer ({{ rejected_hits|length }})</summary>
     <ol class="wb-hit-list">{% for hit in rejected_hits %}<li>{% include 'research_web/workbench_hit_link.html' %}</li>{% endfor %}</ol></details>{% endif %}
   {% endif %}
@@ -78,7 +71,7 @@
 <aside class="wb-evidence" aria-label="Beleg zu diesem Treffer">
   <span class="wb-kicker">Quellennachweis</span>
   {% if origin_url %}<p>Diese Textzeile wurde am gewählten Ausschnitt erfasst.</p><a class="wb-action" href="{{ origin_url }}">Zurück zum Bildtreffer</a>{% elif passage and text_query %}<p>Textsuche nach „{{ text_query }}“</p>{% endif %}
-  {% if selected_hit %}<h2>Warum dieser Treffer?</h2><p>Der Bildvergleich findet ähnliche Motive im WF-Sender.</p><dl><dt>Rang</dt><dd>{{ selected_hit.rank }} von {{ visual|length }} angezeigten Treffern</dd><dt>Verfahren</dt><dd>OpenCLIP · Kosinusähnlichkeit</dd><dt>Bildähnlichkeit</dt><dd class="wb-mono">{{ selected_hit.similarity|floatformat:3 }}</dd></dl>
+  {% if selected_hit %}<h2>Warum dieser Treffer?</h2><p>Der Bildvergleich findet ähnliche Motive im WF-Sender.</p><dl><dt>Rang</dt><dd>{{ selected_hit.rank }} von {{ visual|length }} Bildtreffern</dd><dt>Verfahren</dt><dd>OpenCLIP · Kosinusähnlichkeit</dd><dt>Bildähnlichkeit</dt><dd class="wb-mono">{{ selected_hit.similarity|floatformat:3 }}</dd></dl>
   {% elif passage %}<h2>Fundstelle</h2><p>{{ text_origin }} · {{ passage.payload.page_key }}</p>{% elif page %}<h2>Ausgabe und Seite</h2><p>{{ page.payload.metadata.inventory }} · PDF-Seite {{ page.payload.source.page }}</p>{% else %}<h2>Fundstelle auswählen</h2>{% endif %}
   {% if photo and review_crop %}<section id="match-review"><h3>Ist dies ein Abdruck des Archivfotos?</h3>
   {% if prior.reproduction %}<p>Fall R01 · {% if prior.reproduction.review == 'accepted' %}Abdruck bestätigt{% else %}{{ prior.reproduction.review }}{% endif %} · <a href="{{ prior.url }}">Fallprüfung öffnen</a></p>{% endif %}

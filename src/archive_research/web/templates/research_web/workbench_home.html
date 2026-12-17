@@ -11,6 +11,7 @@
   <section class="wb-entry-card">
     <h2><a href="{% url 'archive_research' %}">Sammlungsübergreifende Recherche</a></h2>
     <p>Namen, Signaturen und Textstellen suchen oder von einem Bild aus ähnliche Aufnahmen finden.</p>
+    <p><a href="{% url 'intake' %}"><strong>Fotorecherche vorbereiten · Archivfoto oder eigene Datei</strong></a></p>
     {% for slug, entry in incoming_cases.items %}<p><a href="{% url 'incoming' %}?case={{ slug|urlencode }}"><strong>Bildrecherche · {{ entry.title }}</strong></a></p>{% endfor %}
     {% if incoming_title %}<p><a href="{% url 'incoming' %}">Bildrecherche · {{ incoming_title }}</a></p>{% endif %}
     <form action="{% url 'archive_research' %}" style="display:flex;align-items:center;gap:12px">

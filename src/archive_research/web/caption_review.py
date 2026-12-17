@@ -46,13 +46,15 @@ def current(state):
 
 def enrichment_hits(query, store):
     hits = []
-    for item in store.find_transcriptions(query) if store and query else ():
+    for item in store.iter_transcriptions(query) if store and query else ():
         line = search.get_passage(item['passage_key'])
         if line:
             state = store.transcription(line)
             if state['revision'] == item['revision'] and current(state).get('text') == item['text']:
                 hits.append({'key': line['key'], 'page': line['payload']['page_key'], 'text': item['text'],
                              'saved': current(state), 'digest': line['digest']})
+                if len(hits) == 10:
+                    break
     return hits
 
 
@@ -95,7 +97,7 @@ def crop_review(photo, crop, line_key, link, media_url, store):
         text = transcription.get('text') or printed or line.get('text', '')
         priority = (0 if role == 'caption' or (printed and not role) else
                     3 if role in ('unrelated', 'unsure') else 1 if loc else 2)
-        row = dict(key=line['key'], raw=line.get('text', ''), display=text, role=role,
+        row = dict(key=line['key'], digest=line.get('digest'), raw=line.get('text', ''), display=text, role=role,
                    label=label or 'Weitere verknüpfte Zeile', loc=loc, state=state,
                    printed=printed, transcription=transcription, relation=relation,
                    visible=priority < 3 and bool(loc or printed or role), priority=priority,
@@ -108,7 +110,7 @@ def crop_review(photo, crop, line_key, link, media_url, store):
         raise Http404('Die Textstelle ist diesem Ausschnitt nicht zugeordnet')
     if selected:
         key = selected['key']
-        selected.update(image=media_url('line', key), page_url=link(passage=key, from_crop=crop['key']))
+        selected.update(image=media_url('line', key, selected['digest']), page_url=link(passage=key, from_crop=crop['key']))
     return dict(review_crop=crop, newspaper_reading=newspaper_reading(crop), review_available=bool(store), prior=prior, match=match,
                 match_label=MATCHES.get(current(match).get('status')), statuses=MATCHES.items(),
                 line_roles=ROLES.items(), near_lines=visible, other_lines=[r for r in rows if not r['visible']],

@@ -157,6 +157,60 @@ class ResearchTests(SimpleTestCase):
         for value in ('OTHER-1234567', 'TFA-1234567-11', 'md:1234567', '1234567A'):
             self.assertFalse(archive_search.photo_number(value))
 
+    def test_title_compounds_follow_full_text_results_and_respect_unit(self):
+        exact = dict(unit='tfa', kind='catalogue.objects', key='exact', text='Röhre',
+                     payload={'metadata': {'title': 'Röhre'}})
+        compound = dict(unit='tfa', kind='catalogue.objects', key='compound', text='Bildröhrenfertigung',
+                        payload={'metadata': {'title': 'Bildröhrenfertigung'}})
+        with patch.object(archive_search.search, '_rows', side_effect=[[exact], [exact, compound]]) as rows:
+            hits = archive_search.text_hits('Röhre', 'tfa', 2)
+        self.assertEqual([hit['key'] for hit in hits], ['exact', 'compound'])
+        self.assertEqual(hits[1]['snippet'], 'Bildröhrenfertigung')
+        self.assertEqual(rows.call_args.args[2], ['tfa', 'tfa', '%Röhre%', 4])
+        self.assertIn("payload->'metadata'->>'title' ILIKE %s", rows.call_args.args[1])
+
+    def test_compound_supplement_skips_phrases_and_full_results(self):
+        with patch.object(archive_search.search, '_rows', return_value=[]) as rows:
+            self.assertEqual(archive_search.text_hits('Röhre OR Kolben'), [])
+        rows.assert_called_once()
+        exact = dict(unit='tfa', kind='catalogue.objects', key='exact', text='Röhre', payload={})
+        with patch.object(archive_search.search, '_rows', return_value=[exact]) as rows:
+            self.assertEqual(len(archive_search.text_hits('Röhre', limit=1)), 1)
+        rows.assert_called_once()
+
+    def test_literal_word_part_search_includes_ocr_and_ignores_patterns(self):
+        row = dict(unit='aeb', kind='extract.ocr', key='ocr', payload={}, text='Bildröhrenfertigung')
+        with patch.object(archive_search.search, '_rows', return_value=[row]) as rows:
+            hit, = archive_search.text_hits('Röhre', 'aeb', word_part=True)
+            self.assertEqual(hit['snippet'], 'Bildröhrenfertigung')
+            self.assertIn('search_text ILIKE %s', rows.call_args.args[1])
+            self.assertEqual(rows.call_args.args[2], ['aeb', 'aeb', '%Röhre%', 80])
+            self.assertFalse(archive_search.text_hits('Röhre%', word_part=True))
+            rows.assert_called_once()
+
+    def test_inventory_batch_preserves_same_number_and_other_review_hits(self):
+        photos = {
+            'a': dict(key='a', digest='a', payload={'metadata': {'inventory': 'TFA-1234567'}}),
+            'b': dict(key='b', digest='b', payload={'metadata': {'inventory': '12 34 567'}}),
+            'c': dict(key='c', digest='c', payload={'metadata': {'inventory': 'TFA-0000000'}}),
+        }
+        pairs = [(dict(keys=[key, 'crop'], author='Reviewer', binding='version', created_at='today',
+                       revision=1, status='accepted', reason='12 34 567' if key == 'c' else ''), {})
+                 for key in ['a', 'unknown', 'b', 'c']]
+        current = {candidate['keys'][0]: candidate for candidate, _ in pairs}
+        store = SimpleNamespace(reviewed_pairs=lambda: iter(pairs),
+                                match=lambda photo, _: {'current': current[photo['key']]})
+        crop = dict(key='crop', digest='d', page={'key': 'issue'},
+                    payload={'source': {'page': 1}, 'page_key': 'issue'})
+        with (patch.object(archive_search.search, '_rows', return_value=[photos['a'], photos['b']]) as batch,
+              patch.object(archive_search.search, 'get_photo', return_value=photos['c']) as single,
+              patch.object(archive_search.search, 'get_crop', return_value=crop)):
+            hits = archive_search.photo_matches('12 34 567', '', store)
+        self.assertEqual([hit['inventory'] for hit in hits], ['TFA-1234567', '12 34 567', 'TFA-0000000'])
+        batch.assert_called_once()
+        self.assertRegex('TFA-12\u00a034 567'.lower(), batch.call_args.args[2][1])
+        single.assert_called_once_with('c')
+
     def test_full_number_line_and_late_conflict(self):
         self.assertTrue(reproduction._number_agrees('1234567\nBlatt Nr.', '1234567'))
         for line in ('OTHER-1234567', '1234567A', '1234567-11', '76 54 321', '7654321'):

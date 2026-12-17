@@ -221,6 +221,22 @@ def _differences(base, variant):
             for op, _, _, start, end in SequenceMatcher(None, left, right).get_opcodes() if start < end]
 
 
+def _inputs(rows):
+    return [{'key': row['key'], 'digest': row['digest']} for row in rows]
+
+
+def verify_inputs(evidence):
+    from .workbench_reviews import ReviewConflict
+
+    try:
+        rows = siblings(record(evidence['key']))
+        if source(rows[0]) == evidence['source'] and _inputs(rows) == evidence['inputs']:
+            return
+    except (KeyError, ValueError):
+        pass
+    raise ReviewConflict('Page readings changed')
+
+
 def comparison(key):
     rows = siblings(record(key))
     anchor = rows[0]
@@ -234,7 +250,7 @@ def comparison(key):
             item['parts'] = compare_regions(ocr, row['payload']['content']['record'])
             for index, part in enumerate(item['parts']):
                 if part['bound']:
-                    part['image'] = _media_url('reading-page', row['key']) + '&region=' + str(index)
+                    part['image'] = _media_url('reading-page', row['key'], row['digest']) + '&region=' + str(index)
         text = item['text']
         if text and text in seen and not item['partial']:
             item['duplicate'] = seen[text]
@@ -251,7 +267,7 @@ def comparison(key):
         if not (other.get('partial') or other.get('duplicate')):
             other['diff'] = _differences(primary['text'], other['text'])
     evidence = {'unit': anchor['unit'], 'key': anchor['key'], 'source': src,
-                'inputs': [{'key': r['key'], 'digest': r['digest']} for r in rows],
+                'inputs': _inputs(rows),
                 'original': primary['raw'], 'prepared': primary['text'] if not primary['partial'] else ''}
     return {'evidence': evidence, 'variants': variants, 'filename': PurePosixPath(src['path']).name,
             'language': 'ru' if re.search('[А-Яа-яЁё]', evidence['prepared']) else 'de'}

@@ -13,7 +13,7 @@ from . import archive_search as search
 from . import archive_neighbors as neighbors
 from .baseline import READ_ERRORS
 from . import caption_review, workbench_search
-from . import authored, entities, entity_findings, reproduction_evidence
+from . import authored, description_leads, entities, entity_findings, reproduction_evidence, vocabulary
 from .workbench_reviews import ReviewError
 from .reproduction import trail
 from .views import operator
@@ -29,7 +29,7 @@ def _visual(context, key, unit):
     if not start:
         raise Http404()
     context.update(seed=search.describe(start), selected=selected, spaces=spaces)
-    matches = neighbors.visual_neighbors(start['key'], unit=unit)
+    matches = neighbors.visual_neighbors(start['key'], unit=unit, revision=start.get('vector_revision'))
     store = caption_review.configured_store()
     for row in matches:
         search.describe(row)
@@ -38,7 +38,9 @@ def _visual(context, key, unit):
         crop = pair.get('wf-sender', {})
         if (photo.get('image_role') == 'photo' and photo.get('object_key')
                 and crop.get('image_role') == 'newspaper-crop' and crop.get('region_key')):
-            row['compare'] = _url('workbench_compare', photo=photo['object_key'], crop=crop['region_key'])
+            revisions = {r['unit']: r.get('target_revision') for r in (start, row)}
+            row['compare'] = _url('workbench_compare', photo=photo['object_key'], crop=crop['region_key'],
+                                  photo_revision=revisions['tfa'], crop_revision=revisions['wf-sender'])
             if store:
                 obj = workbench_search.get_photo(photo['object_key'])
                 region = workbench_search.get_crop(crop['region_key'])
@@ -68,7 +70,9 @@ def _results(request, context):
         else:
             context['images'] = search.related_images(row)
     elif query:
-        context['hits'] = search.text_hits(query, unit)
+        context['can_search_part'] = search.can_search_part(query)
+        context['word_part'] = context['can_search_part'] and request.GET.get('wortteil') == '1'
+        context['hits'] = search.text_hits(query, unit, word_part=context['word_part'])
     elif unit:
         context['images'], context['next'] = search.gallery(unit, after)
     row = context.get('record') or context.get('seed')
@@ -113,6 +117,13 @@ def _results(request, context):
             context['entity_error'] = True
 
     context['evidence_prompt'] = evidence_prompt(context)
+    if row and row['unit'] == 'tfa':
+        source = row
+        if row['kind'] == 'embedding':
+            source = next((r for r in context.get('related', ()) if r['key'] == row['payload'].get('object_key')), None)
+        context['description'] = description_leads.panel(source)
+    if query and not context.get('word_part'):
+        context['vocabulary'] = vocabulary.hints(query, unit, context['hits'])
 
 
 def evidence_prompt(context):

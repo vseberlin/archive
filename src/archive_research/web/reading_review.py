@@ -14,11 +14,11 @@ from django.views.decorators.http import require_http_methods
 
 from archive_research.common import ReviewError, require
 from archive_research.extract_import import UNIT_FOLDERS
-from . import baseline, caption_review, page_readings as pages
+from . import authored, baseline, caption_review, page_readings as pages
 from .archive_search import coverage
 from .baseline_evidence import _render
 from .views import operator
-from .workbench import _media_url, _url, shell_context
+from .workbench import _media_url, _url, draft_problem, shell_context
 from .workbench_media import _open, _verify
 from .workbench_reviews import ReviewConflict
 
@@ -26,6 +26,7 @@ from .workbench_reviews import ReviewConflict
 class ReadingForm(forms.Form):
     binding = forms.CharField(widget=forms.HiddenInput, max_length=64)
     revision = forms.IntegerField(widget=forms.HiddenInput, min_value=0)
+    confirm_scan = forms.BooleanField(required=False, label='Frühere Lesung mit diesem Scan abgeglichen')
     text = forms.CharField(label='Lesung der Seite', max_length=pages.READING_LIMIT, strip=False,
                            widget=forms.Textarea(attrs={'rows': 16, 'spellcheck': 'true'}))
 
@@ -90,12 +91,18 @@ def _detail(request, key):
     saved = caption_review.current(state)
     initial = {'binding': state.get('binding'), 'revision': state.get('revision'),
                'text': saved.get('text', evidence['prepared'])}
+    if state.get('can_reuse'):
+        initial['text'] = state['history'][-1]['text']
     form = ReadingForm(request.POST if request.method == 'POST' else None, initial=initial)
+    if state.get('can_reuse'):
+        form.fields['confirm_scan'].required = True
     form.fields['text'].widget.attrs['lang'] = comparison['language']
     code = 200
     if request.method == 'POST':
         if not store:
-            raise Http404()
+            return draft_problem(request, request.get_full_path(), status=503)
+        if (state['stale'] and not state['can_reuse']) or request.POST.get('binding') != state['binding']:
+            return draft_problem(request, request.get_full_path())
         code = 400
         if form.is_valid():
             try:
@@ -105,7 +112,12 @@ def _detail(request, key):
                 if pages.source(page) != evidence['source'] or page['digest'] != evidence['inputs'][0]['digest']:
                     raise ReviewConflict('Page changed')
                 _scan(page)
-                store.save_page_reading(evidence, author=request.user.get_username(), **form.cleaned_data)
+                with authored.stable_projection(store):
+                    pages.verify_inputs(evidence)
+                    store.save_page_reading(evidence, author=request.user.get_username(), **form.cleaned_data)
+            except DatabaseError:
+                form.add_error(None, 'Speicherstand unklar. Bitte prüfen Sie die Lesung vor einem erneuten Versuch.')
+                code = 503
             except ReviewConflict:
                 form.add_error(None, 'Die Lesung oder die Quelle hat sich geändert. Bitte neu öffnen und vergleichen.')
                 code = 409
@@ -116,8 +128,8 @@ def _detail(request, key):
                 return redirect(pages.reading_url(evidence['key']))
     return render(request, 'research_web/reading_review.html', {
         **comparison, 'state': state, 'saved': saved, 'form': form,
-        'scan': _media_url('reading-page', evidence['key']),
-        'excerpts': _excerpts(request, store, evidence['source']),
+        'scan': _media_url('reading-page', evidence['key'], evidence['inputs'][0]['digest']),
+        'excerpts': [] if code == 503 else _excerpts(request, store, evidence['source']),
         'research': _url('archive_research', item=evidence['key']),
     }, status=code)
 
@@ -148,6 +160,10 @@ def reading_review(request):
             'next': _url('workbench_reading', unit=unit, kind=kind, after=next_key) if next_key else '',
         })
     except DatabaseError:
+        if request.method == 'POST':
+            return draft_problem(request, request.get_full_path(), status=503)
         return HttpResponse('Der Suchindex ist nicht erreichbar.', status=503)
     except (OSError, KeyError, TypeError, ValueError) as error:
+        if request.method == 'POST':
+            return draft_problem(request, request.get_full_path(), status=503 if isinstance(error, OSError) else 409)
         raise Http404('Die Lesung kann nicht sicher zugeordnet werden.') from error

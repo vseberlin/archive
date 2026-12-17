@@ -6,7 +6,10 @@ import unittest
 from unittest.mock import patch
 
 from archive_research.web.workbench_reviews import HISTORY_NAME, ReviewConflict, ReviewStore
-from test_workbench_reviews import _fixtures
+if __package__:
+    from .test_workbench_reviews import _fixtures
+else:
+    from test_workbench_reviews import _fixtures
 
 
 class MemoryHistory:

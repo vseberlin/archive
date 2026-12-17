@@ -14,6 +14,7 @@ CROP = 'wf-sender:region:["wf-figure","figure"]'
 def embedding(unit, space, role, **payload):
     return {'key': f'{unit}:embedding:["{space}"]', 'kind': 'embedding',
             'unit': unit, 'space': space, 'text': '',
+            'vector_revision': 'a' * 64, 'target_revision': 'b' * 64,
             'payload': {'image_role': role, **payload}}
 
 
@@ -44,8 +45,8 @@ class ArchiveNeighborsTests(SimpleTestCase):
                          projection='dinov3-batch')
         rows.side_effect = [[clip, dino], [], []]
         self.assertEqual(neighbors.visual_neighbors(PHOTO, limit=999), [])
-        self.assertEqual(rows.call_args_list[1].args[2], ['tfa', dino['key'], 'dino', '', '', 800, 100])
-        self.assertEqual(rows.call_args.args[2], ['tfa', dino['key'], 'dino', '', '', None, 100])
+        self.assertEqual(rows.call_args_list[1].args[2], ['tfa', dino['key'], 'dino', 'a' * 64, 'b' * 64, '', '', 800, 100])
+        self.assertEqual(rows.call_args.args[2], ['tfa', dino['key'], 'dino', 'a' * 64, 'b' * 64, '', '', None, 100])
 
     @override_settings(MACHINE={'workbench': {'visual_space': 'clip'}}, WORKBENCH_VISUAL_SPACE='clip')
     @patch.object(neighbors, '_rows')
@@ -59,7 +60,7 @@ class ArchiveNeighborsTests(SimpleTestCase):
         self.assertEqual(neighbors.visual_neighbors(CROP, unit='tfa', limit=1), [
             {**hit, 'text': 'photo.tif'},
         ])
-        self.assertEqual(rows.call_args.args[2], ['wf-sender', clip['key'], 'clip', 'tfa', 'tfa', 8, 1])
+        self.assertEqual(rows.call_args.args[2], ['wf-sender', clip['key'], 'clip', 'a' * 64, 'b' * 64, 'tfa', 'tfa', 8, 1])
 
     @patch.object(neighbors, '_rows')
     def test_space_list_keeps_exact_embedding_for_its_space(self, rows):

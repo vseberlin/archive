@@ -6,6 +6,7 @@
     {% if hit.payload.image_role == 'photo-crop' %}<p>Gesamtfoto zum Bildausschnitt</p>
     {% elif hit.payload.projection == 'dinov3-pilot' and hit.payload.image_role != 'photo' %}<p>Seitenansicht zum Bildausschnitt</p>{% endif %}
     <a href="{{ hit.similar }}">Ähnliche Bilder</a>
+    {% if hit.key %} · <a href="{% url 'intake' %}?item={{ hit.key|urlencode:'' }}">Fall vorbereiten</a>{% endif %}
     {% if hit.original %} · <a href="{{ hit.original }}">Zum Beleg</a>{% endif %}
     {% if hit.review %}<p><strong>{{ hit.review }}</strong></p>{% endif %}
     {% if hit.compare %} · <a href="{{ hit.compare }}">Paar prüfen</a>{% endif %}

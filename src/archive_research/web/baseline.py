@@ -18,11 +18,11 @@ from django.views.decorators.http import require_GET, require_http_methods
 from archive_research.common import content_revision
 from archive_research.contracts import encoded
 
-from . import workbench_search as search
+from . import authored, workbench_search as search
 from .baseline_evidence import comparison_version, comparison_views, detail_image, source_path, stale_example
 from .caption_review import configured_store, current as reviewed
 from .views import operator
-from .workbench import _media_url, _url
+from .workbench import _media_url, _url, draft_problem
 from .workbench_reviews import ReviewConflict, ReviewError, _line_endings
 
 
@@ -197,8 +197,8 @@ def _comparison(case, evidence, store, initial):
     if not initial.get('status'):
         initial['status'] = 'bearbeitet'
     return {
-        'crop': crop, 'line': line, 'page_image': _media_url('leaf', page['key']),
-        'photo': _media_url('crop', crop['key']), 'print': _media_url('line', line['key']),
+        'crop': crop, 'line': line, 'page_image': _media_url('leaf', page['key'], page.get('digest')),
+        'photo': _media_url('crop', crop['key'], crop.get('digest')), 'print': _media_url('line', line['key'], line.get('digest')),
         'box': search._box_percent(line['payload']['box_pdf_pt_xyxy'], page['payload']['pdf_dimensions_pt']),
         'link': _url('workbench_compare', crop=crop['key'], line=line['key']) + '#line-review',
         'saved': reviewed(transcription),
@@ -292,9 +292,11 @@ def decision(request, number):
         evidence = _evidence(case)
         store = configured_store()
         if store is None:
-            return _unavailable(request)
+            raise ReviewError('Review store unavailable')
         state = store.baseline(evidence)
     except READ_ERRORS:
+        if request.method == 'POST':
+            return draft_problem(request, request.path, status=503)
         return _unavailable(request)
 
     current = state['current']
@@ -309,7 +311,9 @@ def decision(request, number):
     if example:
         try:
             views = comparison_views(case, evidence, verify_source=request.method == 'POST')
-        except READ_ERRORS:
+        except READ_ERRORS as error:
+            if request.method == 'POST':
+                return draft_problem(request, request.path, status=503 if isinstance(error, (DatabaseError, OSError)) else 409)
             return render(request, 'research_web/current_tests.html',
                           {'case': case, 'missing_example': True}, status=503)
         previous = initial.get('comparison', {})
@@ -323,7 +327,9 @@ def decision(request, number):
         initial['assignment'] = case['assignment']
         try:
             comparison = _comparison(case, evidence, store, initial)
-        except READ_ERRORS:
+        except READ_ERRORS as error:
+            if request.method == 'POST':
+                return draft_problem(request, request.path, status=503 if isinstance(error, (DatabaseError, OSError)) else 409)
             return render(request, 'research_web/current_tests.html',
                           {'case': case, 'missing_caption': True}, status=503)
     workbook_version = content_revision(encoded(initial).encode('utf-8')) if not current else ''
@@ -335,7 +341,7 @@ def decision(request, number):
     if request.method == 'POST':
         code = 400
         if stale:
-            code = 409
+            return draft_problem(request, request.path)
         elif form.is_valid():
             data = form.cleaned_data
             metrics = {name: data[name] for name in METRIC_COLUMNS if data[name] not in ('', None)}
@@ -345,18 +351,26 @@ def decision(request, number):
                 if not state['revision'] and data['workbook_version'] != workbook_version:
                     raise ReviewConflict('Workbook observation changed since the form was opened')
                 finding, caption, result = data['finding'], None, None
-                if example:
-                    finding, result = form.review(case)
-                elif comparison:
-                    finding, caption = form.review(comparison)
-                store.save_baseline(evidence, binding=data['binding'], revision=data['revision'],
-                                    status=data['status'], finding=finding, citation=data['citation'],
-                                    metrics=metrics, author=request.user.get_username(), caption=caption,
-                                    comparison=result)
+                with authored.stable_projection(store):
+                    try:
+                        if example:
+                            comparison_views(case, evidence)
+                            finding, result = form.review(case)
+                        elif comparison:
+                            fresh = _comparison(case, evidence, store, {})
+                            if fresh['stale']:
+                                raise ReviewConflict('Caption changed')
+                            finding, caption = form.review(fresh)
+                    except (ReviewError, KeyError) as error:
+                        raise ReviewConflict('Evidence changed') from error
+                    store.save_baseline(evidence, binding=data['binding'], revision=data['revision'],
+                                        status=data['status'], finding=finding, citation=data['citation'],
+                                        metrics=metrics, author=request.user.get_username(), caption=caption,
+                                        comparison=result)
             except ReviewConflict:
                 form.add_error(None, 'Der Fall hat sich geändert. Öffnen Sie den aktuellen Stand vor dem Speichern.')
                 code = 409
-            except (ReviewError, OSError):
+            except (ReviewError, OSError, DatabaseError):
                 form.add_error(None, 'Speichern konnte nicht bestätigt werden. Bitte prüfen Sie den aktuellen Stand.')
                 code = 503
             else:

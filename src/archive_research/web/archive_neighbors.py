@@ -1,11 +1,15 @@
 """Read-only, same-space visual retrieval over the archive projection."""
 
+import json
+import math
 from pathlib import PurePosixPath
 
 from django.conf import settings
 
 from archive_research.workbench_inputs import CLIP_SPACE
+from archive_research.workbench_dinov3_batch import BATCH_SPACE
 
+from .vector_bindings import vector_is_current, vector_target_join
 from .workbench_search import _rows
 
 
@@ -15,7 +19,8 @@ _VECTOR = """
 """
 
 _COLUMNS = """
-    record_key AS key, unit, payload::text, vector_space AS space, kind, search_text AS text
+    record_key AS key, unit, payload::text, vector_space AS space, kind, search_text AS text,
+    content_sha256 AS vector_revision, target_revision
 """
 
 # The default configuration predates the archive-wide index and selects CLIP
@@ -57,8 +62,8 @@ def get_vector(key, *, alias='workbench'):
     if kind != 'embedding':
         return None
     records = _rows(alias, f"""
-        SELECT {_COLUMNS} FROM workbench.record
-        WHERE unit = %s AND record_key = %s AND {_VECTOR}
+        SELECT {_COLUMNS} FROM workbench.record {vector_target_join()}
+        WHERE unit = %s AND record_key = %s AND {_VECTOR} AND {vector_is_current()}
     """, [unit, key])
     return _display(records[0]) if records else None
 
@@ -86,8 +91,8 @@ def _choices(key, alias):
         return [exact] if exact else []
     field, role = fields[(unit, kind)]
     records = _rows(alias, f"""
-        SELECT {_COLUMNS} FROM workbench.record
-        WHERE unit = %s AND {_VECTOR} AND payload->>%s = %s AND payload->>'image_role' = %s
+        SELECT {_COLUMNS} FROM workbench.record {vector_target_join()}
+        WHERE unit = %s AND {_VECTOR} AND {vector_is_current()} AND payload->>%s = %s AND payload->>'image_role' = %s
         ORDER BY CASE WHEN record_key = %s THEN 0
                       WHEN payload->>'projection' = 'dinov3-batch' THEN 1 ELSE 2 END,
                  record_key
@@ -132,40 +137,53 @@ _VIEW_ID = """
     COALESCE(payload->'prepared_input'->>'sha256', payload->>'input_view_sha256', record_key)
 """
 
-_NEIGHBORS = f"""
+_INDEXED = f"""
     WITH seed AS MATERIALIZED (
         SELECT record_key AS key, vector_space AS space, embedding AS vector,
                {_SOURCE_ID} AS source_id, {_VIEW_ID} AS view_id
-        FROM workbench.record
+        FROM workbench.record {vector_target_join()}
         WHERE unit = %s AND record_key = %s AND vector_space = %s AND {_VECTOR}
-    ), distances AS (
-        SELECT record_key, unit,
+          AND content_sha256 = %s AND target_revision IS NOT DISTINCT FROM %s
+          AND {vector_is_current()}
+    )"""
+
+_INCOMING = """
+    WITH seed AS MATERIALIZED (
+        SELECT ''::text AS key, %s::text AS space, %s::vector AS vector,
+               ROW(''::text, '0'::text, ''::text) AS source_id, ''::text AS view_id
+    )"""
+
+_RANKED = f"""
+    , distances AS (
+        SELECT record_key, unit, target_revision,
                CASE WHEN vector_dims(record.embedding) = vector_dims(seed.vector)
                     THEN record.embedding <=> seed.vector END AS distance
         FROM workbench.record AS record
         JOIN seed ON seed.space = record.vector_space AND seed.key <> record.record_key
-        WHERE kind = 'embedding' AND embedding IS NOT NULL AND (%s = '' OR unit = %s)
+        {vector_target_join()}
+        WHERE {_VECTOR} AND {vector_is_current()} AND (%s = '' OR unit = %s)
     ), shortlist AS MATERIALIZED (
         SELECT * FROM distances WHERE distance < 'Infinity'::double precision
         ORDER BY distance, unit, record_key LIMIT %s
     ), candidates AS (
-        SELECT record_key, unit, {_SOURCE_ID} AS source_id, {_VIEW_ID} AS view_id, distance
+        SELECT record_key, unit, target_revision, {_SOURCE_ID} AS source_id, {_VIEW_ID} AS view_id, distance
         FROM shortlist
         JOIN workbench.record AS record USING (unit, record_key)
         CROSS JOIN seed
         WHERE kind = 'embedding' AND payload->>'compatibility' = 'compatible'
           AND {_SOURCE_ID} <> seed.source_id AND {_VIEW_ID} <> seed.view_id
     ), distinct_sources AS (
-        SELECT DISTINCT ON (source_id) unit, record_key, view_id, distance
+        SELECT DISTINCT ON (source_id) unit, record_key, view_id, distance, target_revision
         FROM candidates ORDER BY source_id, distance, unit, record_key
     ), distinct_views AS (
-        SELECT DISTINCT ON (view_id) unit, record_key, distance FROM distinct_sources
+        SELECT DISTINCT ON (view_id) unit, record_key, distance, target_revision FROM distinct_sources
         ORDER BY view_id, distance, unit, record_key
     ), nearest AS (
         SELECT * FROM distinct_views ORDER BY distance, unit, record_key LIMIT %s
     )
     SELECT record.record_key AS key, record.unit, record.payload::text,
            record.vector_space AS space, record.kind, record.search_text AS text,
+           record.content_sha256 AS vector_revision, nearest.target_revision,
            1 - nearest.distance AS score
     FROM nearest JOIN workbench.record AS record USING (unit, record_key)
     WHERE record.kind = 'embedding'
@@ -173,7 +191,20 @@ _NEIGHBORS = f"""
 """
 
 
-def visual_neighbors(key, *, space='', unit='', limit=20, alias='workbench'):
+_NEIGHBORS = _INDEXED + _RANKED
+
+
+def incoming_neighbors(vector, *, alias='workbench'):
+    """Compare the offline encoder's single normalized query without indexing it."""
+    if (not isinstance(vector, list) or len(vector) != 384
+            or not all(type(v) in (float, int) and -1 <= v <= 1 for v in vector)
+            or not math.isclose(sum(v*v for v in vector), 1, abs_tol=0.0001)):
+        raise ValueError('Invalid DINOv3 query')
+    matches = _rows(alias, _INCOMING + _RANKED, [BATCH_SPACE, json.dumps(vector), '', '', 48, 6])
+    return [_display(record) for record in matches]
+
+
+def visual_neighbors(key, *, space='', unit='', limit=20, alias='workbench', revision=None):
     """Rank compatible views by cosine similarity, excluding the query and duplicate sources."""
     if not _valid(space) or not _valid(unit) or type(limit) is not int or limit <= 0:
         return []
@@ -189,8 +220,11 @@ def visual_neighbors(key, *, space='', unit='', limit=20, alias='workbench'):
         if not query:
             return []
 
+    if revision is not None and revision != query.get('vector_revision'):
+        return []
     limit = min(limit, 100)
-    parameters = [query['unit'], query['key'], query['space'], unit, unit]
+    parameters = [query['unit'], query['key'], query['space'], query.get('vector_revision'),
+                  query.get('target_revision'), unit, unit]
     matches = _rows(alias, _NEIGHBORS, [*parameters, limit * 8, limit])
     if len(matches) < limit:
         # A dense group of duplicate views can consume the initial shortlist.

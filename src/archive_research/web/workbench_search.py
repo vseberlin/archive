@@ -7,6 +7,8 @@ from django.db import connections
 
 from archive_research.workbench_inputs import _key
 
+from .vector_bindings import vector_is_current, vector_target_join
+
 
 PHOTO_FILTER = """
     unit = 'tfa' AND kind = 'catalogue.objects'
@@ -65,32 +67,37 @@ def visual_neighbors(photo_key, *, alias='workbench'):
     """Rank WF crop regions by exact cosine distance in the configured visual space."""
     if not photo_key:
         return []
-    hits = _rows(alias, """
+    hits = _rows(alias, f"""
         WITH query_view AS MATERIALIZED (
-            SELECT embedding, vector_space
-            FROM workbench.record
+            SELECT embedding, vector_space, target_revision AS photo_revision
+            FROM workbench.record {vector_target_join()}
             WHERE unit = 'tfa' AND kind = 'embedding' AND embedding IS NOT NULL
               AND vector_space = %s AND payload->>'object_key' = %s
               AND payload->>'image_role' = 'photo'
+              AND payload->>'compatibility' = 'compatible' AND {vector_is_current()}
             ORDER BY record_key
             LIMIT 1
         ), ranked AS (
             SELECT candidate.payload->>'region_key' AS region_key,
                    candidate.vector_space, candidate.payload->>'method' AS method,
+                   query_view.photo_revision, target_revision AS crop_revision,
                    CASE WHEN vector_dims(candidate.embedding) = vector_dims(query_view.embedding)
                         THEN candidate.embedding <=> query_view.embedding END AS distance
             FROM query_view JOIN workbench.record candidate USING (vector_space)
+            {vector_target_join('candidate')}
             WHERE candidate.unit = 'wf-sender' AND candidate.kind = 'embedding'
               AND candidate.embedding IS NOT NULL
               AND candidate.payload->>'image_role' = 'newspaper-crop'
+              AND candidate.payload->>'compatibility' = 'compatible' AND {vector_is_current('candidate')}
         ), nearest AS (
-            SELECT region_key, vector_space, method, min(distance) AS distance
+            SELECT region_key, vector_space, method, photo_revision, crop_revision, min(distance) AS distance
             FROM ranked WHERE distance IS NOT NULL
-            GROUP BY region_key, vector_space, method
+            GROUP BY region_key, vector_space, method, photo_revision, crop_revision
             ORDER BY distance, region_key LIMIT %s
         )
         SELECT region.record_key AS key, region.payload::text,
-               nearest.distance, nearest.vector_space, nearest.method
+               nearest.distance, nearest.vector_space, nearest.method,
+               nearest.photo_revision, nearest.crop_revision, nearest.crop_revision AS digest
         FROM nearest JOIN workbench.record region ON region.record_key = nearest.region_key
         WHERE region.unit = 'wf-sender' AND region.kind = 'region'
           AND region.payload->>'method' = 'wf-figure'
@@ -99,7 +106,7 @@ def visual_neighbors(photo_key, *, alias='workbench'):
     if hits:
         page_keys = {_key('wf-sender', 'page', hit['payload']['page_key']) for hit in hits}
         pages = {row['key']: row for row in _rows(alias, """
-            SELECT record_key AS key, payload::text FROM workbench.record
+            SELECT record_key AS key, payload::text, content_sha256 AS digest FROM workbench.record
             WHERE unit = 'wf-sender' AND kind = 'page' AND record_key = ANY(%s)
         """, [sorted(page_keys)])}
         for hit in hits:
@@ -184,7 +191,7 @@ def get_crop(region_key, *, alias='workbench'):
     captions = {}
     if keys:
         captions = {record['key']: record for record in _rows(alias, """
-            SELECT record_key AS key, payload::text, search_text AS text
+            SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
             FROM workbench.record WHERE unit = 'wf-sender' AND kind = 'passage'
               AND record_key = ANY(%s) AND payload->>'method' = 'caption'
         """, [keys]) if record['payload']['source'] == payload['source']}

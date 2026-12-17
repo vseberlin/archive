@@ -1,0 +1,119 @@
+{% extends 'research_web/base.html' %}
+{% block language %}de{% endblock %}
+{% block title %}Fotorecherche vorbereiten{% endblock %}
+{% block body_class %}workbench-page{% endblock %}
+{% block extra_head %}
+<style>
+.prepare{max-width:1160px;margin:auto;overflow-wrap:anywhere}
+.prepare a.button:hover{color:white;background:#9b340a}
+.prepare [hidden]{display:none}.prepare .source{display:grid;grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);gap:24px;align-items:start}
+.prepare .source h2,.prepare .card h2{margin-top:0}
+.prepare .source img{display:block;width:100%;max-height:430px;object-fit:contain;background:#e6e9eb}
+.prepare #local-photo{background:white}
+.prepare .gallery{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.prepare .rs-image{border-radius:8px;overflow:hidden;border:1px solid var(--line);background:white}
+.prepare .rs-image div{padding:10px 15px 15px;font-size:14px}
+.prepare .rs-image img{display:block;width:100%;height:190px;object-fit:contain;background:#e6e9eb}
+.prepare .rs-image h3{margin:4px 0}.prepare small{color:var(--muted)}
+.prepare details{margin:10px 0}.prepare .excerpt{border-left:3px solid #347464;padding-left:14px}
+.prepare .excerpt p{margin:4px 0 14px}.prepare .follow{border-top:4px solid #347464}
+.prepare progress{width:100%;accent-color:#347464}.prepare button:disabled{opacity:.55}
+.prepare .pick{display:block;padding:9px 0;border-top:1px solid var(--line)}
+@media(max-width:780px){.prepare .source,.prepare .gallery{grid-template-columns:1fr}}
+</style>
+{% endblock %}
+{% block content %}
+<div class="prepare">
+  <small><a href="{% url 'archive_research' %}">Recherche</a> · <a href="{% url 'intake' %}">Anderes Foto wählen</a></small>
+  <h1>Fotorecherche vorbereiten</h1>
+  <noscript>Für die Vorbereitung im Hintergrund bitte JavaScript einschalten.</noscript>
+  {% if not item %}
+  <div class="grid lead-pair" id="start">
+    <section class="card">
+      <h2>Archivfoto wählen</h2>
+      <form><label>TFA · Bildnummer oder Titel<input name="q" value="{{ query }}" required maxlength="160" placeholder="z. B. Pumpgestell"></label>
+        <button>Fotos suchen</button></form>
+      {% if offline %}<p role="alert">Katalog gerade nicht verfügbar.</p>
+      {% elif query %}<p>Foto zur Vorbereitung öffnen</p>
+        {% for photo in photos %}<a class="pick" href="?item={{ photo.key|urlencode:'' }}"><b>{{ photo.payload.metadata.inventory }}</b> · {{ photo.payload.metadata.title }}</a>{% empty %}Kein Treffer im Fotoarchiv.{% endfor %}
+      {% endif %}
+      <p><a href="{% url 'archive_research' %}">Weitere Sammlungen</a> · Beim Bild „Fall vorbereiten“ wählen.</p>
+    </section>
+    <section class="card">
+      <h2>Eigenes Foto untersuchen</h2>
+      {% if enabled %}
+      <p>Ein JPEG oder PNG bis 16 MiB und 32 Megapixel. Das Bild bleibt auf diesem Rechner und wird nicht gespeichert.</p>
+      <form id="file-form" method="post">
+        <label>Foto<input id="file" type="file" accept="image/jpeg,image/png" required></label>
+        <label>Suchbegriff zum Foto (optional)<input id="phrase" maxlength="150" placeholder="z. B. GAZ 17"></label>
+        <button>Fall vorbereiten</button>
+      </form>
+      {% else %}<p>Die lokale Bildverarbeitung ist für diesen Start nicht eingerichtet.</p>{% endif %}
+    </section>
+  </div>
+  {% endif %}
+  <div id="run" data-item="{{ item }}">{% csrf_token %}
+    <progress hidden aria-label="Fall wird vorbereitet"></progress><p role="status" aria-live="polite"></p>
+  </div>
+  <div id="result"></div>
+</div>
+<script>
+(() => {
+  const run = document.getElementById('run'), status = run.querySelector('[role=status]');
+  const progress = run.querySelector('progress'), result = document.getElementById('result');
+  const form = document.getElementById('file-form'), start = document.getElementById('start');
+  async function prepare(file) {
+    if (file && (!file.size || file.size > 16 * 1024 * 1024)) {
+      status.textContent = 'Bitte eine Datei bis 16 MiB wählen.';
+      return;
+    }
+    const note = file ? document.getElementById('phrase').value.trim() : '';
+    if (note.includes('"')) { status.textContent = 'Bitte ohne Anführungszeichen suchen.'; return; }
+    if (form) form.querySelector('button').disabled = true;
+    progress.hidden = false;
+    status.textContent = 'Vorbereitung läuft …';
+    try {
+      const url = new URL("{% url 'intake' %}", location.origin);
+      if (run.dataset.item) url.searchParams.set('item', run.dataset.item);
+      const response = await fetch(url, {method:'POST', body:file || null, redirect:'error',
+        headers:{'Content-Type':'application/octet-stream','X-Search-Phrase':encodeURIComponent(note),
+          'X-CSRFToken':run.querySelector('input').value}});
+      if (!response.ok) throw new Error();
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let rest = '', finished = false;
+      while (true) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        const lines = (rest + value).split('\n');
+        rest = lines.pop();
+        for (const line of lines) {
+          const message = JSON.parse(line);
+          if (message.progress) status.textContent = message.progress + ' …';
+          if (message.error) {status.textContent = message.error; finished = true;}
+          if (message.html) {
+            result.innerHTML = message.html;
+            if (start) start.hidden = true;
+            if (file) {
+              const image = document.getElementById('local-photo');
+              const blob = URL.createObjectURL(file);
+              image.onload = image.onerror = () => URL.revokeObjectURL(blob);
+              image.src = blob;
+            }
+            status.textContent = 'Vorbereitung abgeschlossen · Nur Suchvorschläge, keine Übernahme in den Katalog.';
+            finished = true;
+          }
+        }
+      }
+      if (!finished) throw new Error();
+    } catch {
+      status.textContent = 'Vorbereitung unterbrochen. Bitte die Seite neu laden und erneut versuchen.';
+    } finally {
+      progress.hidden = true;
+      if (form) form.querySelector('button').disabled = false;
+    }
+  }
+  if (run.dataset.item) prepare(null);
+  if (form) form.addEventListener('submit', event => {event.preventDefault(); prepare(document.getElementById('file').files[0]);});
+})();
+</script>
+{% endblock %}

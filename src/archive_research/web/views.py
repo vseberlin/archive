@@ -15,7 +15,7 @@ from archive_research.common import ReviewError, require
 from .forms import PhysicalObjectForm, ReviewForm, PersonAttributionForm, ComparisonDecisionForm
 from .records import assertion_case, bound_bytes, case_synthetic, check_binding, checked_cases, display_region, export_bundle, rebuild, save_review, snapshot
 from .records import SaveOutcomeUnknown, physical_assessment, save_physical_object
-from . import extraction
+from . import authored, extraction
 from . import workspace
 
 
@@ -24,7 +24,14 @@ class PrivateResponseMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        response = self.get_response(request)
+        token = authored.backup_failed.set(False)
+        try:
+            response = self.get_response(request)
+            if authored.backup_failed.get():
+                messages.warning(request, 'Gespeichert. Die Sicherung ist fehlgeschlagen. '
+                                 'Bitte die Sicherung prüfen und die Eingabe nicht wiederholen.')
+        finally:
+            authored.backup_failed.reset(token)
         if not request.path.startswith('/static/'):
             response['Cache-Control'] = 'no-store'
         response['Referrer-Policy'] = 'same-origin'

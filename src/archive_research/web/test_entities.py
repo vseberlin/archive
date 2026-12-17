@@ -1,11 +1,13 @@
 """Reusing a cited decision must preserve its exact scope in either direction."""
 from contextlib import nullcontext
+from hashlib import sha256
 import json
 from unittest.mock import patch
 
 from django.template.loader import render_to_string
 from django.test import SimpleTestCase
 
+from archive_research.common import ReviewError
 from . import baseline, entities, entity_findings, reproduction, research
 from .workbench_reviews import ReviewConflict
 
@@ -91,6 +93,10 @@ class EquipmentTests(SimpleTestCase):
         self.enterContext(patch.object(entity_findings.transaction, 'atomic', return_value=nullcontext()))
         journal = self.enterContext(patch.object(entity_findings.authored, 'Journal', autospec=True)).return_value
         data = entity_findings.initial_entities(None)
+        legacy = json.loads(data)
+        self.assertNotIn('aliases', legacy['source'])
+        legacy['source']['aliases'] = ['Old name']
+        data = entity_findings.line(legacy)
 
         def append(before, suffix):
             nonlocal data
@@ -129,6 +135,17 @@ class EquipmentTests(SimpleTestCase):
         entity_findings.save(None, key, first['revision'], first['binding'], 'Date remains open.',
                              'open', 'Second author')
         updated, html = reopen()
+        expected = sha256(entity_findings.line([legacy['source'], updated['origin']])).hexdigest()
+        self.assertEqual(updated['binding'], expected)
+        with patch.dict(self.config, aliases=['Abtastgerät']):
+            context = reproduction.trail('Abtastgerät', None)
+            card = entities.equipment(None, context)
+            self.assertEqual(entity_findings.attach(card, data), updated)
+            self.assertEqual(reopen()[0], updated)
+            self.assertEqual(packet('remains open')['Offene Fragen'][0]['revision'], 2)
+        with patch.dict(self.config, sha256='different receipt'):
+            with self.assertRaisesMessage(ReviewError, 'Changed equipment evidence'):
+                reopen()
         self.assertFalse(packet('pair verified'))
         revised = packet('remains open')
         self.assertFalse(revised['Belegte Befunde'])
@@ -171,7 +188,9 @@ class EquipmentTests(SimpleTestCase):
 class BuildingTests(SimpleTestCase):
     def setUp(self):
         config = dict(entity_key='building:example', aliases=['Teststraße 5', 'Architect'],
+                      report_sha256='report', sheet_sha256='sheet',
                       context_units=['trafo'])
+        self.config = config
         self.enterContext(self.settings(PROJECT={'image_enquiries': {'test': config}}))
         review = dict(confirmed_fields=['photo_address', 'object_type', 'note_date_reading'],
                       photo_address='Teststraße 5', object_type='Postkarte', object_date={'from': 1900},
@@ -184,6 +203,20 @@ class BuildingTests(SimpleTestCase):
         self.enterContext(patch.object(entities.incoming, 'bound_report', return_value=self.report))
         self.records = self.enterContext(patch.object(entities.incoming, '_records',
                                                       return_value={'street': {'url': '/street'}}))
+
+    def test_alias_change_keeps_old_and_new_building_bindings_but_not_changed_sources(self):
+        source = entity_findings.building_source('test')
+        self.assertNotIn('aliases', source)
+        for seed in [source, dict(source, aliases=self.config['aliases'])]:
+            data = entity_findings.line(dict(kind='entity', source=seed, metadata_adopted=False))
+            before = entity_findings.attach(entities.building('Architect', None), data)
+            with patch.dict(self.config, aliases=['Architekt']):
+                self.assertIsNone(entities.building('Architect', None))
+                card = entities.building('Architekt', None)
+                self.assertEqual(entity_findings.attach(card, data), before)
+            with patch.dict(self.report['pins'], street='changed'):
+                with self.assertRaisesMessage(ReviewError, 'Changed building evidence'):
+                    entity_findings.attach(card, data)
 
     def test_address_architect_and_street_keep_distinct_roles(self):
         for query, row in [('Teststr. 5', None), ('Architect', None), ('', dict(unit='trafo', key='street'))]:

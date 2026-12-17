@@ -52,6 +52,7 @@
       {% if record.photo %}
         <a href="{% url 'workbench_compare' %}?photo={{ record_key|urlencode:'' }}">Foto prüfen</a>
         <a href="{% url 'archive_research' %}?item={{ record_key|urlencode:'' }}">Im Archiv recherchieren</a>
+        <a href="{% url 'intake' %}?item={{ record_key|urlencode:'' }}">Fall vorbereiten</a>
       {% else %}
         <p class="notice">Zu diesem Katalogeintrag ist keine Bilddatei zum Vergleich importiert.</p>
       {% endif %}

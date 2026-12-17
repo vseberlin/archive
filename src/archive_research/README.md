@@ -33,7 +33,8 @@ paths are required for optional OpenCLIP/text-region adapters. Core imports and
 CLI help use only the standard library; heavy dependencies load on demand.
 
 The CLI and workbench call the same application modules. HTTP reads prepared
-receipts and never launches extraction or submits model requests. Old package
+receipts. The only extraction exception is the explicitly enabled
+[single-photo intake](web/README.md#local-photo-intake). Old package
 imports and `Archive-tools/research_{packet,retrieve,assessment}.py` remain thin
 forwarders; reconciliation/accession and completed unit jobs retain their own
 legacy entry points. New research implementation belongs here.
@@ -49,8 +50,9 @@ legacy entry points. New research implementation belongs here.
 - **Processing:** extractors return versioned, source-bound receipts and explicit
   coverage. Recipes bind relevant settings, dependencies and model hashes. Local
   model files are explicit inputs; installing the application does not download
-  weights. HTTP requests read prepared results and never start processing or
-  model submissions.
+  weights. Archive views reuse prepared results. A signed-in local operator
+  can request German OCR and a DINOv3 query for one new photo in memory.
+  This exception grants no remote calls, batch processing or archive writes.
 - **Authority:** human-readable source bindings, research and review records are
   authoritative. SQLite and search/vector indexes are rebuildable projections.
   Research suggestions do not select Masters, adopt catalogue metadata or

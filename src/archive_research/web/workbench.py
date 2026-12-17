@@ -10,7 +10,7 @@ from django.shortcuts import redirect, render
 from django.urls import path, reverse
 from django.views.decorators.http import require_GET, require_POST
 
-from . import visual_review
+from . import authored, visual_review
 from . import reproduction_evidence
 from . import workbench_search as search
 from .views import operator
@@ -34,6 +34,7 @@ def workbench_routes(case_list):
     from .reproduction_search import search as reproduction_search
     from .reading_review import reading_review
     from .incoming import incoming, incoming_sheet
+    from .intake import intake
     from .entity_findings import save_finding
 
     def start(request):
@@ -50,6 +51,7 @@ def workbench_routes(case_list):
         path('', start, name='index'),
         path('start/', start, name='workbench_home'),
         path('recherche/', research, name='archive_research'),
+        path('recherche/vorbereiten/', intake, name='intake'),
         path('recherche/abdrucke/', reproductions, name='reproduction_panel'),
         path('recherche/abdrucke/suche/', reproduction_search, name='reproduction_search'),
         path('recherche/befund/', save_finding, name='save_entity_finding'),
@@ -72,12 +74,25 @@ def _url(name, **params):
     return reverse(name) + ('?' + urlencode(fields) if fields else '')
 
 
-def _media_url(kind, key):
-    return reverse('workbench_media', args=(kind,)) + '?' + urlencode({'key': key})
+def _media_url(kind, key, revision=None):
+    params = {'key': key}
+    if revision:
+        params['revision'] = revision
+    return reverse('workbench_media', args=(kind,)) + '?' + urlencode(params)
 
 
 METHODS = {'caption': 'Bildunterschrift · Textvorschlag', 'ocr': 'OCR der Zeitungsseite',
            'native-pdf-text': 'Text der PDF-Seite', 'pdf-native-text': 'Text der PDF-Seite'}
+
+
+def draft_problem(request, back, *, status=409):
+    """Keep submitted text available even if the form evidence cannot be reloaded."""
+    message = ('Die Belege haben sich geändert. Bitte den aktuellen Stand prüfen.' if status == 409 else
+               'Speicherstand unklar. Bitte vor einem erneuten Versuch den aktuellen Stand prüfen.')
+    fields = ('finding', 'reading', 'citation', 'text', 'reason')
+    draft = '\n\n'.join(request.POST[name] for name in fields if request.POST.get(name))
+    return render(request, 'research_web/workbench_save_problem.html',
+                  {'problem': message, 'draft': draft, 'back': back}, status=status)
 
 
 def _comparison(request):
@@ -93,7 +108,8 @@ def _comparison(request):
         raise Http404('Fotografie nicht gefunden')
 
     def link(**selection):
-        return _url('workbench_compare', photo=photo_key, text=text_query, **selection)
+        return _url('workbench_compare', photo=photo_key, text=text_query,
+                    photo_revision=photo.get('digest') if photo else None, **selection)
 
     store = reviews.configured_store()
     visual = visual_review.shortlist(photo, store) if photo else []
@@ -127,9 +143,19 @@ def _comparison(request):
         origin = search.get_crop(origin_key) if passage else None
         if not origin or not any(c['key'] == passage_key for c in origin['captions']):
             raise Http404('Die Textstelle ist diesem Ausschnitt nicht zugeordnet')
+    for name, row in (('photo', photo), ('crop', crop or origin)):
+        expected = get.get(name + '_revision')
+        if expected and (not row or expected != row.get('digest')):
+            raise ReviewConflict('The selected evidence changed')
     selected_hit = None
     for rank, hit in enumerate(visual, 1):
-        hit.update(rank=rank, url=link(crop=hit['key']), similarity=1 - hit['distance'])
+        if hit.get('photo_revision') and hit['photo_revision'] != photo.get('digest'):
+            raise ReviewConflict('Photo changed while ranking')
+        if hit['key'] == (origin_key or crop_key) and hit.get('crop_revision') and (
+                hit['crop_revision'] != (crop or origin).get('digest')):
+            raise ReviewConflict('Clipping changed while ranking')
+        hit.update(rank=rank, url=link(crop=hit['key'], crop_revision=hit.get('crop_revision')),
+                   similarity=1 - hit['distance'])
         if hit['key'] == (origin_key or crop_key):
             selected_hit = hit
     for hit in passages:
@@ -146,11 +172,16 @@ def _comparison(request):
     review = reviews.crop_review(photo, review_crop, line_key, link, _media_url, store) if review_crop else {}
     mode = get.get('view', '')
     show_crop = bool(crop and mode != 'page')
+    open_hits, visible_hits = [], []
+    can_hide = any(hit.get('status') == 'accepted' for hit in active_hits)
+    for hit in active_hits:
+        if can_hide and hit.get('open_suggestion') and hit is not selected_hit:
+            open_hits.append(hit)
+        else:
+            visible_hits.append(hit)
     context = {
-        'photo': photo, 'visual': visual, 'active_hits': active_hits,
+        'photo': photo, 'visual': visual, 'active_hits': visible_hits, 'open_hits': open_hits,
         'rejected_hits': [hit for hit in visual if hit.get('status') == 'rejected'],
-        'bulk_anchor': next((hit for hit in active_hits if hit.get('status') == 'accepted'), None),
-        'dismissible_count': sum(1 for hit in active_hits if hit.get('dismissible')),
         'text_query': text_query, 'passages': passages,
         'selected_hit': selected_hit, 'crop': crop, 'passage': passage, 'page': page,
         'box': selected.get('box_percent') if selected else None, 'enriched': enriched, **review,
@@ -169,19 +200,20 @@ def _comparison(request):
         if store:
             context['human_reading'] = reviews.current(store.transcription(passage)).get('text', '')
     if photo:
-        context.update(photo_image=_media_url('photo', photo_key), photo_original=_media_url('photo-original', photo_key))
+        context.update(photo_image=_media_url('photo', photo_key, photo.get('digest')),
+                       photo_original=_media_url('photo-original', photo_key, photo.get('digest')))
         if review_crop and settings.PROJECT.get('reproduction_panel'):
             context['pair_evidence'] = reproduction_evidence.evidence(
                 reproduction_evidence.saved_pairs(), photo_key, review_crop['key'],
                 photo['payload']['metadata'].get('master_sha256'),
                 review_crop['payload'].get('crop', {}).get('member_sha256'))
     if crop:
-        context.update(crop_image=_media_url('crop', crop_key), crop_url=link(crop=crop_key),
+        context.update(crop_image=_media_url('crop', crop_key, crop.get('digest')), crop_url=link(crop=crop_key),
                        full_page_url=link(crop=crop_key, view='page'))
     if page:
         key = page['key']
-        context.update(page_image=_media_url('leaf', key),
-                       page_original=_media_url('leaf-original', key) + '#page=' + str(page['payload']['source']['page']))
+        context.update(page_image=_media_url('leaf', key, page.get('digest')),
+                       page_original=_media_url('leaf-original', key, page.get('digest')) + '#page=' + str(page['payload']['source']['page']))
     return context
 
 
@@ -195,6 +227,8 @@ def compare(request):
         return redirect('workbench_cases')
     try:
         context = _comparison(request)
+    except ReviewConflict:
+        return HttpResponse('Der Beleg hat sich geändert. Bitte die Suche erneut öffnen.', status=409)
     except DatabaseError:
         return render(request, 'research_web/workbench_compare.html', {'offline': True}, status=503)
     except (ReviewError, OSError):
@@ -220,46 +254,50 @@ def save_review(request):
         return render(request, 'research_web/workbench_save_problem.html',
                       {'problem': message, 'draft': data.get('reading') or data.get('reason'), 'back': back},
                       status=status)
+    if action == 'dismiss':
+        return problem('Bitte den aktuellen Vergleich öffnen. Dort lassen sich offene Vorschläge ausblenden.', 409)
     try:
         store = reviews.configured_store()
         if not store:
             return problem('Kein Prüfspeicher eingerichtet.', 503)
-        photo = search.get_photo(photo_key) if photo_key else None
-        if action == 'dismiss' and photo and not line_key:
-            if not data.getlist('target'):
-                return problem('Bitte mindestens einen offenen Bildtreffer auswählen.', 400)
-            count = visual_review.dismiss_selected(photo, store, data, request.user.get_username())
-            messages.success(request, f'Als „Kein Abdruck“ gespeichert: {count}.')
-            return redirect(back)
-        crop = search.get_crop(crop_key)
-        if not crop or not crop.get('page') or (photo_key and not photo):
-            raise Http404()
-        author = request.user.get_username()
-        if action == 'match' and photo and not line_key:
-            store.save_match(photo, crop, binding=data.get('binding'), revision=int(data['revision']),
-                             status=data.get('status'), reason=data.get('reason', ''), author=author)
-        elif action == 'line':
-            passage = next((c for c in crop['captions'] if c['key'] == line_key), None)
-            if not passage:
-                raise Http404('Diese Zeile gehört nicht zum Ausschnitt.')
-            reading = data.get('reading', '')
-            if not reading.strip():
-                return problem('Bitte die gedruckte Zeile eintragen oder die bestehende Lesung übernehmen.', 400)
-            passage = {**passage, 'page': crop['page']}
-            store.save_line(crop, passage, binding=data.get('binding'),
-                            relationship_revision=int(data['relationship_revision']),
-                            transcription_revision=int(data['transcription_revision']), role=data.get('role'),
-                            text=reading, author=author)
-        else:
-            return problem('Bitte einen gültigen Prüfvorgang auswählen.', 400)
+        if action == 'line' and not data.get('reading', '').strip():
+            return problem('Bitte die gedruckte Zeile eintragen oder die bestehende Lesung übernehmen.', 400)
+        with authored.stable_projection(store):
+            notice = _save_selection(store, request, photo_key, crop_key, line_key)
     except ReviewConflict:
         return problem('Der Beleg oder seine Prüfung hat sich geändert. Bitte den aktuellen Stand öffnen.', 409)
     except (ReviewError, ValueError, KeyError):
         return problem('Die Auswahl konnte nicht gespeichert werden. Bitte die Eingaben prüfen.', 400)
     except (DatabaseError, OSError):
-        return problem('Der Suchindex oder Prüfspeicher ist derzeit nicht erreichbar.', 503)
-    messages.success(request, 'Prüfung gespeichert.')
+        return problem('Speicherstand unklar. Bitte prüfen Sie den aktuellen Stand vor einem erneuten Versuch.', 503)
+    messages.success(request, notice)
     return redirect(back)
+
+
+def _save_selection(store, request, photo_key, crop_key, line_key):
+    data = request.POST
+    action = data.get('action')
+    photo = search.get_photo(photo_key) if photo_key else None
+    crop = search.get_crop(crop_key)
+    if not crop or not crop.get('page') or (photo_key and not photo):
+        raise ReviewConflict('Source changed')
+    author = request.user.get_username()
+    if action == 'match' and photo and not line_key:
+        store.save_match(photo, crop, binding=data.get('binding'), revision=int(data['revision']),
+                         status=data.get('status'), reason=data.get('reason', ''), author=author)
+    elif action == 'line':
+        passage = next((c for c in crop['captions'] if c['key'] == line_key), None)
+        if not passage:
+            raise ReviewConflict('Caption changed')
+        reading = data.get('reading', '')
+        passage = {**passage, 'page': crop['page']}
+        store.save_line(crop, passage, binding=data.get('binding'),
+                        relationship_revision=int(data['relationship_revision']),
+                        transcription_revision=int(data['transcription_revision']), role=data.get('role'),
+                        text=reading, author=author)
+    else:
+        raise ReviewError('Unknown action')
+    return 'Prüfung gespeichert.'
 
 
 @login_required
