@@ -1,0 +1,654 @@
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const study = JSON.parse($('study-data').textContent);
+  const root = study.root, sources = new Map(study.items.map(i => [i.id, i]));
+  const viewer = window.PilotViewer($('viewer'));
+  const selected = new Set([root]), pages = new Set(), opened = new Set();
+  const firstDetail=study.questions.find(q=>q.points?.length);
+  if(!study.revision&&firstDetail)opened.add(firstDetail.id);
+  const seeds=new Set(study.seedKeys||study.items.map(i=>i.id));
+  const citedReadings=new Map();
+  const modal = $('editor'), inside = $('inside');
+  let browsing = false, saving = false, filter = 'Alle', results = [], searching = false;
+  const state = () => study.state;
+  const get = id => sources.get(id)||citedReadings.get(id);
+  const exclusions = () => state().ignored||{};
+  const ignored = i => !!i && !!exclusions()[i.id] && exclusions()[i.id].revision===i.revision;
+  const visible = i => !!i && !i.stale && !ignored(i);
+  const confirmed = i => i.confirmedPrint||Object.values(state().links[i.id]?.meanings||{}).includes('supported');
+  const activeItems = () => [...sources.values()].filter(visible);
+  if(activeItems().some(confirmed))filter='Belegt';
+  const stale = () => [...sources.values()].filter(i => i.stale);
+  const here = () => [...selected].filter(k => visible(get(k)));
+  function node(tag, cls, ...children) {
+    const el = document.createElement(tag);
+    el.className = cls;
+    el.append(...children);
+    return el;
+  }
+  const row = (...c) => node('div','row',...c);
+  const stack = (...c) => node('div','stack',...c);
+  const note = t => node('small','',t);
+  const heading = t => node('h2','',t);
+  const text = t => node('p','text',t);
+  function marked(value,ranges) {
+    const el=node('span','');
+    let start=0;
+    for (const [a,b] of ranges||[]) {
+      el.append(value.slice(start,a),node('mark','',value.slice(a,b)));
+      start=b;
+    }
+    el.append(value.slice(start));
+    return el;
+  }
+  function prepare(i) {
+    for(const r of i.ocr||[])if(r.id)citedReadings.set(r.id,{
+      id:r.id,title:i.title+' · '+(r.input==='ocr'?'Lesung':r.input),text:r.text,kind:'Text',
+      revision:r.revision,caption:'Quelle zum Bild'
+    });
+    if(i.query && i.markable) {
+      let pending;
+      i.loadMarks=()=>pending ||= fetch(location.pathname+'?'+new URLSearchParams({
+        marks:i.id,q:i.query,revision:i.revision
+      })).then(async res=>{
+        const data=await res.json();
+        if(!res.ok){i.markNote=data.error;throw new Error(data.error);}
+        i.markNote=data.markNote;
+        return i.marks=data.marks;
+      });
+    }
+    return i;
+  }
+  sources.forEach(prepare);
+  function button(label, fn, cls='', pressed) {
+    const b = node('button',cls,label);
+    b.type = 'button';
+    b.onclick = fn;
+    if (pressed !== undefined) b.setAttribute('aria-pressed',String(pressed));
+    return b;
+  }
+  function details(title, ...children) {
+    return node('details','item',node('summary','',title),...children);
+  }
+  function input(label, value, lines=1) {
+    const field = node(lines>1?'textarea':'input','');
+    field.value = value;
+    if (lines>1) field.rows=lines;
+    field.setAttribute('aria-label',label);
+    field.lang='de';
+    return field;
+  }
+  function dropdown(label, list, value) {
+    const field = node('select','');
+    field.setAttribute('aria-label',label);
+    for(const [k,v] of list) field.add(new Option(v,k));
+    field.value=value;
+    return field;
+  }
+  function checks(labels, current, title=x=>x) {
+    const group = node('div','checks');
+    for (const id of labels) {
+      const field = node('input','');
+      field.type='checkbox'; field.checked=current.includes(id); field.value=id;
+      group.append(node('label','check',field,title(id)));
+    }
+    group.values=()=>[...group.querySelectorAll('input:checked')].map(e=>e.value);
+    return group;
+  }
+  function edit(title,...children) {
+    $('modalTitle').textContent=title;
+    $('problem').textContent='';
+    inside.replaceChildren(...children);
+    modal.showModal();
+  }
+  $('close').onclick=()=>modal.close();
+  function error(message) { $(modal.open?'problem':'notice').textContent=message; }
+  async function candidate(key,saved){
+    const item=sources.get(key);
+    if(item?.revision===saved.revision)return item;
+    const response=await fetch(location.pathname+'?'+new URLSearchParams({candidate:key}));
+    const data=await response.json();
+    if(!response.ok||data.revision!==saved.revision)throw new Error('Der frühere Beleg ist nicht mehr aktuell.');
+    return prepare(data);
+  }
+  async function save(command) {
+    if(saving) return;
+    const before=exclusions();
+    const restore=command.action==='unignore';
+    const refs = command.refs || (!restore&&get(command.key)?[command.key]:[]);
+    const bindings = restore?{[command.key]:before[command.key].revision}:Object.fromEntries(refs.map(k=>[k,get(k).revision]));
+    const queries = Object.fromEntries(refs.filter(k=>get(k).query).map(k=>[k,get(k).query]));
+    saving=true;
+    $('saved').textContent='Speichert …';
+    $('problem').textContent=''; $('notice').textContent='';
+    inside.inert=true; $('close').disabled=true;
+    try {
+      const response=await fetch(location.pathname,{method:'POST',
+        headers:{'Content-Type':'application/json','X-CSRFToken':document.querySelector('[name=csrfmiddlewaretoken]').value},
+        body:JSON.stringify({...command,bindings,queries,revision:study.revision,plan:study.plan})});
+      const data=await response.json();
+      if(!response.ok) throw new Error(data.error);
+      Object.assign(study,data);
+      let refreshViewer=false;
+      for(const id of selected)if(ignored(get(id))){
+        selected.delete(id);pages.delete(id);refreshViewer=true;
+      }
+      for(const [id,saved] of Object.entries(before)){
+        if(exclusions()[id]||sources.has(id))continue;
+        try{sources.set(id,await candidate(id,saved));}
+        catch(e){$('notice').textContent='Wieder freigegeben. Der frühere Beleg lässt sich nicht laden. Bitte erneut suchen.';}
+      }
+      if(restore||filter==='Ignoriert'&&!Object.keys(exclusions()).length)filter='Alle';
+      if(command.action==='detach'){
+        sources.delete(command.key);selected.delete(command.key);pages.delete(command.key);
+      }
+      if(command.action==='answer') opened.delete(command.key);
+      if(command.action==='lead') opened.add('lead-'+study.revision);
+      if(modal.open) modal.close();
+      if(refreshViewer)viewer.show(here().map(get));
+      render();
+      if(data.backup_failed) error('Gespeichert. Sicherung fehlgeschlagen. Eingabe nicht wiederholen.');
+    } catch(e) {
+      $('saved').textContent='Stand überprüfen';
+      error(e instanceof SyntaxError || e instanceof TypeError ? 'Antwort unklar. Seite vor erneutem Speichern neu laden.' : e.message);
+    } finally { saving=false; inside.inert=false; $('close').disabled=false; }
+  }
+  modal.oncancel=e=>{if(saving)e.preventDefault();};
+  function goals() {
+    const g=checks(study.goals,state().goals), r=checks(study.roles,state().roles);
+    edit('Was möchten wir herausfinden?',g,heading('Rollen von Personen'),r,
+      note('Passende Fragen stehen zuerst. Alle anderen bleiben erreichbar.'),
+      button('Übernehmen',()=>{
+        const roles=r.values(), goals=g.values();
+        if(roles.length && !goals.includes('Personen')) goals.push('Personen');
+        if(!goals.length) return error('Bitte ein Ziel wählen.');
+        save({action:'direction',goals,roles});
+      },'primary'));
+  }
+  $('goal').onclick=goals;
+  $('help').onclick=()=>edit('Mit '+study.label+' arbeiten',
+    heading('Verbindungen prüfen'),text('„Belegt“ zeigt bestätigte Verbindungen und Abdrucke. „Ohne Bezug“ blendet genau diesen Treffer für '+study.label+' auch bei späteren Suchen aus. Unter „Ignoriert“ können Sie ihn wieder einblenden. Andere Studien und das Archiv bleiben unverändert.'),
+    heading('Spuren aus Bildern'),text('Die Zahl am Begriff zählt Bilder. Ein Klick zeigt Herkunft und Suchbereich. „Als Frage“ übernimmt die Belege in eine offene Spur. Ungeprüfte Lesungen bitte am Bild kontrollieren.'),
+    heading('1 · Frage öffnen'),text('Ein Vorschlag bleibt offen, bis Sie ihn bestätigen. Unter „Schilder vergrößern“ führt jede Nummer direkt zum Bilddetail. Zurückgestellte und geklärte Antworten können Sie wieder öffnen.'),
+    heading('2 · Bilder vergleichen'),text('Unter „Zusammenhänge“ mehrere Bilder auswählen und gemeinsam anzeigen. „Merken“ speichert eine Spur. „Verknüpfen“ hält fest, was genau zwei Aufnahmen verbindet. Jede Bedeutung kann offen oder belegt sein.'),
+    heading('3 · Befund festhalten'),text('Bei einer Korrektur oder neuen Frage die Belege aus Vergleich und Merkliste auswählen. Entscheidungen werden sofort für diese Studie gespeichert. Die aktuelle Bildauswahl gilt nur für diese Seite.'),
+    heading('4 · Entwurf prüfen'),text('Bestätigte Antworten aktualisieren den Entwurf. Eigener Wortlaut bleibt stehen. Über „Bearbeiten · Verlauf“ können Sie ein Feld zurücksetzen. „Verlauf“ oben nimmt die letzte Änderung zurück.'));
+  function showGallery(on) {
+    browsing=on; $('browse').hidden=!on; $('panes').hidden=on;
+    $('related').setAttribute('aria-pressed',on); $('single').setAttribute('aria-pressed',!on);
+    if(on) gallery(); else viewer.resize();
+    window.scrollTo(0,0);
+  }
+  function compare() {
+    showGallery(false);
+    viewer.show(here().flatMap(k=>{
+      const i=get(k);
+      return pages.has(k)?[i,{id:'page-'+k,title:i.title+' · ganze Seite',image:i.page}]:[i];
+    }));
+    strip();suggestions();
+  }
+  function select(ids) {
+    selected.clear(); selected.add(root); pages.clear();
+    ids.forEach(k=>{if(visible(get(k)))selected.add(k);});
+    compare();
+  }
+  function focus(id,point) {
+    if(!visible(get(id)))return;
+    selected.add(id); compare(); viewer.focus(id,point);
+  }
+  function toggle(id) {
+    if(id===root)return;
+    if(selected.has(id)){selected.delete(id);pages.delete(id);} else selected.add(id);
+    if(browsing)gallery();else compare();
+  }
+  $('single').onclick=()=>showGallery(false);
+  $('related').onclick=$('add').onclick=()=>showGallery(true);
+  $('compare').onclick=compare;
+  $('clear').onclick=()=>{selected.clear();selected.add(root);pages.clear();gallery();};
+  $('reset').onclick=()=>select([]);
+  $('wide').onclick=()=>{
+    const wide=$('panes').classList.toggle('wide');
+    $('wide').textContent=wide?'Mit Beschreibung':'Breiter Vergleich';viewer.resize();
+  };
+  function thumb(i) {
+    if(!i.thumb)return node('span','doc',i.caption || 'Text');
+    const img=node('img','');img.alt='';img.loading='lazy';img.src=i.thumb;
+    return img;
+  }
+  function strip() {
+    $('selection').textContent=here().length>1 ? 'Vergleich · '+here().length : 'Fotos zum Vergleich auswählen';
+    const list=$('strip'); list.replaceChildren();
+    const keys=new Set([root,...selected,...seeds,...state().pins,...Object.keys(state().links)]);
+    for(const id of keys){
+      const i=get(id);
+      if(!visible(i)) continue;
+      const b=button(i.shortTitle||i.title,()=>id===root?select([]):toggle(id),'mini',selected.has(id));
+      b.prepend(thumb(i));b.title=i.title+' · '+i.caption;
+      list.append(b);
+    }
+    const original=$('original');original.replaceChildren();
+    for(const k of here()){
+      const i=get(k);
+      const d=details(i.title+' · '+i.caption,text(marked(i.text || 'Kein Text verfügbar.',i.ranges)));
+      for(const o of i.ocr||[])if(!ignored(o))d.append(details(o.input==='title'?'Findmittel':o.input==='caption'?'Bildunterschrift':'OCR · ungeprüft',
+        note('Nur Lesehilfe. Für die Antwort die Aufnahme selbst prüfen.'),text(o.text)));
+      if(i.reviewed)d.append(note('Geprüfte Lesung'),text(i.reviewed));
+      if(k!==root)d.append(row(button('Verbindung bearbeiten',()=>relationship(i),'plain'),ignoreButton(i)));
+      original.append(d);
+    }
+    original.prepend(heading('Originale und Quellen'));
+  }
+  function fieldEditor(k) {
+    const val=input(study.names[k],study.fields[k],k==='description'?5:2);
+    const controls=row(button('Wortlaut festhalten',()=>save({action:'edit',key:k,text:val.value}),'primary'));
+    if(k in state().manual) controls.append(button('Automatik verwenden',()=>save({action:'auto',key:k})));
+    const history=stack();
+    for(const v of [...study.history].reverse()){
+      if(v.revision && v.fields[k]===study.history[v.revision-1].fields[k])continue;
+      const box=node('div','item',note(version(v)),text(v.fields[k]||'—'));
+      if(v.fields[k]!==study.fields[k])box.append(button('Wiederherstellen',()=>save({action:'restore',key:k,from:v.revision}),'plain'));
+      history.append(box);
+    }
+    edit(study.names[k],val,controls,note('Eigener Wortlaut bleibt bei weiteren Entscheidungen erhalten.'),
+      details('Automatischer Vorschlag',text(study.auto[k]||'—')),heading('Feldverlauf'),history);
+  }
+  const version=v=>'Stand '+v.revision+' · '+v.label+(v.author?' · '+v.author+' · '+new Date(v.created_at).toLocaleString('de-DE'):'');
+  $('trail').onclick=()=>{
+    const list=stack();
+    for(const v of [...study.history].reverse()){
+      const d=details(version(v));
+      for(const [k,name] of Object.entries(study.names)){
+        if(!v.revision||v.fields[k]!==study.history[v.revision-1].fields[k])d.append(note(name),text(v.fields[k]||'—'));
+      }
+      if(v.detail)d.append(text(v.detail));
+      list.append(d);
+    }
+    const undo=button('Letzte Änderung zurücknehmen',()=>save({action:'undo'}));
+    undo.disabled=!study.revision;
+    edit('Verlauf',note('Zurücknehmen legt einen neuen Stand an. Einzelne Felder über den Entwurf wiederherstellen.'),undo,list);
+  };
+  function metadata() {
+    const d=$('draft');
+    d.replaceChildren(row(heading('Beschreibungsentwurf'),note('Katalog bleibt unverändert')));
+    if(!study.fields.description && !('description' in state().manual)){
+      d.append(node('div','',note('Aus dem Katalog · '+get(root).title),text(get(root).text)));
+    }
+    for(const [k,name] of Object.entries(study.names)){
+      const custom=k in state().manual;
+      const field=node('div','field',row(node('strong','',name),custom?node('span','tag','Manuell'):''),
+        button('Bearbeiten · Verlauf',()=>fieldEditor(k),'tiny'),text(study.fields[k]||'Noch keine bestätigte Angabe'));
+      if(custom&&study.auto[k]!==study.fields[k])field.append(note('Automatischer Vorschlag weicht ab.'));
+      d.append(field);
+    }
+  }
+  function citations(refs) {
+    const ids=[...new Set([...refs,...here(),...state().pins])].filter(k=>visible(get(k)));
+    return checks(ids,refs,k=>get(k).title);
+  }
+  function newLead(suggestion) {
+    const title=input('Frage oder Spur',suggestion?.question||'',3);
+    const group=dropdown('Richtung',study.goals.map(x=>[x,x]),suggestion?.group||state().goals[0]);
+    const ids=suggestion?[...new Set(suggestion.origins.map(o=>o.ref||o.id))]:here();
+    const refs=citations(ids);
+    edit('Frage oder Spur hinzufügen',title,group,note('Belege aus Auswahl und Merkliste'),refs,
+      note('Bis zu 12 Belege auswählen. Die Zuordnung zum Ausgangsfoto bleibt offen.'),
+      button('Als offene Spur speichern',()=>{
+        if(!title.value.trim())return error('Bitte die Frage oder Beobachtung eintragen.');
+        if(!refs.values().length||refs.values().length>12)return error('Bitte 1 bis 12 Belege auswählen.');
+        save({action:'lead',title:title.value,group:group.value,refs:refs.values()});
+      },'primary'));
+  }
+  $('lead').onclick=()=>newLead();
+  {% include 'research_web/pilot_assistant.html' %}
+  function leadsFor(items) {
+    const grouped=new Map();
+    for(const i of items){
+      if(!visible(i))continue;
+      for(const lead of i.leads||[]){
+        if(lead.ref&&ignored(get(lead.ref)))continue;
+        const k=JSON.stringify(lead.identity);
+        if(!grouped.has(k))grouped.set(k,{...lead,origins:[],ids:new Set()});
+        const entry=grouped.get(k);
+        entry.ids.add(i.id);
+        entry.origins.push({id:i.id,ref:lead.ref,field:lead.field,term:lead.term,unchecked:lead.unchecked});
+      }
+    }
+    return [...grouped.values()].sort((a,b)=>a.priority-b.priority||b.ids.size-a.ids.size);
+  }
+  function runLead(lead,scope=lead.search,unit=lead.unit){
+    if(unit&&!study.units.includes(unit))return error('Sammlung derzeit nicht im Suchindex.');
+    $('term').value=lead.term;$('scope').value=scope;$('unit').value=unit;
+    discover(scope,lead.term,unit);
+  }
+  function showLead(lead){
+    const scope=dropdown('Suchbereich',[['Archiv','Gesamtes Archiv'],['Katalog','Katalog und Findmittel']],lead.search);
+    const unit=dropdown('Sammlung',[['','Alle Sammlungen'],...study.units.map(u=>[u,study.collections?.[u]||u])],lead.unit);
+    const references=stack();
+    for(const id of lead.ids){
+      const tags=lead.origins.filter(o=>o.id===id).map(o=>o.field+' · '+o.term);
+      references.append(row(button(get(id).title,()=>{modal.close();focus(id);},'tiny'),note(tags.join(' / '))));
+    }
+    edit(lead.role+' · '+lead.term,note('Vorschlag aus den genannten Bildern. Bezug zum Ausgangsfoto offen.'),
+      row(scope,unit,button('Suchen',()=>{
+        if(scope.selectedIndex===-1||unit.selectedIndex===-1)return error('Bitte einen verfügbaren Suchbereich wählen.');
+        modal.close();runLead(lead,scope.value,unit.value);
+      },'primary')),
+      row(button('Als Frage',()=>{modal.close();newLead(lead);}),
+          button('Bilder vergleichen',()=>{modal.close();select([...lead.ids]);})),
+      heading('Herkunft · '+lead.ids.size),references);
+  }
+  function suggestions(){
+    const active=new Set([...seeds,...selected,...state().pins,...Object.keys(state().links),...Object.keys(state().sources||{})]);
+    const all=leadsFor(sources.values());
+    const chips=$('leadChips'),list=$('leadList');
+    $('suggestions').hidden=!all.length;
+    chips.replaceChildren();list.replaceChildren();
+    const known=l=>l.origins.some(o=>active.has(o.id)||active.has(o.ref));
+    const label=l=>l.role+' · '+l.term+' ('+l.ids.size+')'+(l.origins.every(o=>o.unchecked)?' · ungeprüft':'');
+    const primary=all.filter(known);
+    for(const l of primary.slice(0,4)){
+      const b=button(label(l),()=>showLead(l),'tiny');
+      chips.append(b);
+    }
+    $('allLeads').textContent=(list.hidden?'Alle Spuren':'Einklappen')+' · '+all.length;
+    for(const [title,entries] of [['Im Fall und in der Auswahl',primary],['Weitere Bildvorschläge',all.filter(l=>!known(l))]]){
+      if(!entries.length)continue;
+      list.append(note(title));
+      for(const l of entries){
+        const line=row(button(label(l),()=>showLead(l),'plain'),
+          button(l.search+' durchsuchen',()=>runLead(l),'tiny'),button('Als Frage',()=>newLead(l),'tiny'));
+        line.classList.add('item');list.append(line);
+      }
+    }
+  }
+  $('allLeads').onclick=()=>{
+    $('leadList').hidden=!$('leadList').hidden;
+    $('allLeads').setAttribute('aria-expanded',String(!$('leadList').hidden));suggestions();
+  };
+  function question(q) {
+    const a=state().answers[q.id];
+    const originalRefs=a?.refs||q.refs, refs=originalRefs.filter(k=>visible(get(k))), badge=q.group;
+    const incomplete=refs.length!==originalRefs.length;
+    const body=node('div','answer stack');
+    const d=details(q.title,body);
+    d.firstChild.append(' ',note(badge));
+    d.open=opened.has(q.id);
+    d.ontoggle=()=>d.open?opened.add(q.id):opened.delete(q.id);
+    const wording=a?.text??q.answer;
+    if(wording)body.append(note(a?.status==='supported'?'Bestätigte Antwort':a?'Bisherige Antwort':'Vorschlag'),text(wording));
+    if(q.hint)body.append(note(q.hint));
+    if(incomplete)body.append(note('Beleg ausgeblendet oder nicht verfügbar. Bitte Antwort und Belege über „Korrigieren“ prüfen.'));
+    if(q.group==='Personen'&&state().roles.length)body.append(note('Gesuchte Rollen · '+state().roles.join(', ')));
+    for(const lead of leadsFor(refs.map(get)).filter(l=>l.group===q.group).slice(0,4)){
+      body.append(button(lead.search+' nach „'+lead.term+'“ durchsuchen',()=>runLead(lead),'plain'));
+    }
+    const links=row();
+    for(const k of refs){
+      if(get(k)&&!get(k).stale)links.append(button(get(k).title,()=>focus(k),'tiny'));
+    }
+    if(refs.length>1)links.append(button('Zusammen zeigen',()=>select(refs),'tiny'));
+    body.append(links);
+    if(q.points) {
+      const points=row(note('Schilder vergrößern'));
+      for(const [label,index,x,y,zoom] of q.points){
+        const id=(study.seedKeys||study.items.map(i=>i.id))[index];
+        if(visible(get(id)))points.append(button(label,()=>focus(id,{x,y,zoom}),'tiny'));
+      }
+      if(points.children.length>1)body.append(points);
+    }
+    const answer=(status,value,ids,tags)=>save({action:'answer',key:q.id,status,text:value,refs:ids,tags});
+    const actions=row();
+    if(!incomplete&&wording&&refs.length&&a?.status!=='supported')actions.append(button('Bestätigen',()=>answer('supported',wording,refs,(a?.tags||[]).join(', ')),'primary'));
+    actions.append(button(wording?'Korrigieren':'Antwort hinzufügen',()=>{
+      const val=input('Antwort',wording,4), tags=input('Schlagwörter',(a?.tags||[]).join(', ')), citing=citations(refs);
+      function submit(status){
+        if(!citing.values().length)return error('Bitte mindestens einen Beleg auswählen.');
+        if(status==='supported'&&!val.value.trim())return error('Bitte eine Antwort eintragen.');
+        answer(status,val.value,citing.values(),tags.value);
+      }
+      edit(q.title,val,note('Schlagwörter ergänzen, durch Komma getrennt'),tags,note('Belege auswählen'),citing,
+        row(button('Bestätigen',()=>submit('supported'),'primary'),button('Als offene Antwort behalten',()=>submit('open'))));
+    }));
+    if(!incomplete&&refs.length)actions.append(button(a&&a.status!=='open'?'Wieder öffnen':'Zurückstellen',
+      ()=>answer(a&&a.status!=='open'?'open':'deferred',wording,refs,(a?.tags||[]).join(', '))));
+    if(q.id in state().custom)actions.append(button('Spur entfernen',()=>save({action:'remove',key:q.id}),'plain'));
+    for(const method of study.imageSearch?.[q.group]||[]){
+      actions.append(button(method==='Abdruck'?'Abdrucksuche':'Ähnliche Bilder · '+method,()=>discover(method)));
+    }
+    body.append(actions);
+    return d;
+  }
+  function questions(){
+    const all=[...study.questions,...Object.values(state().custom)];
+    const groups={open:[],supported:[],deferred:[]};
+    for(const q of all)groups[state().answers[q.id]?.status||'open'].push(q);
+    const target=$('questions');
+    $('count').textContent='Offene Fragen ('+groups.open.length+')';
+    const weight=q=>Number(!state().goals.includes(q.group));
+    groups.open.sort((a,b)=>weight(a)-weight(b));
+    target.replaceChildren(...groups.open.map(question));
+    for(const [k,label] of [['supported','Geklärt'],['deferred','Zurückgestellt']]){
+      const group=details(label+' ('+groups[k].length+')',...groups[k].map(question));
+      group.open=opened.has(k);group.ontoggle=()=>group.open?opened.add(k):opened.delete(k);
+      target.append(group);
+    }
+  }
+  function ignoreButton(i){
+    const key=i.id,s=state(),link=s.links[key];
+    const cited=[...study.questions,...Object.values(s.custom)].filter(q=>
+      s.answers[q.id]?.refs.includes(key)||s.custom[q.id]?.refs.includes(key));
+    const supported=Object.values(link?.meanings||{}).includes('supported');
+    const hide=()=>save({action:'ignore',key});
+    const control=button('Ohne Bezug',()=>{
+      if(cited.length||supported){
+        edit('Beleg wird verwendet',note('Vor dem Ausblenden bitte die Zuordnung prüfen.'),
+          ...cited.map(q=>button(q.title,()=>{modal.close();opened.add(q.id);opened.add(s.answers[q.id]?.status);questions();showGallery(false);})),
+          ...(supported?[button('Verbindung ändern',()=>{modal.close();relationship(i);})]:[]));
+      }else if(link||s.pins.includes(key)){
+        edit('Ohne Bezug zu '+study.label+'?',text(i.title),
+          note('Entfernt diesen Treffer aus der Merkliste und löst seine offenen Verbindungen. Über den Verlauf lässt sich der ganze Schritt zurücknehmen.'),
+          button('Für diese Studie ausblenden',hide,'primary'));
+      }else hide();
+    },'tiny');
+    control.title='Nur für '+study.label+' ausblenden. Unter „Ignoriert“ wieder einblenden.';
+    return control;
+  }
+  function ignoredList(target){
+    target.append(note('Nur für '+study.label+' ausgeblendet. Wieder eingeblendete Treffer sind zunächst Vorschläge.'));
+    for(const [key,saved] of Object.entries(exclusions()).reverse()){
+      const preview=node('div','stack ignored-preview');
+      const show=button('Ansehen',async()=>{
+        show.disabled=true;
+        try{
+          const item=await candidate(key,saved);
+          if(item.thumb)preview.append(thumb(item));
+          if(item.snippet||item.text)preview.append(text(item.snippet||item.text.slice(0,320)));
+          show.hidden=true;
+        }catch(e){preview.replaceChildren(note('Früherer Beleg nicht verfügbar.'));show.disabled=false;}
+      },'tiny');
+      const details=[saved.caption,saved.query&&'Suche „'+saved.query+'“','Stand '+saved.origin].filter(Boolean);
+      target.append(node('article','box stack',row(node('strong','grow',saved.title),show,
+        button('Wieder einblenden',()=>save({action:'unignore',key}),'tiny')),note(details.join(' · ')),preview));
+    }
+  }
+  function relationship(i) {
+    const key=i.id, link=state().links[key];
+    const meanings=node('div','checks'), options=new Map();
+    for(const name of study.relations){
+      const choices=[['','—'],['open','Spur']];
+      if(!['Zusammenhang offen','Möglicher Abdruck'].includes(name))choices.push(['supported','Belegt']);
+      const field=dropdown(name,choices,link?.meanings[name]||'');
+      options.set(name,field);
+      meanings.append(node('label','',name,field));
+    }
+    const memo=input('Notiz',link?.note||'',2);
+    const buttons=row(button('Verbindung speichern',()=>{
+      const values=Object.fromEntries([...options].filter(([,v])=>v.value).map(([k,v])=>[k,v.value]));
+      if(!Object.keys(values).length)return error('Bitte eine Bedeutung wählen.');
+      save({action:'link',key,meanings:values,note:memo.value});
+    },'primary'));
+    if(link)buttons.append(button('Verbindung entfernen',()=>save({action:'unlink',key})));
+    edit('Verbindung · '+i.title,note('Bezug zu '+get(root).title+' · „—“ entfernt eine Bedeutung. Abdruckentscheidungen verbleiben bei Prüfen.'),
+      meanings,note('Notiz zur Verbindung'),memo,buttons);
+  }
+  function card(i) {
+    const k=i.id, picked=selected.has(k), link=state().links[k], pinned=state().pins.includes(k);
+    const tile=node('article','tile box'+(picked?' picked':''));
+    const img=button('',()=>focus(k),'preview');
+    img.append(thumb(i));img.setAttribute('aria-label',i.title+' vergrößern');
+    tile.append(img,node('h3','',i.title),text(i.caption));
+    if(i.reason)tile.append(note(i.reason));
+    if(leadsFor([i]).length)tile.append(button('Spuren aus diesem Bild',()=>{
+      const options=leadsFor([i]).map(l=>button(l.role+' · '+l.term,()=>{modal.close();showLead(l);},'tiny'));
+      edit(i.title,row(...options));
+    },'plain'));
+    if((i.kind==='Zeitung'||i.newspaper)&&!i.review)tile.append(note('Vorschlag · Ein Treffer auf derselben Seite belegt keinen Zusammenhang.'));
+    if(i.review)tile.append(node('span','tag',i.review));
+    if(i.reviewed)tile.append(text(i.reviewed));
+    if(i.geometry!==undefined){
+      const g=i.geometry?.check;
+      tile.append(note(g?(g.supported?'Geometrie bestätigt':'Geometrie offen')+' · '+g.method+
+        (g.matched>=12?' + RANSAC · '+g.inliers+'/'+g.matched:' · '+g.matched+' Punkte'):'Keine gespeicherte Geometrieprüfung'));
+    }
+    if(i.snippet)tile.append(node('p','clip',marked(i.snippet,i.snippetRanges)));
+    else if(i.text){
+      const description=details(i.kind==='Zeitung'?'Textvorschlag prüfen':'Beschreibung',node('p','clip',i.text));
+      description.open=i.kind==='Zeitung'&&!i.crop;
+      tile.append(description);
+    }
+    if(link){
+      const badges=row();
+      for(const [name,status] of Object.entries(link.meanings))badges.append(node('span','tag '+status,(status==='open'?'Spur · ':'✓ ')+name));
+      tile.append(badges);
+      if(link.note)tile.append(text(link.note));
+    }
+    const buttons=node('div','row push');
+    if(i.query)buttons.append(button(i.kind==='Zeitung'?'Fundstelle zeigen':'Öffnen',()=>focus(k),'tiny'));
+    if(k!==root){
+      buttons.append(button(picked?'✓ Auswahl':'Auswählen',()=>toggle(k),'tiny',picked),
+        button(pinned?'✓ Gemerkt':'Merken',()=>save({action:'pin',key:k}),'tiny',pinned),
+        button(link?'Verbindung ändern':'Verknüpfen',()=>relationship(i),'tiny'),ignoreButton(i));
+    } else buttons.append(note('Immer im Vergleich'));
+    if(i.crop||i.newspaper&&i.page)buttons.append(button('Foto + Ausschnitt + Seite',()=>{
+      selected.add(k);pages.add(k);compare();
+    },'tiny'));
+    if(i.compare){
+      const link=node('a','','Paar prüfen ↗');link.href=i.compare;link.target='_blank';link.rel='noopener';
+      link.title='Separate Abdruckprüfung öffnen. Nach dem Speichern die Studie neu laden.';buttons.append(link);
+    }
+    tile.append(buttons);
+    return tile;
+  }
+  function gallery(){
+    suggestions();
+    const filters=$('filters'),target=$('gallery');
+    filters.replaceChildren(); target.replaceChildren();
+    const groups=new Map(), s=state();
+    const all=activeItems();
+    $('related').textContent='Zusammenhänge · '+(all.length-1);
+    const ignoredCount=Object.keys(exclusions()).length;
+    const tests={
+      'Alle':()=>true,'Belegt':confirmed,'Verknüpft':i=>i.id in s.links,'Merkliste':i=>s.pins.includes(i.id),
+      'Bilder':i=>['Bild','Foto'].includes(i.kind),'Zeitungen':i=>i.kind==='Zeitung'||i.newspaper,'Texte':i=>i.kind==='Text',
+      'Vorschläge':i=>i.id!==root&&!s.links[i.id]&&!i.review,
+      'Suchergebnis':i=>results.includes(i.id)
+    };
+    for(const [name,test] of Object.entries(tests)){
+      if(name==='Suchergebnis'&&!results.length&&filter!==name)continue;
+      filters.append(button(name+' · '+all.filter(test).length,()=>{filter=name;gallery();},'tiny',filter===name));
+    }
+    if(ignoredCount)filters.append(button('Ignoriert · '+ignoredCount,()=>{filter='Ignoriert';gallery();},'tiny',filter==='Ignoriert'));
+    if(filter==='Ignoriert')ignoredList(target);
+    const shown=filter==='Ignoriert'?[]:filter==='Suchergebnis'?results.map(get).filter(visible):all.filter(tests[filter]);
+    for(const i of shown){
+      const title=filter==='Suchergebnis'?'Aktuelle Treffer':i.id in s.links?'Gespeicherte Verbindungen':
+        i.group || (s.pins.includes(i.id)?'Merkliste':'Weitere Vorschläge');
+      if(!groups.has(title))groups.set(title,node('div','tiles'));
+      groups.get(title).append(card(i));
+    }
+    for(const [label,tiles] of groups)target.append(heading(label),tiles);
+    if(!groups.size&&filter!=='Ignoriert')target.append(text('Keine Belege in dieser Auswahl.'));
+    $('summary').textContent='Ausgangsfoto + '+(here().length-1)+' ausgewählt · '+s.pins.length+' gemerkt';
+    $('compare').textContent=here().length>1?'Auswahl vergleichen':'Zur Einzelrecherche';
+  }
+  let lastSearch;
+  function progress(){
+    if(!lastSearch||searching)return;
+    const {method,q,more,missing,offset}=lastSearch, counts=new Map();
+    const items=results.map(get).filter(visible);
+    if(q)for(const {unit} of items)counts.set(unit,(counts.get(unit)||0)+1);
+    $('progress').textContent=method+' · '+items.length+(more?' Treffer angezeigt':' Treffer')+
+      [...counts].map(([u,n])=>' · '+(study.collections?.[u]||u)+' '+n).join('')+
+      (missing.length?' · Keine Treffer oder nicht verfügbar: '+missing.join(', '):'')+
+      (more&&offset>=400?' · Bitte Suche eingrenzen':'');
+  }
+  async function discover(method,q='',unit='',offset=0){
+    if(searching)return;
+    showGallery(true);
+    searching=true;lastSearch=null;
+    const alternatives=$('alternatives');
+    alternatives.hidden=true;alternatives.replaceChildren();
+    $('progress').textContent=method+' sucht …';
+    $('notice').textContent='';
+    $('more').hidden=true;
+    const controls=['dino','print','clip', 'search'];
+    controls.forEach(k=>$(k).inert=true);
+    try {
+      const res=await fetch(location.pathname+'?'+new URLSearchParams({method,q,unit,offset}));
+      const data=await res.json();
+      if(!res.ok||data.error)throw new Error(data.error);
+      const ids=new Set(offset?results:[]);
+      for(const item of data.items){
+        const prev=get(item.id);
+        if(prev&&(prev.stale||prev.revision!==item.revision))throw new Error('Quelle geändert. Bitte neu laden.');
+        sources.set(item.id,prepare({...prev,...item,...(item.query?{marks:undefined,markNote:''}:{})}));
+        ids.add(item.id);
+      }
+      results=[...ids];filter='Suchergebnis';
+      if(data.alternatives?.length){
+        alternatives.hidden=false;
+        alternatives.append(note('Keine gemeinsame Fundstelle. Einzeln suchen'));
+        for(const term of data.alternatives)alternatives.append(button(term,()=>{
+          runLead({term,search:method,unit});
+        },'tiny'));
+      }
+      lastSearch={method,q,more:data.more,missing:data.missing,offset};
+      $('more').hidden=!data.more||offset>=400;
+      $('more').onclick=()=>discover(method,q,unit,offset+40);
+      if(browsing)gallery();else suggestions();
+    }catch(e){$('progress').textContent='Suche unvollständig';error(e.message);}
+    finally{searching=false;progress();controls.forEach(k=>$(k).inert=false);}
+  }
+  $('dino').onclick=()=>discover('DINOv3');
+  $('clip').onclick=()=>discover('CLIP');
+  $('print').onclick=()=>discover('Abdruck');
+  $('search').onsubmit=e=>{e.preventDefault();discover($('scope').value,$('term').value,$('unit').value);};
+  function render() {
+    $('saved').textContent=study.revision?'Gespeichert · Stand '+study.revision:'Noch keine Entscheidung';
+    $('goal').textContent='Ziel · '+[...state().goals,...state().roles].join(', ')+' ▾';
+    $('related').textContent='Zusammenhänge · '+(activeItems().length-1);
+    progress();
+    strip();metadata();questions();suggestions();
+    if(browsing)gallery();
+    if(stale().length){
+      $('notice').replaceChildren(text('Veraltete Belege. Betroffene Angaben im Entwurf vor Verwendung prüfen. Lösen entfernt Verbindungen und öffnet betroffene Antworten erneut.'));
+      for(const i of stale())$('notice').append(button(i.title+' lösen',()=>save({action:'detach',key:i.id})));
+    }
+  }
+  const params=new URLSearchParams(location.search),start=params.get('focus');
+  if(visible(get(start)))selected.add(start);
+  viewer.show(here().map(get));
+  render();
+  const query=(params.get('q')||'').trim().slice(0,150);
+  if(query){
+    $('term').value=query;
+    $('scope').value=params.get('scope')==='Katalog'?'Katalog':'Archiv';
+    $('unit').value=study.units.includes(params.get('unit'))?params.get('unit'):'';
+    discover($('scope').value,query,$('unit').value).then(()=>{
+      if(results.includes(start))focus(start);
+    });
+  }
+})();
+</script>

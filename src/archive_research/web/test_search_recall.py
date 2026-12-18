@@ -1,0 +1,58 @@
+"""Recall and adjacency regressions for the archive-wide text search."""
+from unittest.mock import patch
+
+from django.test import SimpleTestCase
+
+from . import archive_search, text_evidence
+
+
+class SearchRecallTests(SimpleTestCase):
+    def test_long_word_prefix_hits_share_first_page_and_preserve_pagination(self):
+        exact = [dict(unit='wf-sender', kind='passage', key=f'exact{i}',
+                      text='Pumpgestell', payload={}) for i in range(5)]
+        compound = dict(unit='wf-sender', kind='passage', key='WFS-1974-30-p004',
+                        text='Die Pumpgestellnummern je Schicht', payload={})
+
+        def query_rows(alias, sql, params):
+            if "to_tsquery('german', value)" in sql and params[0].endswith(' & !Pumpgestell'):
+                self.assertIn("to_tsvector('german',search_text) @@ q", sql)
+                self.assertIn("search_text ~* pattern", sql)
+                self.assertEqual(params[1:4], [r'\mPumpgestell[[:alpha:]]+', 'wf-sender', 'wf-sender'])
+                return [compound]
+            if "ILIKE" in sql:
+                return []
+            return exact
+
+        with patch.object(archive_search.search, '_rows', side_effect=query_rows):
+            first = archive_search.text_hits('Pumpgestell', 'wf-sender', limit=3)
+            later = archive_search.text_hits('Pumpgestell', 'wf-sender', limit=10)
+        self.assertEqual([row['key'] for row in first], ['exact0', 'exact1', compound['key']])
+        self.assertEqual([row['key'] for row in first], [row['key'] for row in later[:3]])
+        self.assertEqual(len({row['key'] for row in later}), 6)
+        self.assertEqual(text_evidence.spans(compound['text'], 'Pumpgestell'), [(4, 15)])
+
+    def test_all_spelling_variants_share_the_same_adjacency_checks(self):
+        clauses = text_evidence.code_queries('"G 944" "TAM 2"')
+        self.assertEqual(clauses, text_evidence.code_queries('G944 TAM2'))
+        term, regex = clauses[0]
+        self.assertEqual(term, 'G 944 TAM 2 OR G 944 TAM2 OR G944 TAM 2 OR G944 TAM2')
+        self.assertEqual(regex, r'^(?=.*\mG[[:space:]]*944\M)(?=.*\mTAM[[:space:]]*2\M)')
+        text = 'G944 und TAM 2, AG944 und TAM23, G und 944, TAM und dann 2'
+        self.assertEqual([text[a:b] for a, b in text_evidence.spans(text, '"G 944" "TAM 2"')], ['G944', 'TAM 2'])
+
+    def test_mixed_and_or_clauses_each_have_their_own_checks(self):
+        clauses = text_evidence.code_queries('Pumpgestell "G 944" OR "TAM 2" OR Kolben')
+        self.assertEqual([term for term, _ in clauses], ['Pumpgestell G 944 OR Pumpgestell G944',
+                                                        'TAM 2 OR TAM2', 'Kolben'])
+        self.assertEqual(clauses[-1][1], '')
+        self.assertIn(r'\mG[[:space:]]*944\M', clauses[0][1])
+        self.assertIn(r'\mTAM[[:space:]]*2\M', clauses[1][1])
+        with patch.object(archive_search.search, '_rows', return_value=[]) as rows:
+            archive_search.text_hits('Pumpgestell "G 944" OR TAM2 OR Kolben')
+        sql, params = rows.call_args.args[1:]
+        self.assertIn('GROUP BY unit, kind, record_key', sql)
+        self.assertEqual(params[:6], [value for clause in clauses for value in clause])
+
+    def test_other_websearch_syntax_remains_available(self):
+        for query in ('Pumpgestell OR Kolben', 'TFA-7328944', 'G944 -TAM2', '"Haupttechnologie Werk"'):
+            self.assertEqual(text_evidence.code_queries(query), [])

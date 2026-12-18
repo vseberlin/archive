@@ -33,6 +33,32 @@ def positioned_words(page, root):
     return words
 
 
+def retained_words(passage, root):
+    """Earlier PDF text has normalized regions in a separate verified document."""
+    data = passage['payload']
+    result, source = data['result'], data['source']
+    require(result['selector']=='/words' and result['root']=='research' and
+            source == passage['page']['payload']['source'], 'Wrong text source')
+    with _open(root,result['path'],'wf-sender') as fp:
+        stamp = _verify(fp,result['sha256'])
+        record = json.load(fp)
+        require(_stat_stamp(os.fstat(fp.fileno())) == stamp, 'Newspaper evidence changed')
+    leaf = record['result']['page']
+    require(leaf['source']['path']==source['path'] and leaf['source']['sha256']==source['sha256']
+            and leaf['index']==source['page']==result['physical_page'] and leaf['member']==result['source_member']
+            and leaf['kind']=='pdf' and leaf['units']=='pdf-points' and leaf['origin']=='top-left'
+            and [leaf['width'],leaf['height']]==passage['page']['payload']['pdf_dimensions_pt']
+            and record['display_rotation']==0, 'Unbound PDF text')
+    words = []
+    for w in record['words']:
+        r = w['region']
+        require(r['units']=='normalized' and r['origin']=='top-left', 'Unsupported PDF coordinates')
+        x,y = r['x'],r['y']
+        words.append(dict(text=w['text'],box_xyxy=[x,y,x+r['width'],y+r['height']],
+                          flow=0,block=0,line=round(y,3)))
+    return words
+
+
 def article_lines(words, box):
     """Select individual words before grouping by the retained flow, block and line."""
     left, top, right, bottom = box

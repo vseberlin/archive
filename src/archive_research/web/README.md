@@ -695,6 +695,36 @@ result's own inventory number. First-pass median preparation took 7.5
 seconds. This small exercise measured machine work only. It established
 neither recognition time nor an archive-wide identification rate.
 
+## Study search and on-demand research assistance
+
+Open the active study and use **Spuren aus Bildern** to search the local
+archive. A noun before an identified type code can be searched on its own.
+For single alphabetic terms of 8–40 letters, two ordinary results alternate
+with one prefix match from the German full-text index while both streams
+have results. This includes newspaper text. It cannot reconstruct arbitrary
+OCR gaps or find a word anywhere inside a compound. Simple searches with
+up to three short letter-number codes per alternative try spaced and joined
+spellings and verify adjacency in the record. An empty combined search can
+offer individual searches. The selected scope and collection are preserved.
+
+**Recherchehilfe · Sol** opens a local preview. Select up to twelve notes
+from the current comparison, study photographs, pins and links. Review any
+title terms before adding them. Remove personal or restricted information
+from the notes and optional question. Requester names have temporary aliases
+for this request. The browser restores names locally in suggestions and
+searches. Only **Geprüfte Notizen an Sol senden** invokes the installed
+Codex CLI with ChatGPT authentication. It sends the selected notes, goals
+and question with fixed instructions. Account usage applies. There is no
+API-key fallback, web search, background submission or automatic resubmission.
+Closing the dialog does not cancel a request already sent.
+
+The assistant checks quotations against the submitted notes. A matching
+quotation does not establish that the interpretation is correct. Compare
+the source image before drawing conclusions. **Suche** starts a local archive
+search. **Als Frage** opens the normal editable form with the cited sources
+selected. Only saving the form adds an open lead to the entity. Unused
+suggestions disappear on reload or replacement. The catalogue stays unchanged.
+
 ## M2 workbench test results
 
 ### M2.1 verification

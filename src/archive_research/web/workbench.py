@@ -10,7 +10,7 @@ from django.shortcuts import redirect, render
 from django.urls import path, reverse
 from django.views.decorators.http import require_GET, require_POST
 
-from . import authored, visual_review
+from . import authored, text_evidence, visual_review
 from . import reproduction_evidence
 from . import workbench_search as search
 from .views import operator
@@ -19,8 +19,11 @@ from .workbench_reviews import ReviewConflict, ReviewError
 
 
 def shell_context(request):
+    from .pilot_findings import STUDY
+
     enabled = 'workbench' in settings.DATABASES and settings.PROJECT.get('mode') == 'local_review'
     return {'workbench_enabled': enabled,
+            'active_study': STUDY if enabled else {},
             'reproduction_enabled': enabled and bool(settings.PROJECT.get('reproduction_panel')),
             'incoming_title': enabled and settings.PROJECT.get('incoming_image', {}).get('title'),
             'incoming_cases': settings.PROJECT.get('image_enquiries', {}) if enabled else {}}
@@ -35,6 +38,8 @@ def workbench_routes(case_list):
     from .reading_review import reading_review
     from .incoming import incoming, incoming_sheet
     from .intake import intake
+    from .pilot import study
+    from .pilot_findings import STUDY
     from .entity_findings import save_finding
 
     def start(request):
@@ -47,10 +52,11 @@ def workbench_routes(case_list):
             return current_tests(request)
         return case_list(request)
 
-    return [
+    routes = [
         path('', start, name='index'),
         path('start/', start, name='workbench_home'),
         path('recherche/', research, name='archive_research'),
+        path(f"recherche/{STUDY['slug']}/", study, name='study'),
         path('recherche/vorbereiten/', intake, name='intake'),
         path('recherche/abdrucke/', reproductions, name='reproduction_panel'),
         path('recherche/abdrucke/suche/', reproduction_search, name='reproduction_search'),
@@ -67,6 +73,9 @@ def workbench_routes(case_list):
         path('cases/tests/<int:number>/quelle/', current_tests, name='workbench_test_source'),
         path('beleg/<slug:kind>/', media, name='workbench_media'),
     ]
+    if len({str(route.pattern) for route in routes}) != len(routes):
+        raise ValueError('Study route conflicts with an existing view')
+    return routes
 
 
 def _url(name, **params):
@@ -159,6 +168,9 @@ def _comparison(request):
         if hit['key'] == (origin_key or crop_key):
             selected_hit = hit
     for hit in passages:
+        ranges = text_evidence.spans(hit['text'],text_query)
+        start = max(0,ranges[0][0]-32) if ranges else 0
+        hit['excerpt'] = ('…' if start else '') + hit['text'][start:start+105]
         hit.update(url=link(passage=hit['key']),
                    origin=METHODS.get(hit['payload']['method'], hit['payload']['method']))
 
@@ -191,6 +203,16 @@ def _comparison(request):
         'text_origin': METHODS.get(passage['payload']['method'], passage['payload']['method']) if passage else '',
     }
     subject = review_crop or passage
+    if passage and page and text_query and not review_crop:
+        marks, note = text_evidence.page_marks(passage,text_query)
+        context['marks'] = [[value*100 for value in box] for box in marks]
+        context['mark_note'] = note
+        words = passage['text']
+        parts, pos = [], 0
+        for start,end in text_evidence.spans(words,text_query):
+            parts.extend([(False,words[pos:start]),(True,words[start:end])])
+            pos = end
+        context['parts'] = parts + [(False,words[pos:])]
     if text_query or (subject and subject.get('page')):
         from .archive_search import photo_matches
         context['reviewed_photos'] = photo_matches(text_query, '', store,

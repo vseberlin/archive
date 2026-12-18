@@ -205,7 +205,7 @@ def _comparison_result(value):
 
 def _page_reading_evidence(evidence):
     """Keep imports immutable. Bind the edited reading to its complete displayed inputs."""
-    from archive_research.extract_import import UNIT_FOLDERS
+    from archive_research.unit_config import UNIT_FOLDERS
 
     unit = evidence['unit']
     folder = UNIT_FOLDERS[unit]

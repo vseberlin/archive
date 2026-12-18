@@ -13,7 +13,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 
 from archive_research.common import ReviewError, require
-from archive_research.extract_import import UNIT_FOLDERS
+from archive_research.unit_config import UNIT_FOLDERS, catalogue, label
 from . import authored, baseline, caption_review, page_readings as pages
 from .archive_search import coverage
 from .baseline_evidence import _render
@@ -147,16 +147,18 @@ def reading_review(request):
         if request.method != 'GET':
             raise Http404()
         unit, kind, after = (request.GET.get(k, '') for k in ('unit', 'kind', 'after'))
-        choices = []
-        for row in coverage():
+        choices, issues = [], []
+        for row in coverage(details=False):
+            if catalogue(row['unit']) == 'issue':
+                issues.append(row)
             for method, name in pages.KINDS.items():
                 count = row['payload'].get(method)
                 if count:
-                    choices.append(dict(unit=row['unit'], name=name, count=count,
+                    choices.append(dict(unit=label(row['unit']), name=name, count=count,
                                         url=_url('workbench_reading', unit=row['unit'], kind=method)))
         rows, next_key = pages.browse(unit, kind, after) if unit or kind else ([], '')
         return render(request, 'research_web/reading_review.html', {
-            'choices': choices, 'rows': rows, 'unit': unit, 'kind_name': pages.KINDS.get(kind),
+            'choices': choices, 'issues': issues, 'rows': rows, 'unit': label(unit), 'kind_name': pages.KINDS.get(kind),
             'next': _url('workbench_reading', unit=unit, kind=kind, after=next_key) if next_key else '',
         })
     except DatabaseError:

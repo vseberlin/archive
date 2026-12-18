@@ -6,7 +6,7 @@ import re
 import unicodedata
 
 from archive_research.common import require
-from archive_research.extract_import import UNIT_FOLDERS
+from archive_research.unit_config import UNIT_FOLDERS
 from archive_research.workbench_inputs import _key
 from . import workbench_search as search
 from .workbench import _media_url, _url

@@ -7,7 +7,7 @@ from django.http import Http404
 from django.shortcuts import render
 from django.views.decorators.http import require_GET
 
-from archive_research.extract_import import UNIT_FOLDERS
+from archive_research.unit_config import UNIT_FOLDERS, label
 from .views import operator
 from .page_readings import KINDS, reading_url
 from .workbench import shell_context
@@ -24,9 +24,11 @@ def workbench_extracts(request):
     key = request.GET.get('key', '')
     if (unit and unit not in UNIT_FOLDERS) or len(query) > 160 or len(key) > 4096 or '\x00' in query + key:
         raise Http404()
-    context = {'units': sorted(UNIT_FOLDERS), 'unit': unit, 'query': query}
+    context = {'units': [], 'unit': unit, 'query': query}
     try:
         with connections['workbench'].cursor() as cursor:
+            cursor.execute('SELECT unit FROM workbench.unit_import ORDER BY unit')
+            context['units'] = [(slug, label(slug)) for (slug,) in cursor.fetchall() if slug in UNIT_FOLDERS]
             if key:
                 if not unit or not key.startswith(unit + ':'):
                     raise Http404()

@@ -7,7 +7,7 @@ import os
 from pathlib import Path, PurePosixPath
 from zipfile import BadZipFile, ZipFile
 
-from .extract_import import UNIT_FOLDERS
+from .unit_config import UNITS, UNIT_FOLDERS
 from .extractors.dinov3 import MODEL
 from .identity import valid_uid
 from .result_records import checked_digest
@@ -22,11 +22,7 @@ BATCH_PACKAGE = f"evidence/{BATCH}.zip"
 BATCH_CHECKSUM = f"{BATCH_PACKAGE}.sha256"
 BATCH_PROJECTION = "dinov3-batch"
 BATCH_SPACE = "8564782a790cec99613f5f15b7333ce5578d1901ebf05a229fc31ac3f99d8c6a"
-BATCH_UNITS = (
-    "aeb", "archiv-wf", "baeckerhandwerk", "bibliothek", "brigadebuecher", "feb",
-    "kurt-schwarz", "objektsammlung", "paragon", "pressebildarchiv-wf", "tfa",
-    "trafo", "wf-alben", "wf-sender",
-)
+BATCH_UNITS = tuple(sorted(k for k,u in UNITS.items() if 'batch' in u.dino))
 _DIMENSIONS = 384
 _WEIGHTS = "2a1ec16ae28ffa07bc0ead0241ee7df9fc26451fe6f9f839b7b3afa0a906b040"
 _DATASET_SHA = "4bdea0ecfc9302c703eae20af95ec6a2c9b7cb46fc7e6a4cb1766acc85aabf54"

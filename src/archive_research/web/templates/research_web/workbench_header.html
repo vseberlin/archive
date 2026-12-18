@@ -5,7 +5,7 @@
   <nav class="wb-nav" aria-label="Hauptnavigation">
     {% if workbench_enabled %}
       <a href="{% url 'index' %}" {% if name == 'index' or name == 'workbench_home' %}aria-current="page"{% endif %}>Start</a>
-      <a href="{% url 'archive_research' %}" {% if name == 'archive_research' or name == 'workbench_reading' or name == 'incoming' or name == 'intake' %}aria-current="page"{% endif %}>Recherche</a>
+      <a href="{% url 'archive_research' %}" {% if name == 'archive_research' or name == 'workbench_reading' or name == 'incoming' or name == 'intake' or name == 'study' %}aria-current="page"{% endif %}>Recherche</a>
       <a href="{% url 'workbench_cases' %}" {% if name == 'workbench_cases' or name == 'workbench_test_decision' %}aria-current="page"{% endif %}>Testfälle</a>
       <a href="{% url 'workbench_catalogue' %}" {% if name == 'workbench_catalogue' %}aria-current="page"{% endif %}>Bestand</a>
     {% else %}

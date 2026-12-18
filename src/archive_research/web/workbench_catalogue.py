@@ -1,4 +1,4 @@
-"""Staff entry points for the imported TFA and WF-Sender holdings."""
+"""Staff entry points for imported catalogues and finding aids."""
 
 from urllib.parse import urlencode
 
@@ -9,24 +9,22 @@ from django.shortcuts import render
 from django.views.decorators.http import require_GET
 
 from archive_research.identity import valid_uid
+from archive_research.unit_config import catalogue, label
 from archive_research.workbench_inputs import _key
 
-from .inventory import photo_number
+from . import archive_search
 from .views import operator
 from .workbench import shell_context
 
 
-UNITS = {'tfa': 'TFA', 'wf-sender': 'WF-Sender'}
 PAGE_SIZE = 24
 MAX_PAGE = 1000
 
 
-def _imported_counts(cursor):
-    cursor.execute("""
-        SELECT unit, (source_counts->>'catalogue.objects')::int, (source_counts->>'page')::int
-        FROM workbench.unit_import WHERE unit = ANY(%s)
-    """, [list(UNITS)])
-    return {unit: (objects, pages) for unit, objects, pages in cursor.fetchall()}
+def _units():
+    return [dict(key=r['unit'], label=label(r['unit']),
+                 counts=(r['catalogue'], r['payload'].get('page',0), r['paths']))
+            for r in archive_search.coverage(details=False)]
 
 
 @login_required
@@ -37,44 +35,30 @@ def workbench_home(request):
     if not shell_context(request)['workbench_enabled']:
         raise Http404()
     try:
-        with connections['workbench'].cursor() as cursor:
-            counts = _imported_counts(cursor)
-            context.update(
-                units=[{'key': key, 'label': label, 'counts': counts.get(key)}
-                       for key, label in UNITS.items()],
-            )
+        context['units'] = _units()
     except DatabaseError:
         context = {'offline': True}
     return render(request, 'research_web/workbench_home.html', context,
                   status=503 if context.get('offline') else 200)
 
 
-def _objects(cursor, unit, query, offset):
-    pattern = query.replace('!', '!!').replace('%', '!%').replace('_', '!_')
-    pattern = f'%{pattern}%'
-    number = photo_number(query)
-    cursor.execute("""
-        SELECT unit, record_key, payload->'metadata'->>'inventory', payload->'metadata'->>'title',
-               payload->>'uid',
-               COALESCE(payload->'metadata'->>'master_relative_path', '') <> ''
-        FROM workbench.record
-        WHERE kind = 'catalogue.objects' AND unit = ANY(%s)
-          AND (%s = '' OR (unit = 'tfa' AND upper(payload->'metadata'->>'inventory') = %s)
-                       OR payload->'metadata'->>'inventory' ILIKE %s ESCAPE '!'
-                       OR payload->'metadata'->>'title' ILIKE %s ESCAPE '!')
-        ORDER BY unit, payload->'metadata'->>'inventory', record_key
-        LIMIT %s OFFSET %s
-    """, [[unit] if unit else list(UNITS), query, 'TFA-' + number if number else None,
-          pattern, pattern, PAGE_SIZE + 1, offset])
-    return [
-        {'unit_name': UNITS[key], 'key': record_key, 'inventory': inventory, 'title': title,
-         'physical_inventory': key == 'tfa', 'uid': uid if valid_uid(uid) else None,
-         'photo': key == 'tfa' and has_master,
-         'object_url': '?' + urlencode({'unit': key, 'issue' if key == 'wf-sender' else 'record': record_key}),
-         'open_label': 'Blätter öffnen' if key == 'wf-sender'
-         else ('Foto prüfen' if has_master else 'Katalogeintrag öffnen')}
-        for key, record_key, inventory, title, uid, has_master in cursor.fetchall()
-    ]
+def _objects(unit, query, offset):
+    results = []
+    for row in archive_search.catalogue_hits(query, unit, PAGE_SIZE+1, offset):
+        slug, key = row['unit'], row['key']
+        obj = row['kind'] == 'catalogue.objects'
+        meta = row['payload']['metadata' if obj else 'content']
+        photo = obj and catalogue(slug) == 'photo' and bool(meta.get('master_relative_path'))
+        uid = row['payload'].get('uid')
+        hit = archive_search.describe(row,query)
+        results.append(dict(unit_name=label(slug), key=key, inventory=meta.get('inventory'),
+                            title=meta.get('title'), physical_inventory=obj and catalogue(slug)=='photo',
+                            uid=uid if valid_uid(uid) else None, photo=photo,
+                            snippet=hit['snippet'] if query else '',
+                            object_url=hit['original'] if obj and catalogue(slug) else hit['url'],
+                            open_label='Foto prüfen' if photo else 'Blätter öffnen' if obj and catalogue(slug)=='issue'
+                                       else 'Katalogeintrag öffnen' if obj else 'Findmittel öffnen'))
+    return results
 
 
 def _tfa_details(cursor, key):
@@ -132,7 +116,6 @@ def workbench_catalogue(request):
     if not shell_context(request)['workbench_enabled']:
         raise Http404()
     unit = request.GET.get('unit', '')
-    unit = unit if unit in UNITS else ''
     query = request.GET.get('q', '')[:160].replace('\x00', '').strip()
     issue_key = request.GET.get('issue', '')[:512].replace('\x00', '')
     record_key = request.GET.get('record', '')[:512].replace('\x00', '') if not issue_key else ''
@@ -145,7 +128,7 @@ def workbench_catalogue(request):
     except ValueError:
         page = 1
     offset = (page - 1) * PAGE_SIZE
-    context = {'unit': unit, 'query': query, 'issue_key': issue_key, 'record_key': record_key, 'page': page}
+    context = {'unit': unit, 'unit_label': label(unit), 'query': query, 'issue_key': issue_key, 'record_key': record_key, 'page': page}
     try:
         with connections['workbench'].cursor() as cursor:
             if record_key:
@@ -155,7 +138,10 @@ def workbench_catalogue(request):
                 issue, rows = _issue_pages(cursor, issue_key, offset)
                 context['issue'] = issue
             else:
-                rows = _objects(cursor, unit, query, offset)
+                context['units'] = _units()
+                if unit and not any(u['key']==unit for u in context['units']):
+                    raise Http404()
+                rows = _objects(unit, query, offset)
     except DatabaseError:
         context['offline'] = True
     else:

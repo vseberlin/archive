@@ -1,4 +1,5 @@
 """Description clues stay local to the cited revision and separate from findings."""
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -6,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 from django.template.loader import render_to_string
 from django.test import SimpleTestCase, override_settings
 
+from archive_research import unit_config
 from . import description_leads as dl, research
 
 
@@ -107,6 +109,33 @@ class DescriptionTests(SimpleTestCase):
                          'Fotodatierung laut Text': '1951'})
         self.assertIn(('Textanfang', 'Brigade "8. März"'), list(dl.candidates('Neun Frauen der Brigade "8. März", im Werk.', {})))
         self.assertIn(('Kennung im Text', 'LU18340 (1)'), list(dl.candidates('Gerät LU18340 (1).', {})))
+
+    def test_configured_newspaper_title_alias_and_issue(self):
+        paper = unit_config.Unit(slug='fixture', label='Der Morgen', folder='fixture', type='newspaper',
+                                 catalogue='issue', aliases=('Morgenblatt',), requires_context=True)
+        with patch.dict(unit_config.UNITS, {'fixture': paper}):
+            for text in ('Der Morgen beginnt früh.', 'Morgenblatt liegt auf dem Tisch.'):
+                self.assertEqual(list(dl.candidates(text, {})), [])
+            expected = [('Zeitung erwähnt', 'Morgenblatt Nr. 12/1960')]
+            self.assertEqual(list(dl.candidates('Auf dem Tisch liegt die Ausgabe „Morgenblatt Nr. 12/1960“.', {})),
+                             expected)
+            leads = dl.panel(photo('Auf dem Tisch liegt die Zeitung „Der Morgen“.'))['leads']
+            self.assertEqual([(item['role'], item['phrase']) for item in leads],
+                             [('Zeitung erwähnt', 'Der Morgen')])
+            self.assertEqual(parse_qs(urlsplit(leads[0]['url']).query), {'q': ['"Der Morgen"']})
+            with patch.object(dl.archive_search, 'lookup') as lookup:
+                self.assertIsNone(dl._page('Morgenblatt Nr. 12 im November 1960 auf S. 5'))
+                lookup.assert_not_called()
+        with patch.dict(unit_config.UNITS, {'fixture': replace(paper, catalogue='')}):
+            self.assertEqual(list(dl.candidates('Auf dem Tisch liegt die Ausgabe Morgenblatt Nr. 12/1960.', {})),
+                             [('Zeitung erwähnt', 'Morgenblatt')])
+
+    def test_panel_accepts_configured_photo_catalogue(self):
+        collection = unit_config.Unit(slug='fixture-photo', label='Testfotos', folder='fixture-photo',
+                                      type='photographs', catalogue='photo')
+        with patch.dict(unit_config.UNITS, {'fixture-photo': collection}):
+            panel = dl.panel(dict(photo('Messgerät XY12.'), unit='fixture-photo'))
+            self.assertEqual(panel['leads'][0]['phrase'], 'XY12')
 
     def test_use_only_technical_or_iss_anchors_in_subject(self):
         terms = {w: [dict(source=s)] for w, s in [('schaltbild', 'iss'), ('gehäuse', 'technik'),

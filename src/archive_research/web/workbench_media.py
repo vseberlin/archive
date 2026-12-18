@@ -231,7 +231,7 @@ def _page(page, original, root):
 
 
 def _archive_image(key, original, alias, holdings_root, research_root):
-    from archive_research.extract_import import UNIT_FOLDERS
+    from archive_research.unit_config import UNIT_FOLDERS, catalogue
     from .archive_neighbors import get_vector
 
     row = get_vector(key, alias=alias)
@@ -240,7 +240,7 @@ def _archive_image(key, original, alias, holdings_root, research_root):
     payload = row['payload']
     locator = payload.get('input')
     if not locator:
-        if row['unit'] == 'tfa' and payload['image_role'] in ('photo', 'photo-crop'):
+        if catalogue(row['unit']) == 'photo' and payload['image_role'] in ('photo', 'photo-crop'):
             photo = search.get_photo(payload['object_key'], alias=alias)
             require(photo, 'Missing photograph')
             metadata = photo['payload']['metadata']
@@ -250,7 +250,7 @@ def _archive_image(key, original, alias, holdings_root, research_root):
             require(_sha256(payload['source']['sha256']) in sources, 'Photograph binding changed')
             return open_media('photo' if original else 'photo-thumb', payload['object_key'],
                               alias=alias, holdings_root=holdings_root)
-        if row['unit'] == 'wf-sender' and payload['image_role'] == 'newspaper-crop':
+        if catalogue(row['unit']) == 'issue' and payload['image_role'] == 'newspaper-crop':
             return open_media('crop', payload['region_key'], alias=alias, research_root=research_root)
         if payload.get('projection') == 'dinov3-pilot':
             page = payload['prepared_page']

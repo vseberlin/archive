@@ -8,6 +8,7 @@ from django.db import connections
 from archive_research.workbench_inputs import _key
 
 from .vector_bindings import vector_is_current, vector_target_join
+from . import text_evidence
 
 
 PHOTO_FILTER = """
@@ -33,16 +34,18 @@ def _query(value):
 
 
 def search_photos(query, *, alias='workbench'):
-    """Find TFA photographs by inventory number or title, with literal substring matching."""
+    """The intake picker still needs a TFA photo, including description matches."""
     query = _query(query)
     if not query:
         return []
+    code = text_evidence.catalogue_pattern(query)
     return _rows(alias, f"""
         SELECT record_key AS key, payload::text
         FROM workbench.record
         WHERE {PHOTO_FILTER}
           AND (strpos(lower(payload->'metadata'->>'inventory'), lower(%s)) > 0
-               OR strpos(lower(payload->'metadata'->>'title'), lower(%s)) > 0)
+               OR CASE WHEN %s='' THEN strpos(lower(search_text),lower(%s))>0
+                       ELSE search_text ~* %s END)
         ORDER BY CASE
             WHEN lower(payload->'metadata'->>'inventory') = lower(%s) THEN 0
             WHEN strpos(lower(payload->'metadata'->>'inventory'), lower(%s)) = 1 THEN 1
@@ -50,7 +53,7 @@ def search_photos(query, *, alias='workbench'):
             ELSE 3 END,
             payload->'metadata'->>'inventory', record_key
         LIMIT 20
-    """, [query] * 5)
+    """, [query, code, query, code] + [query] * 3)
 
 
 def get_photo(photo_key, *, alias='workbench'):
@@ -119,19 +122,21 @@ def search_passages(query, *, alias='workbench'):
     query = _query(query)
     if not query:
         return []
+    term, code = text_evidence.terms(query)
     return _rows(alias, """
         WITH ranked AS MATERIALIZED (
             SELECT record_key, ts_rank_cd(to_tsvector('german', search_text), terms, 32) AS rank
             FROM workbench.record CROSS JOIN websearch_to_tsquery('german', %s) AS terms
             WHERE unit = 'wf-sender' AND kind = 'passage' AND search_text <> ''
               AND querytree(terms) <> 'T' AND to_tsvector('german', search_text) @@ terms
+              AND (%s = '' OR search_text ~* %s)
             ORDER BY rank DESC, record_key LIMIT 10
         )
         SELECT ranked.record_key AS key, passage.payload::text, passage.search_text AS text, ranked.rank
         FROM ranked JOIN workbench.record passage USING (record_key)
         WHERE passage.unit = 'wf-sender' AND passage.kind = 'passage'
         ORDER BY ranked.rank DESC, ranked.record_key
-    """, [query])
+    """, [term, code, code])
 
 
 def _wf_record(kind, key, alias):

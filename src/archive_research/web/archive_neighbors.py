@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 
 from django.conf import settings
 
+from archive_research.unit_config import catalogue
 from archive_research.workbench_inputs import CLIP_SPACE
 from archive_research.workbench_dinov3_batch import BATCH_SPACE
 
@@ -75,21 +76,21 @@ def _choices(key, alias):
         return []
     if exact:
         payload = exact['payload']
-        if unit == 'tfa' and payload.get('image_role') == 'photo':
+        if catalogue(unit) == 'photo' and payload.get('image_role') == 'photo':
             key = payload.get('object_key')
             kind = 'catalogue.objects'
-        elif unit == 'wf-sender' and payload.get('image_role') == 'newspaper-crop':
+        elif catalogue(unit) == 'issue' and payload.get('image_role') == 'newspaper-crop':
             key = payload.get('region_key')
             kind = 'region'
         else:
             return [exact]
     fields = {
-        ('tfa', 'catalogue.objects'): ('object_key', 'photo'),
-        ('wf-sender', 'region'): ('region_key', 'newspaper-crop'),
+        ('photo', 'catalogue.objects'): ('object_key', 'photo'),
+        ('issue', 'region'): ('region_key', 'newspaper-crop'),
     }
-    if (unit, kind) not in fields or not key:
+    if (catalogue(unit), kind) not in fields or not key:
         return [exact] if exact else []
-    field, role = fields[(unit, kind)]
+    field, role = fields[(catalogue(unit), kind)]
     records = _rows(alias, f"""
         SELECT {_COLUMNS} FROM workbench.record {vector_target_join()}
         WHERE unit = %s AND {_VECTOR} AND {vector_is_current()} AND payload->>%s = %s AND payload->>'image_role' = %s

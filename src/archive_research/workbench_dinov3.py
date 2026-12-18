@@ -4,6 +4,7 @@ import math
 from pathlib import Path, PurePosixPath
 
 from .contracts import Result
+from .unit_config import UNITS
 from .extractors.dinov3 import MODEL
 from .extractors.visual_features import space_id
 from .result_records import checked_digest, identity as result_identity
@@ -14,7 +15,7 @@ from .workbench_inputs import (
 )
 
 
-PILOT_UNITS = ("tfa", "wf-sender", "brigadebuecher", "kurt-schwarz")
+PILOT_UNITS = tuple(k for k,u in UNITS.items() if 'pilot' in u.dino)
 PILOT_INDEX = "indexes/dinov3-pilot-20261130.json"
 PILOT_CHECKSUM = "indexes/dinov3-pilot-20261130.sha256"
 PILOT_PROJECTION = "dinov3-pilot"
@@ -101,7 +102,7 @@ def _overlap(payload, space):
 def _pilot_vector(research, holdings_root, row, manifest_locator, source_index, holdings):
     unit = research.unit
     key = checked_digest(row["key"])
-    path = f"units/{unit}/{_relative(row['source_relative'])}"
+    path = f"units/{UNITS[unit].folder}/{_relative(row['source_relative'])}"
     digest = checked_digest(row["source_sha256"])
     receipt, result, result_sha, feature, space = _native(
         research, row["receipt_path"], row["artifact_path"],
@@ -124,7 +125,7 @@ def _pilot_vector(research, holdings_root, row, manifest_locator, source_index, 
     _require_same((result.page.source.path, result.page.source.sha256), (path, digest), key)
     role = row["view_role"]
     _require_same(role in ("tile", "source-selected-crop"), region is not None, key)
-    unit_root = (holdings_root / "units" / unit).resolve(strict=True)
+    unit_root = (holdings_root / "units" / UNITS[unit].folder).resolve(strict=True)
     source_path = (holdings_root / path).resolve(strict=True)
     if not unit_root.is_relative_to(holdings_root) or not source_path.is_relative_to(unit_root):
         raise InputIntegrityError(f"DINOv3 source escapes holdings unit: {path}")
@@ -167,7 +168,7 @@ def iter_dinov3_rows(unit, *, holdings_root, research_root):
         raise ValueError(f"Unsupported DINOv3 pilot unit: {unit}")
     try:
         holdings_root = Path(holdings_root).resolve(strict=True)
-        research = _Research(Path(research_root), unit, physical_name=unit)
+        research = _Research(Path(research_root), unit, physical_name=UNITS[unit].folder)
         manifest, digest = _pilot_index(research)
         _require_same((manifest["format"], manifest["unit"], manifest["metadata_adopted"],
                        manifest["whole_archive"]),

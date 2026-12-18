@@ -11,19 +11,20 @@ from . import reproduction, workbench_catalogue
 
 class PhysicalInventoryTests(SimpleTestCase):
     def test_bestand_normalizes_only_the_complete_tfa_number(self):
-        cursor = Mock()
-        cursor.fetchall.return_value = [('tfa', 'internal-key', 'TFA-1234567', 'Foto', None, False)]
-        row, = workbench_catalogue._objects(cursor, '', '12 34 567', 0)
-        sql, params = cursor.execute.call_args.args
-        self.assertIn("unit = 'tfa' AND upper(payload->'metadata'->>'inventory') = %s", sql)
-        self.assertEqual(params[2], 'TFA-1234567')
+        select = self.enterContext(patch.object(workbench_catalogue.archive_search.search,'_rows'))
+        select.return_value = [dict(unit='tfa',kind='catalogue.objects',key='internal-key',text='Foto',
+                                    payload={'metadata':{'inventory':'TFA-1234567','title':'Foto'}})]
+        row, = workbench_catalogue._objects('', '12 34 567', 0)
+        _,sql,params = select.call_args.args
+        self.assertIn("unit='tfa' AND upper(meta->>'inventory')=%s", sql)
+        self.assertEqual(params[3], 'TFA-1234567')
         self.assertTrue(row['physical_inventory'])
         self.assertIsNone(row['uid'])
 
-        workbench_catalogue._objects(cursor, '', 'TFA-1234567-02', 0)
-        params = cursor.execute.call_args.args[1]
-        self.assertIsNone(params[2])
-        self.assertEqual(params[3], '%TFA-1234567-02%')
+        workbench_catalogue._objects('', 'TFA-1234567-02', 0)
+        params = select.call_args.args[2]
+        self.assertIsNone(params[3])
+        self.assertEqual(params[4], 'TFA-1234567-02')
 
     def test_bestand_uses_valid_payload_uid_and_never_uses_record_key_as_uid(self):
         cursor = Mock()

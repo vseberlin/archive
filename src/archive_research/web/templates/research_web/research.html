@@ -30,6 +30,7 @@
 <div class="rs">
   <small><a href="{% url 'archive_research' %}">Alle Sammlungen</a> · <a href="{% url 'workbench_reading' %}">OCR und Handschrift</a></small>
   <h1>Recherche</h1>
+  <a href="{% url 'study' %}"><strong>{{ active_study.label }} · Fotorecherche und Zusammenhänge</strong></a>
   <p><a href="{% url 'intake' %}">Fotorecherche vorbereiten · Archivfoto oder eigene Datei</a></p>
   {% if has_panel %}<p><a href="{% url 'reproduction_panel' %}">Abdrucksuche · TFA und WF-Sender im Vergleich</a></p>{% endif %}
   {% for slug, entry in incoming_cases.items %}<p><a href="{% url 'incoming' %}?case={{ slug|urlencode }}">Bildrecherche · {{ entry.title }}</a></p>{% endfor %}
@@ -40,7 +41,7 @@
       {% if seed %}<label>Bildvergleich mit<select name="bild">{% for space in spaces %}<option value="{{ space.key }}"{% if space.key == selected.key %} selected{% endif %}>{{ space.label }}</option>{% endfor %}</select></label>
       {% else %}<label>Name, Begriff oder Signatur<input type="search" name="q" value="{{ q }}" maxlength="160" placeholder="Titel, Person, Ort oder Bildnummer"></label>{% endif %}
       <label>Sammlung<select name="unit"><option value="">Alle Sammlungen ({{ units|length }})</option>
-      {% for u in units %}<option value="{{ u.unit }}"{% if u.unit == unit %} selected{% endif %}>{{ u.unit }}</option>{% endfor %}</select></label>
+      {% for u in units %}<option value="{{ u.unit }}"{% if u.unit == unit %} selected{% endif %}>{{ u.label|default:u.unit }}</option>{% endfor %}</select></label>
       <button>{% if seed %}Bilder vergleichen{% else %}Suchen{% endif %}</button>
     </form>
     {% if not q and not item and not seed and not unit %}
@@ -140,9 +141,9 @@
       {% endif %}
     {% endif %}
     {% if record or seed %}
-      {% if record.unit == 'tfa' and record.kind == 'catalogue.objects' %}
+      {% if record.profile == 'photo' and record.kind == 'catalogue.objects' %}
         <p><a class="button" href="{% url 'intake' %}?item={{ record.key|urlencode:'' }}">Fall vorbereiten</a></p>
-      {% elif seed.unit == 'tfa' and seed.payload.object_key %}
+      {% elif seed.profile == 'photo' and seed.payload.object_key %}
         <p><a class="button" href="{% url 'intake' %}?item={{ seed.payload.object_key|urlencode:'' }}">Fall vorbereiten</a></p>
       {% endif %}
       {% if seed %}<h2>Ausgangsbild</h2><div class="rs-source">{% include 'research_web/research_image.html' with hit=seed %}</div>
@@ -179,10 +180,10 @@
     {% if next %}<a href="?unit={{ unit }}&amp;after={{ next|urlencode:'' }}">Weitere Bilder aus {{ unit }} →</a>{% endif %}
     {% if not q and not item and not seed and not unit %}
     <h2>Was ist durchsuchbar?</h2>
-    <p>Importierte Datensätze je Sammlung. Ein Objekt kann mehrere Dateien, Lesungen oder Bildmodelle haben. Gesichtsfunde sind maschinelle Hinweise ohne Namenszuordnung.</p>
+    <p>Gezählt werden importierte Datensätze, auch OCR-Versuche ohne erkannten Text. PDF-Text und OCR können dieselbe Seite erfassen. Ein Objekt kann mehrere Dateien, Lesungen oder Bildmodelle haben. Gesichtsfunde sind maschinelle Hinweise ohne Namenszuordnung.</p>
     <div class="rs-table"><table>
-      <thead><tr><th>Sammlung</th><th>Katalog</th><th>Dateinachweise</th><th>Textstellen</th><th>OCR</th><th>Handschrift</th><th>Gesichtsanalysen</th><th>Bildvektoren</th></tr></thead>
-      <tbody>{% for u in units %}<tr><th><a href="?unit={{ u.unit }}">{{ u.unit }}</a></th><td>{{ u.catalogue }}</td><td>{{ u.paths }}</td><td>{{ u.passages }}</td><td>{{ u.ocr }}</td><td>{{ u.drafts }}</td><td>{{ u.faces }}</td><td>{{ u.views }}</td></tr>{% endfor %}</tbody>
+      <thead><tr><th>Sammlung</th><th>Katalog</th><th>Dateinachweise</th><th>Textstellen</th><th>PDF-Text</th><th>OCR</th><th>Handschrift</th><th>Gesichtsanalysen</th><th>Bildvektoren</th></tr></thead>
+      <tbody>{% for u in units %}<tr><th><a href="?unit={{ u.unit|urlencode }}">{{ u.label|default:u.unit }}</a></th><td>{{ u.catalogue }}</td><td>{{ u.paths }}</td><td>{{ u.passages }}</td><td>{{ u.pdf_text }}</td><td>{{ u.ocr }}</td><td>{{ u.drafts }}</td><td>{{ u.faces }}</td><td>{{ u.views }}</td></tr>{% endfor %}</tbody>
     </table></div>
     {% endif %}
   {% endif %}

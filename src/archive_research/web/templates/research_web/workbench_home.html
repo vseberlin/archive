@@ -7,6 +7,7 @@
 <div class="wb-wrap wb-entry" lang="de">
   <div class="wb-entry-intro">
     <h1>Archiv-Werkbank</h1>
+  <a href="{% url 'study' %}"><strong>{{ active_study.label }} · Fotorecherche und Zusammenhänge</strong></a>
   </div>
   <section class="wb-entry-card">
     <h2><a href="{% url 'archive_research' %}">Sammlungsübergreifende Recherche</a></h2>
@@ -31,9 +32,10 @@
           <ul>
             {% for entry in units %}
               <li>
-                <a href="{% url 'workbench_catalogue' %}?unit={{ entry.key }}">{{ entry.label }}</a>
+                {% if entry.counts.0 or entry.counts.2 %}<a href="{% url 'workbench_catalogue' %}?unit={{ entry.key|urlencode }}">{{ entry.label|default:entry.key }}</a>
+                {% else %}<a href="{% url 'archive_research' %}?unit={{ entry.key|urlencode }}">{{ entry.label|default:entry.key }}</a>{% endif %}
                 {% if entry.counts %}
-                  <span>{{ entry.counts.0 }} Katalogeinträge{% if entry.key == 'wf-sender' %} · {{ entry.counts.1 }} Seiten{% endif %}</span>
+                  <span>{{ entry.counts.0 }} Katalogeinträge{% if entry.counts.2 %} · {{ entry.counts.2 }} Findmittelpfade{% endif %}{% if entry.counts.1 %} · {{ entry.counts.1 }} Seiten{% endif %}</span>
                 {% else %}
                   <span>Noch kein Import</span>
                 {% endif %}

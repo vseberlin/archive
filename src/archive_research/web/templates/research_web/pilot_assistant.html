@@ -1,0 +1,119 @@
+  // Inside the study closure. Only the reviewed notes leave the workbench.
+  let solResult=null, solPending=false;
+  const solButton=$('assist');
+  function localNames(value,aliases){
+    return value.replace(/\bPerson_\d+\b/g,key=>aliases.get(key)||key);
+  }
+  function solCurrent(refs){
+    return refs.every(r=>visible(get(r.id)) && get(r.id).revision===r.revision);
+  }
+  function solShow(){
+    const {sources:refs,leads,aliases}=solResult;
+    if(!solCurrent(refs)){solResult=null;return solEdit();}
+    const cards=stack();
+    if(solResult.rejected)cards.append(note('Verworfene Vorschläge mit unprüfbaren Angaben · '+solResult.rejected));
+    for(const lead of leads){
+      const origins=lead.quotes.map(([n])=>({id:refs[n-1].id}));
+      const question=localNames(lead.question,aliases);
+      const card=node('article','item stack',node('strong','',question),text(localNames(lead.reason,aliases)));
+      for(const [n,quote] of lead.quotes){
+        const id=refs[n-1].id;
+        card.append(row(button(get(id).title,()=>{modal.close();focus(id);},'tiny'),note('Notiz · „'+quote+'“')));
+      }
+      const actions=row();
+      for(const query of new Set(lead.queries.map(q=>localNames(q,aliases)))){
+        if(query.length>150||/\bPerson_\d+\b/.test(query))continue;
+        const b=button('Suche · '+query,()=>{
+          if(searching)return error('Die letzte Suche läuft noch.');
+          modal.close();runLead({term:query,search:'Archiv',unit:''});
+        },'tiny');
+        actions.append(b);
+      }
+      actions.append(button('Als Frage',()=>{
+        modal.close();newLead({question,group:state().goals[0],origins});
+      },'primary'));
+      card.append(actions);cards.append(card);
+    }
+    const reviewed=details('Gesendete Notizen · '+refs.length, text(solResult.goals.join(', ')),text(solResult.focus));
+    if(aliases.size)reviewed.append(note('Lokale Zuordnung · '+[...aliases].map(([k,v])=>k+' = '+v).join(' · ')));
+    for(const ref of refs)reviewed.append(text(get(ref.id).title+' · '+ref.note));
+    edit('Recherchehilfe · Sol',note('Ungeprüfte Vorschläge. Zitate stammen aus den Arbeitsnotizen. Am Original prüfen.'),
+      row(button('Neue Anfrage',solEdit),note('Vorschläge bleiben bis zum Neuladen hier erreichbar.')),reviewed,cards);
+  }
+  function solEdit(){
+    const ids=[...new Set([...here(),...seeds,...state().pins,...Object.keys(state().links)])]
+      .filter(id=>visible(get(id))).slice(0,12);
+    const people=new Map(), terms=new Map(), form=stack(), fields=[];
+    const focusField=input('Technische Frage','',2);
+    focusField.placeholder='Optional · Was möchten Sie klären?';focusField.maxLength=360;
+    const goals=[...state().goals];
+    for(const id of ids){
+      const item=get(id), parts=[item.brief||''];
+      for(const l of item.leads||[]){
+        if(l.field==='Titel'&&!l.ref&&!l.unchecked&&['Motiv','Kennung'].includes(l.role)){
+          if(!terms.has(l.term))terms.set(l.term,new Set());
+          terms.get(l.term).add(id);
+        }
+        if(l.role!=='Besteller'||l.ref||l.unchecked)continue;
+        if(!people.has(l.term))people.set(l.term,'Person_'+(people.size+1));
+        parts.push('Besteller '+people.get(l.term));
+      }
+      const original=[...new Set(parts.filter(Boolean))].join(' · ').slice(0,360);
+      const noteField=input('Arbeitsnotiz · '+item.title,original,2);
+      noteField.maxLength=360;noteField.placeholder='Kurze sachliche Notiz ergänzen oder leer lassen';
+      const enabled=node('input','');enabled.type='checkbox';enabled.checked=!!original;
+      enabled.onchange=()=>{noteField.disabled=!enabled.checked;};
+      noteField.oninput=()=>{enabled.checked=!!noteField.value.trim();};
+      const label=node('label','check',enabled,item.title);
+      form.append(node('div','item stack',label,noteField));
+      fields.push({id,revision:item.revision,enabled,noteField});
+    }
+    const addTerms=row();
+    if(terms.size)addTerms.append(note('Geprüfte Titelbegriffe zu den passenden Notizen hinzufügen'));
+    for(const [term,ids] of terms){
+      addTerms.append(button('+ '+term+' ('+ids.size+')',()=>{
+        for(const {id,noteField,enabled} of fields){
+          if(!ids.has(id)||noteField.disabled||noteField.value.split(' · ').includes(term))continue;
+          const value=[term,noteField.value].filter(Boolean).join(' · ');
+          if(value.length>noteField.maxLength)return error('Notiz zu lang. Bitte kürzen.');
+          noteField.value=value;enabled.checked=true;
+        }
+      },'tiny'));
+    }
+    form.prepend(addTerms);
+    const info=note('Nur markierte Notizen, die Frage und die Ziele gehen an OpenAI. Bilder, Quelltexte und Archivschlüssel bleiben lokal. Bitte nur freigegebene Sachangaben senden. Namen und persönliche Angaben entfernen.');
+    const aliases=people.size?note('Nur hier sichtbar · '+[...people].map(([name,code])=>code+' = '+name).join(' · ')):'';
+    const send=button('Geprüfte Notizen an Sol senden',async()=>{
+      if(solPending)return;
+      const refs=fields.filter(f=>f.enabled.checked).map(f=>({id:f.id,revision:f.revision,note:f.noteField.value.trim()}));
+      if(!refs.length||refs.some(r=>!r.note))return error('Mindestens eine Notiz auswählen. Leere Notizen abwählen.');
+      if(!solCurrent(refs))return error('Auswahl geändert. Bitte neu öffnen.');
+      const body={action:'assist',revision:study.revision,plan:study.plan,goals,focus:focusField.value.trim(),sources:refs};
+      solPending=true;solButton.textContent='Sol arbeitet …';solButton.disabled=true;
+      form.inert=true;send.disabled=true;focusField.disabled=true;send.textContent='Sol arbeitet …';
+      $('problem').textContent='';
+      try{
+        const response=await fetch(location.pathname,{method:'POST',
+          headers:{'Content-Type':'application/json','X-CSRFToken':document.querySelector('[name=csrfmiddlewaretoken]').value},
+          body:JSON.stringify(body)});
+        const data=await response.json();
+        if(!response.ok)throw new Error(data.error||'Anfrage fehlgeschlagen.');
+        if(!solCurrent(refs))throw new Error('Quelle geändert. Vorschläge wurden verworfen.');
+        const aliases=new Map([...people].map(([name,code])=>[code,name]).filter(([code])=>
+          refs.some(r=>r.note.split(' · ').includes('Besteller '+code))));
+        solResult={...body,aliases,leads:data.leads,rejected:data.rejected};
+        if(modal.open&&send.isConnected)solShow();
+      }catch(e){
+        const target=modal.open&&send.isConnected?'problem':'notice';
+        $(target).textContent=e instanceof SyntaxError||e instanceof TypeError?'Antwort unklar. Keine automatische Wiederholung.':e.message;
+      }finally{
+        solPending=false;solButton.disabled=false;form.inert=false;focusField.disabled=false;send.disabled=false;
+        send.textContent='Geprüfte Notizen an Sol senden';
+        solButton.textContent=solResult?'Sol · '+solResult.leads.length+' Vorschläge':'Recherchehilfe · Sol';
+      }
+    },'primary');
+    edit('Recherchehilfe · Sol',info,note('Ziele · '+goals.join(' · ')),focusField,aliases,
+      note('Bis zu 12 Quellen · Auswahl zuerst, dann Studienbilder und gemerkte Verbindungen.'),form,
+      note('Nutzt das angemeldete ChatGPT-Konto. Schließen stoppt eine bereits gesendete Anfrage nicht.'),send);
+  }
+  solButton.onclick=()=>solResult?solShow():solEdit();

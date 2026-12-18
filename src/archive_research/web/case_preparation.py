@@ -33,10 +33,10 @@ def _literal(phrase):
 
 def _leaf(hit):
     payload = hit['payload']
-    if hit['unit'] == 'tfa' and payload.get('object_key'):
+    if search.catalogue(hit['unit']) == 'photo' and payload.get('object_key'):
         return payload['object_key']
-    if hit['unit'] == 'wf-sender' and payload.get('page_key'):
-        return 'wf-sender', payload['page_key']
+    if search.catalogue(hit['unit']) == 'issue' and payload.get('page_key'):
+        return hit['unit'], payload['page_key']
     return vocabulary._leaf(hit)
 
 
@@ -47,7 +47,7 @@ def _current(hit, store):
     if hit['kind'] in page_readings.KINDS:
         evidence = page_readings.comparison(hit['key'])['evidence']
         state = store.page_reading(evidence)
-    elif hit['unit'] == 'wf-sender' and hit['payload'].get('method') == 'caption':
+    elif search.catalogue(hit['unit']) == 'issue' and hit['payload'].get('method') == 'caption':
         passage = workbench_search.get_passage(hit['key'])
         if not passage:
             return None
@@ -153,7 +153,7 @@ def _visual(source, upload):
     for row in rows:
         crop = row['payload'].get('region_key')
         photo = source['payload'].get('object_key')
-        if (source['unit'] == 'tfa' and row['unit'] == 'wf-sender' and photo and crop
+        if (search.catalogue(source['unit']) == 'photo' and search.catalogue(row['unit']) == 'issue' and photo and crop
                 and source.get('target_revision') and row.get('target_revision')):
             row['compare'] = _url('workbench_compare', photo=photo, crop=crop,
                                   photo_revision=source['target_revision'], crop_revision=row['target_revision'])
@@ -179,11 +179,11 @@ def prepare(case, item, upload=None, note=''):
         seen.add(_leaf(row))
         if row['kind'] == 'embedding':
             source = search.describe(row)
-            if row['unit'] == 'tfa' and row['payload'].get('object_key'):
+            if search.catalogue(row['unit']) == 'photo' and row['payload'].get('object_key'):
                 row = search.lookup(row['payload']['object_key'])
                 if not row or row['revision_hash'] != source.get('target_revision'):
                     raise ValueError('Stale photograph')
-        if row['unit'] == 'tfa' and row['kind'] == 'catalogue.objects':
+        if search.catalogue(row['unit']) == 'photo' and row['kind'] == 'catalogue.objects':
             meta = row['payload']['metadata']
             if not meta.get('master_relative_path'):
                 raise ValueError('Missing Master')

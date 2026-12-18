@@ -1,0 +1,99 @@
+# Shared collection definitions. A unit key is part of saved citations.
+# The folder defaults to that key. Use one directory name, never a path.
+# lookups lists the verified JSONL readers to use during import.
+# formats describes known reading channels. For mixed passages, pdf_passage
+# and ocr_passage select the corresponding record counts. Standalone readings
+# are detected from the index. Availability always depends on imported data.
+# dino lists retained package families. Each package still needs verification.
+# Use an existing reader for a new collection. The two catalogue bindings
+# have fixed source identities. A change to this file requires a restart.
+
+[units.tfa]
+label = "TFA"
+type = "photographs"
+catalogue = "photo"
+inventory_prefix = "TFA"
+formats = ["photo_ocr"]
+dino = ["pilot", "batch"]
+
+[units.wf-sender]
+label = "WF-Sender"
+aliases = ["HF-Sender"]
+type = "newspaper"
+catalogue = "issue"
+formats = ["pdf_passage", "ocr_passage", "caption"]
+dino = ["pilot", "batch"]
+
+[units.trafo]
+label = "Der Trafo"
+requires_context = true
+type = "newspaper"
+formats = ["native_text", "ocr", "caption"]
+dino = ["batch"]
+
+[units.aeb]
+label = "AEB"
+type = "documents"
+formats = ["native_text", "ocr"]
+dino = ["batch"]
+
+[units.archiv-wf]
+label = "Archiv WF"
+type = "documents"
+lookups = ["research"]
+dino = ["batch"]
+
+[units.baeckerhandwerk]
+label = "Bäckerhandwerk"
+type = "photographs"
+lookups = ["photo"]
+dino = ["batch"]
+
+[units.bibliothek]
+label = "Bibliothek"
+type = "documents"
+lookups = ["research"]
+dino = ["batch"]
+
+[units.brigadebuecher]
+label = "Brigadebücher"
+type = "documents"
+lookups = ["research"]
+dino = ["pilot", "batch"]
+
+[units.feb]
+label = "FEB"
+folder = "FEB_ Forschungs-und-Entwicklungsberichte_aus_dem_WF"
+type = "documents"
+lookups = ["research"]
+dino = ["batch"]
+
+[units.kurt-schwarz]
+label = "Kurt Schwarz"
+type = "photographs"
+lookups = ["photo"]
+dino = ["pilot", "batch"]
+
+[units.objektsammlung]
+label = "Objektsammlung"
+type = "objects"
+lookups = ["research"]
+dino = ["batch"]
+
+[units.paragon]
+label = "Paragon"
+type = "documents"
+lookups = ["research"]
+dino = ["batch"]
+
+[units.pressebildarchiv-wf]
+label = "Pressebildarchiv WF"
+type = "photographs"
+lookups = ["photo"]
+dino = ["batch"]
+
+[units.wf-alben]
+label = "WF-Alben"
+type = "photographs"
+lookups = ["photo", "figure"]
+dino = ["batch"]

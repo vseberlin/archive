@@ -111,7 +111,7 @@
     <p>Öffnen Sie eine Seite, um den Scan mit den vorhandenen Lesungen zu vergleichen. Gespeicherte Korrekturen sind in der Recherche auffindbar.</p>
     <p>Die Zahlen zählen importierte Einträge. Mehrere Verfahren können dieselbe Seite beschreiben.</p>
     <div class="rr-cards">{% for item in choices %}<a class="rr-choice" href="{{ item.url }}"><strong>{{ item.unit }} · {{ item.count }}</strong><small>{{ item.name }}</small></a>{% endfor %}</div>
-    <p>Für Zeitungsausschnitte und ihre Bildunterschriften öffnen Sie <a href="{% url 'workbench_catalogue' %}?unit=wf-sender">WF-Sender</a>.</p>
+    {% for paper in issues %}<p>Für Zeitungsausschnitte und ihre Bildunterschriften öffnen Sie <a href="{% url 'workbench_catalogue' %}?unit={{ paper.unit|urlencode }}">{{ paper.label }}</a>.</p>{% endfor %}
   {% endif %}
 </div>
 {% endblock %}

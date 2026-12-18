@@ -1,25 +1,32 @@
-"""Literal search links for the current TFA description. No inferred attributions."""
+"""Literal search links for the current photo description. No inferred attributions."""
 import re
 
 from django.db import DatabaseError, transaction
 
+from archive_research import unit_config
 from archive_research.vocabulary import key
 from archive_research.workbench_inputs import _key
-from . import archive_search, vocabulary
+from . import archive_search, lead_rules, vocabulary
 from .workbench import _url
 
 # Keep punctuation and suffixes such as the (1) in LU18340 (1).
-CODE = re.compile(r'(?<![\w-])(?:\d{1,2} [A-Z]{1,3} \d{1,3}|[A-ZÄÖÜ]{2,8}(?:/[A-Z]{1,3}|[ -]?)'
+CODE = re.compile(r'(?<![\w-])(?:\d{1,2} [A-Z]{1,3} \d{1,3}|(?:[A-ZÄÖÜ]{2,8}|[A-ZÄÖÜ](?= ?\d{3,6}\b))(?:/[A-Z]{1,3}|[ -]?)'
                   r'\d{1,6}(?:[./x-]\d+)*[A-Za-z]?)(?: \([A-Z0-9]+\))?(?!\w)')
 UNCERTAIN = re.compile(r'\b(?:nicht|kein\w*|vermutlich|wohl|vielleicht|unbekannt|unklar|'
                        r'unsicher|fraglich|möglicherweise|wahrscheinlich|früher|statt)\b|\?', re.I)
-LABEL = re.compile(r'(?:^|[.;,\n“"]\s*)(Besteller(?:in)?|Auftraggeber(?:in)?|Fotograf(?:in)?|'
-                   r'Abteilung|Abgebildet|Fabriknummer|Seriennummer|Fabr\.\s*-?\s*Nr\.?)'
-                   r'\s*(?::\s*|\s+)(?:(?:Prof|Dr|Dipl\.-Ing)\.\s+){0,2}([^,;\n.]{1,65})(?=[,;\n.]|$)', re.I)
+
+
+def label_pattern(labels):
+    alternatives = '|'.join([*(re.escape(v) for v in labels), r'Fabr\.\s*-?\s*Nr\.?'])
+    return re.compile(r'(?:^|[.;,\n“"]\s*)(' + alternatives + r')'
+                      r'\s*(?::\s*|\s+)(?:(?:Prof|Dr|Dipl\.-Ing)\.\s+){0,2}([^,;\n.]{1,65})(?=[,;\n.]|$)', re.I)
+
+
+LABEL = label_pattern(lead_rules.LABELS)
 DATE = re.compile(r'(?:^|[.;\n“"]\s*)(Foto,|Aufnahmedatum:|Aufnahme vom)\s*'
                   r'((?:(?:\d{1,2}\.\s*)?(?:\d{1,2}\.|Januar|Februar|März|April|Mai|Juni|Juli|'
                   r'August|September|Oktober|November|Dezember)\s*)?(?:18|19|20)\d{2})(?=\.?(?:\s*$|[.;\n]))')
-PUBLICATION = re.compile(r'\b(?:(?:HF|WF)-Sender(?: Nr\.? ?\d+(?:/\d+)?)?|Der Trafo)\b')
+ISSUE = re.compile(r' Nr\.? ?\d+(?:/\d+)?\b')
 PAGE = re.compile(r'\b(?:HF|WF)-Sender Nr\.? (\d{1,2}) (?:im |vom (?:\d{1,2}\. )?)'
                   r'[A-ZÄÖÜ][a-zäöüß]+ (19\d{2}) auf (?:S\.|Seite) (\d{1,2})\b')
 TITLE = re.compile(r"""\b([\w-]*bericht(?: Nr\.? ?\d+)?|Reihe|Serie|Findbucheintrag:)\s+[„"']([^“"'\n]{6,145})[“"']""", re.I)
@@ -91,6 +98,9 @@ def technical(text, terms):
 
 
 def candidates(text, terms):
+    publications = unit_config.publications()
+    names = '|'.join(re.escape(name) for name in sorted(publications, key=len, reverse=True))
+    publication = re.compile(r'(?<!\w)(?:' + names + r')(?!\w)' if names else r'(?!)')
     opening = _opening(text)
     usable = opening and not UNCERTAIN.search(opening) and not re.search(
         r'^(?:Im Hintergrund|Auf dem Tisch|Besteller|Fotograf|Auftraggeber|Foto\b|Abteilung|'
@@ -121,7 +131,8 @@ def candidates(text, terms):
         subject = re.split(r'\s+(?:mit|beim|vor|auf|im|aus|in|von schräg)\s+', opening, 1)[0]
         if subject.count('(') > subject.count(')'):
             subject = subject.rsplit('(', 1)[0].rstrip()
-        subject = re.sub(r'^(?:(?:Die|Der|Das) (?!Trafo\b)|\w*ansicht (?:eines|einer|von|des|der) )', '', subject)
+        if not publication.match(subject):
+            subject = re.sub(r'^(?:(?:Die|Der|Das) |\w*ansicht (?:eines|einer|von|des|der) )', '', subject)
         subject = re.sub(r'\s+(?:des|der|eines|einer)$', '', subject)
         brigade = re.search(r'Brigade [„"][^"“]+["“]', opening)
         if brigade:
@@ -130,14 +141,23 @@ def candidates(text, terms):
                 and any(len(token) > 1 for token in subject.split())
                 and key(subject) not in GENERIC and key(subject) != 'technische sachaufnahme'
                 and not re.fullmatch(r'(?:\w+ ){0,3}(?:Frauen|Frau|Mann|Männer|Kinder|Kind)', subject)
-                and not activity and not PUBLICATION.search(subject) and subject.count('"') % 2 == 0):
+                and not activity and not publication.search(subject) and subject.count('"') % 2 == 0):
             yield 'Textanfang', subject
     yield from _catalogue_clues(text)
     yield from _fields(text)
-    for m in PUBLICATION.finditer(text):
-        if (m[0] != 'Der Trafo' or re.search(r'(?:zeitung|ausgabe)\s*[„"]?$', text[max(0, m.start()-32):m.start()], re.I)
-                or text[max(0, m.start()-1):m.end()+1] in ('„Der Trafo“', '"Der Trafo"')):
-            yield 'Zeitung erwähnt', m[0]
+    for m in publication.finditer(text):
+        slug = publications[m[0]]
+        issue = ISSUE.match(text, m.end()) if unit_config.catalogue(slug) == 'issue' else None
+        end = issue.end() if issue else m.end()
+        if unit_config.UNITS[slug].requires_context:
+            context = text[max(0, m.start()-32):m.start()]
+            quotes = (text[max(0, m.start()-1):m.start()], text[m.end():m.end()+1])
+            issue_quotes = (quotes[0], text[end:end+1])
+            valid_quotes = {('„', '“'), ('„', '”'), ('"', '"'), ("'", "'"), ('‚', '‘')}
+            if (not re.search(r'(?:zeitung|ausgabe)\s*[„"]?$', context, re.I)
+                    and quotes not in valid_quotes and issue_quotes not in valid_quotes):
+                continue
+        yield 'Zeitung erwähnt', text[m.start():end]
     for m in TITLE.finditer(text):
         role = {'reihe': 'Reihe', 'serie': 'Serie', 'findbucheintrag:': 'Findbucheintrag'}.get(key(m[1]), 'Berichtstitel')
         if not UNCERTAIN.search(m[2]):
@@ -173,7 +193,8 @@ def _page(text):
 
 
 def panel(row):
-    if not row or row.get('unit') != 'tfa' or row.get('kind') != 'catalogue.objects' or not row.get('revision_hash'):
+    if (not row or unit_config.catalogue(row.get('unit')) != 'photo'
+            or row.get('kind') != 'catalogue.objects' or not row.get('revision_hash')):
         return None
     text = (row['payload'].get('metadata') or {}).get('description')
     if not isinstance(text, str) or not text.strip():

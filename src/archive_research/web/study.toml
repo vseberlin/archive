@@ -1,0 +1,6 @@
+# The active research study. Case material and decisions remain in private storage.
+entity = "equipment:g944"
+label = "G 944"
+slug = "g944"
+case = "tfa/g944-research-pilot.json"
+plan_sha256 = "06c8afd7f26dee39864009c5f3cc3c64bf5529635ac6cb286592ea68cff6d3d0"

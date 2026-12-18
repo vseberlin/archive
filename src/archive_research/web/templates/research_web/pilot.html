@@ -1,0 +1,129 @@
+{% extends 'research_web/base.html' %}
+{% block language %}de{% endblock %}
+{% block title %}{{ study.label }} · Fotorecherche{% endblock %}
+{% block body_class %}workbench-page study{% endblock %}
+{% block extra_head %}
+<style>
+.study{--petrol:#155c58;--wash:#e6f0ed;--line:#d5dcda;background:#f4f4f1;color:#203431}
+.study main{max-width:1640px;padding:14px clamp(12px,2.4vw,36px) 25px;font-size:14px}
+.study main [hidden]{display:none!important}
+.study main :is(h1,h2,h3,p){margin:0}.study main h1{font-size:23px;letter-spacing:-.03em}.study main h2{font-size:16px}
+.study main h3{font-size:14px}.study main small{color:#536762;font-size:12px}
+.study main :is(textarea,input,select){font:inherit;margin:4px 0;padding:7px;border-color:#a9bbb7}
+.study main textarea{resize:vertical}.study main input[type=checkbox]{display:inline;width:16px;height:16px;accent-color:var(--petrol);vertical-align:middle}
+.study main button{font:600 13px/1.35 system-ui;color:var(--petrol);background:white;padding:6px 10px;border:1px solid #c9d4d0;min-height:31px}
+.study main button:hover{background:#edf5f2;border-color:var(--petrol)}
+.study main button:is(.primary,[aria-pressed=true]){background:var(--petrol);color:white;border-color:var(--petrol)}
+.study main button:disabled{opacity:.5;cursor:default}
+.study main button.plain{background:none;border-color:transparent;padding:4px;color:#245e58;text-decoration:underline;text-underline-offset:3px}
+.study main .tiny{font-size:12px;padding:3px 6px;min-height:26px}
+.study .row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.study .grow{flex:1;min-width:0}.study .spread{justify-content:space-between}
+.study .stack{display:grid;gap:9px;min-width:0;align-content:start}
+.study .box,.study dialog{background:white;border:1px solid var(--line);border-radius:9px;padding:12px;min-width:0;overflow-wrap:anywhere}
+.study dialog{width:min(590px,94vw);max-height:88dvh;padding:20px;color:inherit}
+.study dialog::backdrop{background:#13292866}
+.study .heading{gap:10px;margin-bottom:10px}.study .tabs{gap:0;border-bottom:1px solid #c5cfcc;margin-bottom:13px}
+.study main .tabs>button{padding:9px 14px;background:none;color:#526762;border:none;border-bottom:3px solid transparent;border-radius:0;font-size:14px}
+.study main .tabs>button[aria-pressed=true]{color:var(--petrol);border-color:var(--petrol)}
+.study .mainpanes{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:16px;align-items:start}
+.study .mainpanes.wide{grid-template-columns:1fr}
+.study .mainpanes:not(.wide) .visual{position:sticky;top:8px}
+.study .strip{display:flex;overflow-x:auto;gap:6px;padding:3px}
+.study main .mini{padding:3px;flex:none;width:78px;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.study .mini img{height:52px;width:100%;display:block;object-fit:contain;background:#f2f1ee;margin-bottom:3px}
+.study .item{border-top:1px solid var(--line);padding:7px 0}.study .item>summary{padding:2px 0}
+.study .answer{padding:10px;background:#f4f7f6;margin-top:8px;border-radius:6px}
+.study .tag{font-size:12px;color:#16514b;background:var(--wash);padding:3px 7px;border-radius:4px}
+.study .tag.open{background:#f9efd8;color:#785712}
+.study .text{white-space:pre-wrap;overflow-wrap:anywhere}
+.study .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(240px,100%),1fr));gap:10px}
+.study .tile{display:flex;flex-direction:column;gap:7px}.study .tile img{display:block;width:100%;height:166px;object-fit:contain}
+.study .ignored-preview img{max-width:100%;max-height:320px;object-fit:contain}
+.study main .preview{padding:0;background:#eaeae6;width:100%;overflow:hidden}
+.study .tile.picked{border-color:var(--petrol);box-shadow:inset 0 0 0 1px var(--petrol)}
+.study .tile .push{margin-top:auto}.study .shelf{position:sticky;bottom:6px;z-index:2;box-shadow:0 3px 18px #122c231f}
+.study .clip{max-height:9em;overflow:auto;white-space:pre-wrap}
+.study #suggestions{margin-bottom:10px;padding:8px 12px}
+.study #suggestions button{max-width:100%;overflow-wrap:anywhere}
+.study #suggestions .tag{font-weight:600}
+.study #leadList{overflow:auto;max-height:36vh}
+.study #leadList .item{padding:5px 0}
+.study mark{background:#ffdf79;color:#212e2e;border-radius:2px}
+.study .preview .doc{display:block;padding:18px 6px;font-size:15px}
+.study .check{display:flex;align-items:center;gap:6px;font-weight:450}
+.study .checks{display:grid;gap:4px 10px;grid-template-columns:repeat(auto-fit,minmax(175px,1fr))}
+.study #notice{position:sticky;top:0;z-index:4;padding:9px;background:#fff2d6;color:#693c06;border-left:3px solid #ad640a}
+.study #notice:empty{display:none}.study #saved{color:var(--petrol);font-size:13px}
+.study .field{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:5px;border-top:1px solid #ebeeec;padding-top:5px}
+.study .field .text{grid-column:1/-1}.study .field strong{font-size:12px;color:#49635e}
+.study #browse form>input{flex:1 1 175px;width:auto}.study #browse form>select{width:auto}
+.study #browse h2{margin-top:8px}.study main a{color:var(--petrol)}
+@media(max-width:940px){.study .mainpanes{grid-template-columns:1fr}.study .mainpanes:not(.wide) .visual{position:static}.study main .tabs>button{padding:8px}.study .heading h1{width:100%}.study .tabs .grow{display:none}}
+</style>
+{% endblock %}
+{% block content %}
+<div class="heading row">
+ <h1>{{ study.label }}</h1><span class="tag">{{ study.items.0.title }}</span>
+ <span class="grow"></span><span id="saved" role="status"></span>
+ <button id="assist">Recherchehilfe · Sol</button>
+ <button id="help">Kurzhilfe</button><button id="trail">Verlauf</button>
+</div>
+<div class="tabs row">
+ <button id="single" aria-pressed="true">Einzelrecherche</button>
+ <button id="related" aria-pressed="false">Zusammenhänge</button>
+ <span class="grow"></span><button id="goal"></button>
+</div>
+<div id="notice" role="alert"></div>
+<section class="box" id="suggestions" hidden>
+  <div class="row"><strong>Spuren aus Bildern</strong><div class="row grow" id="leadChips"></div>
+    <button id="allLeads" class="tiny" aria-expanded="false" aria-controls="leadList">Alle Spuren</button></div>
+  <div id="leadList" hidden></div>
+</section>
+<div id="panes" class="mainpanes">
+ <div class="visual stack">
+  <div id="viewer"></div>
+  <div class="row spread"><strong id="selection"></strong>
+   <div class="row"><button id="reset">Nur Ausgangsfoto</button><button id="wide">Breiter Vergleich</button><button id="add">+ Bilder</button></div>
+  </div>
+  <div id="strip" class="strip"></div>
+  <div id="original" class="box stack"></div>
+ </div>
+ <div class="stack">
+  <section id="draft" class="box stack"></section>
+  <section class="box">
+   <div class="row spread" style="margin-bottom:8px"><h2 id="count"></h2><button id="lead">+ Frage oder Spur</button></div>
+   <div id="questions"></div>
+  </section>
+ </div>
+</div>
+<section id="browse" class="stack" hidden>
+ <div class="row">
+  <div class="row" id="filters"></div><span class="grow"></span>
+  <button id="dino">DINOv3</button><button id="clip">CLIP</button><button id="print">Abdrucksuche · DINOv3, SIFT wo verfügbar</button>
+ </div>
+ <form id="search" class="row">
+  <select aria-label="Suchbereich" id="scope"><option value="Archiv">Gesamtes Archiv</option><option value="Katalog">Katalog und Findmittel</option></select>
+  <select aria-label="Sammlung" id="unit"><option value="">Alle Sammlungen ({{ study.units|length }})</option>
+   {% for u,name in study.collections.items %}<option value="{{ u }}">{{ name }}</option>{% endfor %}
+  </select>
+  <input id="term" placeholder="Name, Abteilung, Signatur oder Text" aria-label="Suchbegriff" required maxlength="150">
+  <button class="primary">Suchen</button><small id="progress" role="status"></small>
+  <button type="button" class="tiny" id="more" hidden>Weitere Treffer</button>
+ </form>
+ <div id="alternatives" class="row" hidden></div>
+ <div id="gallery" class="stack"></div>
+ <div class="shelf row box"><strong id="summary"></strong><span class="grow"></span>
+  <button id="clear">Auswahl leeren</button><button class="primary" id="compare">Zur Einzelrecherche</button>
+ </div>
+</section>
+<dialog id="editor" aria-labelledby="modalTitle">
+ <div class="row spread"><h2 id="modalTitle"></h2><button id="close" aria-label="Schließen">✕</button></div>
+ <div id="inside" class="stack" style="margin-top:12px"></div>
+ <p role="alert" id="problem"></p>
+</dialog>
+{% csrf_token %}
+{{ study|json_script:"study-data" }}
+{% include 'research_web/pilot_viewer.html' %}
+{% include 'research_web/pilot_actions.html' %}
+{% endblock %}

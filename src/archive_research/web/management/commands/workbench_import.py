@@ -4,7 +4,8 @@ from pathlib import Path
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from archive_research.extract_import import UNIT_FOLDERS, iter_extract_rows
+from archive_research.extract_import import iter_extract_rows
+from archive_research.unit_config import CORE, UNIT_FOLDERS
 from archive_research.workbench_dinov3 import PILOT_UNITS, iter_dinov3_rows
 from archive_research.workbench_dinov3_batch import BATCH_PROJECTION, BATCH_UNITS, iter_dinov3_batch_rows
 from archive_research.web.postgres_projection import encode, refresh
@@ -27,7 +28,7 @@ class Command(BaseCommand):
         machine = settings.MACHINE
         if 'workbench' not in machine:
             raise CommandError('Configure the private workbench PostgreSQL connection first.')
-        core_units = ['tfa', 'wf-sender']
+        core_units = list(CORE)
         extracts = options['extracts'] or options['all']
         batch_embeddings = options['dinov3_batch'] or options['dinov3'] or options['all']
         supported = core_units

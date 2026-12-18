@@ -16,10 +16,11 @@ from typing import Iterator
 from zipfile import BadZipFile, ZipFile
 
 from .identity import valid_uid
+from .unit_config import CORE
 
 
 LOGGER = logging.getLogger(__name__)
-PHYSICAL_UNIT = {"tfa": "tfa", "wf-sender": "wf-sender"}
+PHYSICAL_UNIT = dict(CORE)
 CLIP_WEIGHTS = "ac4f8c4b88af6d963118cbf40ad93176d092abbedfcb752601ae1866352656e6"
 CLIP_SPACE = f"openclip:ViT-B-32:{CLIP_WEIGHTS}:letterbox-224-mean:512"
 FEATURES = "indexes/feature-bindings.csv"

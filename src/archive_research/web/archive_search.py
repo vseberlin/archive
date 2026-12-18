@@ -1,17 +1,17 @@
 """Small, read-only joins across the imported collections and current review history."""
-from itertools import chain
+from itertools import chain, zip_longest
 import json
 from pathlib import PurePosixPath
 import re
 
 from django.urls import reverse
 
-from archive_research.extract_import import UNIT_FOLDERS
+from archive_research.unit_config import UNIT_FOLDERS, UNITS, catalogue, label
 from archive_research.workbench_inputs import _key
 from . import baseline, caption_review, workbench_search as search
 from .archive_neighbors import get_vector
 from .inventory import photo_number
-from . import page_readings
+from . import page_readings, text_evidence
 from .vector_bindings import vector_is_current, vector_target_join
 from .workbench import _media_url, _url
 
@@ -25,18 +25,76 @@ FIELDS = 'unit, kind, record_key AS key, search_text AS text, payload::text'
 IMAGE_FIELDS = FIELDS + ', content_sha256 AS vector_revision, target_revision'
 
 
-def coverage():
+def _passage_count(unit, method):
+    # The producer places the reading method first in the compound key.
+    # Count imported rows via the primary index, without opening OCR payloads.
+    prefix = _key(unit, 'passage', method)[:-1]
+    return search._rows('workbench', """
+        SELECT count(*) AS total, '{}'::text AS payload FROM workbench.record
+        WHERE unit=%s AND kind='passage' AND record_key>=%s AND record_key<%s
+    """, [unit, prefix + ',', prefix + ']'])[0]['total']
+
+
+def coverage(*, details=True):
     records = search._rows('workbench', """
         SELECT unit, source_counts::text AS payload FROM workbench.unit_import ORDER BY unit
     """, [])
     for row in records:
         counts = row['payload']
-        row.update(views=counts.get('embedding', 0), passages=counts.get('passage', 0),
-                   ocr=sum(counts.get('extract.' + name, 0) for name in ('ocr', 'prior_ocr', 'paddle')),
+        slug = row['unit']
+        formats = UNITS[slug].formats if slug in UNITS else ()
+        row.update(label=label(slug), views=counts.get('embedding', 0), passages=counts.get('passage', 0),
                    drafts=counts.get('extract.draft_transcript', 0),
                    faces=counts.get('extract.faces', 0) + counts.get('extract.face-regions', 0),
                    catalogue=counts.get('catalogue.objects', 0), paths=counts.get('extract.catalogue_paths', 0))
+        if details:
+            row['ocr'] = sum(counts.get('extract.' + name, 0) for name in ('ocr','prior_ocr','paddle'))
+            row['pdf_text'] = counts.get('extract.native_text', 0)
+            if 'photo_ocr' in formats:
+                row['ocr'] += row['passages']
+            if 'ocr_passage' in formats:
+                row['ocr'] += _passage_count(slug, 'ocr')
+            if 'pdf_passage' in formats:
+                row['pdf_text'] += _passage_count(slug, 'native')
     return records
+
+
+def catalogue_hits(query, unit='', limit=40, offset=0):
+    """One finding-aid result per object, alongside full catalogue descriptions."""
+    number = photo_number(query)
+    term = 'TFA-' + number if number else query
+    code = text_evidence.catalogue_pattern(query)
+    return search._rows('workbench', """
+        WITH entries AS (
+            SELECT records.unit, kind, record_key, search_text,
+                CASE WHEN kind='catalogue.objects' THEN payload->'metadata'
+                     ELSE payload->'content' END AS meta
+            FROM workbench.unit_import u CROSS JOIN LATERAL (
+                SELECT unit,kind,record_key,search_text,payload FROM workbench.record
+                WHERE unit=u.unit AND kind IN ('catalogue.objects','extract.catalogue_paths')
+                OFFSET 0
+            ) records WHERE (%s='' OR u.unit=%s)
+        ), found AS (
+            SELECT DISTINCT ON (unit,kind,identity) unit,kind,record_key,
+                CASE WHEN kind='catalogue.objects' THEN record_key ELSE
+                    coalesce(nullif(meta->>'record_key',''),nullif(meta->>'inventory',''),record_key)
+                END AS identity, meta->>'inventory' AS inventory
+            FROM entries WHERE %s='' OR (unit='tfa' AND upper(meta->>'inventory')=%s)
+                OR strpos(lower(meta->>'inventory'),lower(%s))>0
+                OR strpos(lower(meta->>'record_key'),lower(%s))>0
+                OR CASE WHEN %s='' THEN strpos(lower(search_text),lower(%s))>0
+                        ELSE search_text ~* %s END
+            ORDER BY unit,kind,identity,(meta->>'role'='preservation_master') DESC,record_key
+        ), chosen AS (
+            SELECT *, row_number() OVER (PARTITION BY unit ORDER BY
+                (lower(inventory)=lower(%s)) DESC NULLS LAST,inventory,kind,record_key) AS n
+            FROM found
+        )
+        SELECT r.unit,r.kind,r.record_key AS key,r.search_text AS text,r.payload::text
+        FROM (SELECT * FROM chosen ORDER BY n,unit LIMIT %s OFFSET %s) AS hit
+        JOIN workbench.record r USING(unit,kind,record_key)
+        ORDER BY hit.n,r.unit
+    """, [unit,unit,query,term if number else None,query,query,code,query,code,term,limit,offset])
 
 
 def lookup(key):
@@ -53,25 +111,48 @@ def lookup(key):
     return rows[0] if rows else None
 
 
-def _ranked_text_rows(term, unit, limit):
-    return search._rows('workbench', """
-        WITH term AS (SELECT websearch_to_tsquery('german', %s) AS q),
-        ranked AS (
-            SELECT unit, kind, record_key, ts_rank_cd(to_tsvector('german',search_text),q,32) AS score
+def _ranked_text_rows(term, unit, limit, *, prefix=False):
+    if prefix:
+        clauses = [(f'{term}:* & !{term}', rf'\m{term}[[:alpha:]]+')]
+        converter = 'to_tsquery'
+    else:
+        clauses = text_evidence.code_queries(term) or [text_evidence.terms(term)]
+        converter = 'websearch_to_tsquery'
+    values = ', '.join(['(%s, %s)'] * len(clauses))
+    score = "ts_rank_cd(to_tsvector('german',search_text),q,32)"
+    group = ''
+    if len(clauses) > 1:
+        score = f'max({score})'
+        group = 'GROUP BY unit, kind, record_key'
+    return search._rows('workbench', f"""
+        WITH term AS (
+            SELECT {converter}('german', value) AS q, pattern
+            FROM (VALUES {values}) AS clauses(value, pattern)
+        ), ranked AS (
+            SELECT unit, kind, record_key, {score} AS score
             FROM workbench.record, term
             WHERE (starts_with(kind,'extract.') OR kind IN ('passage','catalogue.objects'))
               AND (%s='' OR unit=%s) AND search_text <> '' AND querytree(q) <> 'T'
               AND to_tsvector('german',search_text) @@ q
+              AND (pattern = '' OR search_text ~* pattern)
+            {group}
         ), chosen AS (
             SELECT *, row_number() OVER (PARTITION BY unit ORDER BY score DESC,record_key) AS n
             FROM ranked
         )
-        SELECT r.unit, r.kind, r.record_key AS key, left(r.search_text, 12000) AS text, r.payload::text
+        SELECT r.unit, r.kind, r.record_key AS key, r.search_text AS text, r.payload::text
         FROM (SELECT * FROM chosen ORDER BY n, score DESC, unit, record_key LIMIT %s) AS hit
         CROSS JOIN LATERAL (
           SELECT * FROM workbench.record WHERE (unit,kind,record_key)=(hit.unit,hit.kind,hit.record_key) LIMIT 1
         ) AS r ORDER BY hit.n, hit.score DESC, r.unit, r.record_key
-    """, [term, unit, unit, limit])
+    """, [value for clause in clauses for value in clause] + [unit, unit, limit])
+
+
+def _prefix_rows(query, unit, limit):
+    # Long literal prefixes provide compound and inflection recall through the
+    # existing German GIN index. The regex verifies spelling on its candidates.
+    if 8 <= len(query) <= 40 and query.isalpha():
+        yield from _ranked_text_rows(query, unit, limit, prefix=True)
 
 
 def can_search_part(query):
@@ -115,23 +196,32 @@ def text_hits(query, unit='', limit=40, *, word_part=False):
     if identifier or number:
         inventory = 'TFA-' + number if number else query
         exact = search._rows('workbench', f"""
-            SELECT found.* FROM unnest(%s::text[]) AS u(slug)
+            SELECT found.* FROM workbench.unit_import u
             CROSS JOIN LATERAL (
                 SELECT {FIELDS} FROM workbench.record
-                WHERE unit=u.slug AND kind='extract.catalogue_paths' AND
+                WHERE unit=u.unit AND kind='extract.catalogue_paths' AND
                       (lower(payload->'content'->>'inventory')=lower(%s)
                        OR lower(payload->'content'->>'record_key')=lower(%s))
                 ORDER BY CASE WHEN payload->'content'->>'role'='preservation_master' THEN 0 ELSE 1 END,
                          record_key LIMIT 12
-            ) AS found
+            ) AS found WHERE (%s='' OR u.unit=%s)
             UNION ALL
-            SELECT {FIELDS} FROM workbench.record
-            WHERE unit IN ('tfa','wf-sender') AND (%s='' OR unit=%s) AND kind='catalogue.objects'
-              AND (lower(payload->'metadata'->>'inventory')=lower(%s)
-                   OR lower(payload->'metadata'->>'record_key')=lower(%s))
-        """, [[unit] if unit else sorted(UNIT_FOLDERS), inventory, query, unit, unit, inventory, query])
+            SELECT found.* FROM workbench.unit_import u
+            CROSS JOIN LATERAL (
+                SELECT {FIELDS} FROM workbench.record
+                WHERE unit=u.unit AND kind='catalogue.objects'
+                  AND (lower(payload->'metadata'->>'inventory')=lower(%s)
+                       OR lower(payload->'metadata'->>'record_key')=lower(%s))
+                ORDER BY record_key LIMIT 12
+            ) AS found WHERE (%s='' OR u.unit=%s)
+        """, [inventory,query,unit,unit]*2)
         rows = exact + rows
     seen, hits = set(), []
+    if not word_part and 8 <= len(query) <= 40 and query.isalpha():
+        # Preserve the rank within each stream. Every two exact hits admit
+        # one additional prefix match so compounds can appear on the first page.
+        rows = (row for group in zip_longest(rows[::2], rows[1::2], _prefix_rows(query, unit, limit * 2))
+                for row in group if row is not None)
     for row in chain(rows, () if word_part else _compound_rows(query, unit, limit * 2)):
         identity = row['key']
         if row['kind'] == 'extract.paddle':
@@ -172,8 +262,10 @@ def describe(row, query=''):
     name = PurePosixPath(src.get('path') or '').name
     text = row['text'] or ''
     index = text.lower().find(query.lower()) if query else 0
+    if query and (index < 0 or text_evidence.code_queries(query)):
+        index = next(iter(text_evidence.spans(text, query)), (0,0))[0]
     start = max(index - 90, 0)
-    row.update(label=LABELS.get(kind, kind.removeprefix('extract.')), title=title or name or unit,
+    row.update(unit_label=label(unit), profile=catalogue(unit), label=LABELS.get(kind, kind.removeprefix('extract.')), title=title or name or unit,
                path=src.get('path'), page=src.get('page'), filename=name,
                snippet=('…' if start else '') + text[start:start + 310] + ('…' if len(text) > start + 310 else ''),
                url=_url('archive_research', item=key))
@@ -182,17 +274,18 @@ def describe(row, query=''):
         row['snippet'] = ('Gesichtsregionen vorgeschlagen. Identität offen.' if any(
             v.get('boxes_xywh_score') for v in views) else 'Analyse vorhanden. Keine gesicherte Identität.')
     if kind == 'catalogue.objects':
-        row['original'] = _url('workbench_catalogue', unit=unit,
-                               **{'record' if unit == 'tfa' else 'issue': key})
-    elif kind == 'passage' and unit == 'wf-sender':
-        row['original'] = _url('workbench_compare', passage=key)
+        if catalogue(unit):
+            row['original'] = _url('workbench_catalogue', unit=unit,
+                                   **{'record' if catalogue(unit) == 'photo' else 'issue': key})
+    elif kind == 'passage' and catalogue(unit) == 'issue':
+        row['original'] = _url('workbench_compare', passage=key, text=query)
     elif kind == 'embedding':
         row.update(thumb=_media_url('archive-thumb', key, row.get('vector_revision')),
                    image=_media_url('archive-image', key, row.get('vector_revision')),
                    similar=_url('archive_research', bild=key))
-        if unit == 'tfa' and p.get('object_key'):
+        if catalogue(unit) == 'photo' and p.get('object_key'):
             row['original'] = _url('workbench_catalogue', unit=unit, record=p['object_key'])
-        elif unit == 'wf-sender' and p.get('region_key'):
+        elif catalogue(unit) == 'issue' and p.get('region_key'):
             row['original'] = _url('workbench_compare', crop=p['region_key'], crop_revision=row.get('target_revision'))
     else:
         row['original'] = _url('workbench_extracts', unit=unit, key=key)
@@ -213,9 +306,9 @@ def gallery(unit, after=''):
 
 def related_images(row):
     unit, p = row['unit'], row['payload']
-    if unit == 'tfa' and (row['kind'] == 'catalogue.objects' or p.get('object_key')):
+    if catalogue(unit) == 'photo' and (row['kind'] == 'catalogue.objects' or p.get('object_key')):
         keys = [row['key'] if row['kind'] == 'catalogue.objects' else p['object_key']]
-    elif unit == 'wf-sender' and p.get('page_key'):
+    elif catalogue(unit) == 'issue' and p.get('page_key'):
         keys = [crop['key'] for crop in search.page_crops(_key(unit, 'page', p['page_key']))]
     else:
         source = source_of(row)
@@ -241,7 +334,7 @@ def related_images(row):
           AND embedding IS NOT NULL AND payload->>'compatibility'='compatible'
           AND record_key=ANY(%s) ORDER BY record_key LIMIT 12
     """, [unit, [_key(unit, 'embedding', 'dinov3-batch', k) for k in keys]])
-    if unit == 'tfa' and not rows:
+    if catalogue(unit) == 'photo' and not rows:
         rows = search._rows('workbench', f"""
             SELECT {IMAGE_FIELDS} FROM workbench.record {vector_target_join()}
             WHERE unit='tfa' AND kind='embedding' AND {vector_is_current()}
@@ -290,7 +383,7 @@ def _inventory_photos(term, number):
 
 def photo_matches(query, unit, store, *, record_key=''):
     """Reuse only current Prüfen judgments, retaining a distinct result for each pair."""
-    if not store or unit not in ('', 'tfa', 'wf-sender') or not (query.strip() or record_key):
+    if not store or (unit and not catalogue(unit)) or not (query.strip() or record_key):
         return []
     term = query.strip().casefold()
     number = photo_number(term)
@@ -426,7 +519,7 @@ def readings(request, query, unit, *, store=None):
                              url=page_readings.reading_url(key)))
             if len(hits) == 20:
                 break
-    if unit in ('', 'wf-sender'):
+    if not unit or catalogue(unit) == 'issue':
         hits.extend(_caption_hits(query, cases, store))
     for case in cases:
         if not case.get('example'):
@@ -459,14 +552,14 @@ def readings(request, query, unit, *, store=None):
 def image_context(row):
     """Follow a single image back to evidence on the same source, preserving the page."""
     p, unit = row['payload'], row['unit']
-    if unit == 'tfa' and p.get('object_key'):
+    if catalogue(unit) == 'photo' and p.get('object_key'):
         photo = lookup(p['object_key'])
         return [describe(photo)] if photo else []
-    if unit == 'wf-sender' and p.get('region_key'):
+    if catalogue(unit) == 'issue' and p.get('region_key'):
         crop = search.get_crop(p['region_key'])
         return [describe(dict(line, unit=unit, kind='passage')) for line in (crop or {}).get('captions', [])]
     src, view = source_of(row), p.get('input') or {}
-    if not src.get('sha256') or not src.get('path') or unit in ('wf-sender', 'tfa'):
+    if not src.get('sha256') or not src.get('path') or catalogue(unit):
         return []
     if unit == 'trafo' and p.get('view_key', '').startswith('trafo:extract.region:'):
         # The TRAFO producer pairs a vision packet with a page packet. Use its

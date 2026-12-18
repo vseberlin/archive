@@ -7,33 +7,32 @@
 <div class="wb-wrap wb-entry" lang="de">
   <div class="wb-entry-intro">
     {% if issue_key %}
-      <a href="{% url 'workbench_catalogue' %}?unit=wf-sender">← WF-Sender im Bestand</a>
-      <h1>{% if issue %}{{ issue.title|default:issue.inventory }}{% else %}WF-Sender{% endif %}</h1>
+      <a href="{% url 'workbench_catalogue' %}?unit={{ unit|urlencode }}">← {{ unit_label }} im Bestand</a>
+      <h1>{% if issue %}{{ issue.title|default:issue.inventory }}{% else %}{{ unit_label }}{% endif %}</h1>
       {% if issue.inventory and issue.inventory != issue.title %}<p class="wb-mono">{{ issue.inventory }}</p>{% endif %}
     {% elif record_key %}
-      <a href="{% url 'workbench_catalogue' %}?unit=tfa">← TFA im Bestand</a>
-      <h1>{% if record %}{{ record.title|default:record.inventory }}{% else %}TFA{% endif %}</h1>
+      <a href="{% url 'workbench_catalogue' %}?unit={{ unit|urlencode }}">← {{ unit_label }} im Bestand</a>
+      <h1>{% if record %}{{ record.title|default:record.inventory }}{% else %}{{ unit_label }}{% endif %}</h1>
       {% if record.inventory %}<p class="wb-mono">Physischer Findhinweis · {{ record.inventory }}</p>{% endif %}
       {% if record %}<p class="wb-mono">UID · {{ record.uid|default:"Nicht erfasst" }}</p>{% endif %}
     {% else %}
       <h1>Bestand</h1>
-      <p>Inventarnummern und Titel in TFA und WF-Sender durchsuchen.</p>
-      <p><a href="{% url 'workbench_extracts' %}">Transkripte, OCR und weitere Extrakte durchsuchen</a></p>
+      <p>Signaturen, Titel, Beschreibungen und Findmittel aller importierten Sammlungen durchsuchen.</p>
+      <p><a href="{% url 'archive_research' %}?q={{ query|urlencode }}">Auch in allen Texten und OCR suchen</a> · <a href="{% url 'workbench_extracts' %}">Transkripte, OCR und weitere Extrakte durchsuchen</a></p>
     {% endif %}
   </div>
 
   {% if not issue_key and not record_key %}
     <form class="wb-entry-card wb-catalogue-search" action="{% url 'workbench_catalogue' %}" method="get" role="search">
       <div>
-        <label for="wb-catalogue-query">Inventarnummer oder Titel</label>
-        <input id="wb-catalogue-query" name="q" type="search" value="{{ query }}" maxlength="160" placeholder="Inventarnummer oder Titel">
+        <label for="wb-catalogue-query">Signatur, Titel oder Beschreibung</label>
+        <input id="wb-catalogue-query" name="q" type="search" value="{{ query }}" maxlength="160" placeholder="Signatur, Titel oder Beschreibung">
       </div>
       <div>
         <label for="wb-catalogue-unit">Sammlung</label>
         <select id="wb-catalogue-unit" name="unit">
           <option value="">Alle Sammlungen</option>
-          <option value="tfa" {% if unit == 'tfa' %}selected{% endif %}>TFA</option>
-          <option value="wf-sender" {% if unit == 'wf-sender' %}selected{% endif %}>WF-Sender</option>
+          {% for u in units %}<option value="{{ u.key }}" {% if unit == u.key %}selected{% endif %}>{{ u.label }}</option>{% endfor %}
         </select>
       </div>
       <button class="wb-primary" type="submit">Suchen</button>
@@ -77,6 +76,7 @@
                 <span>
                   <span class="wb-muted wb-mono">{{ row.unit_name }}{% if row.inventory %} · {% if row.physical_inventory %}Physischer Findhinweis {% endif %}{{ row.inventory }}{% endif %}{% if row.physical_inventory %} · UID {{ row.uid|default:"nicht erfasst" }}{% endif %}</span>
                   <strong>{{ row.title|default:row.inventory|default:row.unit_name }}</strong>
+                  {% if row.snippet %}<small>{{ row.snippet }}</small>{% endif %}
                 </span>
                 <span class="wb-catalogue-action">{{ row.open_label }} <span aria-hidden="true">→</span></span>
               </a>

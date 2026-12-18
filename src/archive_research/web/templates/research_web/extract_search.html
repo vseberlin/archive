@@ -12,7 +12,7 @@
       <input id="extract-query" type="search" name="q" value="{{ query }}" maxlength="160" required></div>
     <div><label for="extract-unit">Sammlung</label>
       <select id="extract-unit" name="unit"><option value="">Alle Sammlungen</option>
-      {% for item in units %}<option value="{{ item }}"{% if item == unit %} selected{% endif %}>{{ item }}</option>{% endfor %}</select></div>
+      {% for item,name in units %}<option value="{{ item }}"{% if item == unit %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
     <button class="wb-primary">Suchen</button>
   </form>
   {% if offline %}<p role="status">Die Datenbank ist zurzeit nicht erreichbar.</p>

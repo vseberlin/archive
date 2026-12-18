@@ -26,6 +26,7 @@
 <div class="prepare">
   <small><a href="{% url 'archive_research' %}">Recherche</a> · <a href="{% url 'intake' %}">Anderes Foto wählen</a></small>
   <h1>Fotorecherche vorbereiten</h1>
+  <a href="{% url 'study' %}"><strong>{{ active_study.label }} · Fotorecherche und Zusammenhänge</strong></a>
   <noscript>Für die Vorbereitung im Hintergrund bitte JavaScript einschalten.</noscript>
   {% if not item %}
   <div class="grid lead-pair" id="start">

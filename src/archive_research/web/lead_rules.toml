@@ -1,0 +1,97 @@
+# Rules apply to every image. Values come from the cited records.
+# labels match literal field labels in prose. fields read structured metadata.
+# roles reuse the description parser. inputs restrict where to look for them.
+# search selects the initial search area, Archiv or Katalog.
+# An empty unit searches all imported collections. An optional unit narrows it.
+# {value} is replaced by the cited text only when drafting a question.
+[defaults]
+inputs = ["description", "title", "caption", "ocr"]
+search = "Archiv"
+unit = ""
+
+[image_search]
+"Gerät" = ["DINOv3"]
+"Veröffentlichung" = ["Abdruck"]
+
+[[rule]]
+name = "Besteller"
+group = "Personen"
+labels = ["Besteller", "Bestellerin", "Auftraggeber", "Auftraggeberin"]
+fields = ["requester"]
+question = "Welche Rolle hatte {value} bei der Bestellung?"
+
+[[rule]]
+name = "Fotografie"
+group = "Personen"
+labels = ["Fotograf", "Fotografin"]
+fields = ["photographer"]
+question = "Welche Aufnahmen lassen sich {value} zuordnen?"
+
+[[rule]]
+name = "Abgebildet"
+group = "Zusammenhang"
+labels = ["Abgebildet"]
+question = "Auf welchen Aufnahmen ist {value} zu sehen?"
+
+[[rule]]
+name = "Architektur"
+group = "Personen"
+labels = ["Architekt", "Architektin"]
+fields = ["architect"]
+question = "Welche Bauten lassen sich {value} zuordnen?"
+
+[[rule]]
+name = "Abteilung"
+group = "Abteilung"
+labels = ["Abteilung"]
+fields = ["department"]
+question = "Welche Aufgaben hatte die Abteilung {value}?"
+
+[[rule]]
+name = "Motiv"
+group = "Gerät"
+roles = ["Motiv vor Kennung"]
+inputs = ["title", "description"]
+question = "Welche Hinweise gibt es zum Einsatz von {value}?"
+
+[[rule]]
+name = "Kennung"
+group = "Gerät"
+roles = ["Kennung im Text", "Kennung in Aufzählung"]
+question = "Was bezeichnet die Kennung {value}?"
+
+[[rule]]
+name = "Seriennummer"
+group = "Gerät"
+labels = ["Fabriknummer", "Seriennummer"]
+roles = ["Fabr.-Nr."]
+question = "Welchem Objekt ist {value} zugeordnet?"
+
+[[rule]]
+name = "Bestellender Bereich"
+group = "Abteilung"
+roles = ["Fotobestellung"]
+inputs = ["description"]
+
+[[rule]]
+name = "Quelle"
+group = "Veröffentlichung"
+roles = ["Zeitung erwähnt", "Berichtstitel", "Findbuch", "Serie", "Reihe"]
+inputs = ["description", "caption"]
+
+[[rule]]
+name = "Tätigkeit"
+group = "Verwendung"
+roles = ["Tätigkeit"]
+inputs = ["title", "description", "caption"]
+
+[[rule]]
+name = "Ort"
+group = "Ort"
+fields = ["places"]
+
+[[rule]]
+name = "Urheber"
+group = "Zusammenhang"
+fields = ["creator"]
+search = "Katalog"

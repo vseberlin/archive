@@ -82,7 +82,8 @@ def build_package():
             add(archive, 'README.md', README.encode())
             # Include the installed package, never locate source via checkout parents.
             for path in sorted(source.rglob('*')):
-                if path.is_file() and (path.suffix in ('.py', '.html') or path == source / 'web/fixture.json'):
+                if path.is_file() and (path.suffix in ('.py', '.html') or path.relative_to(source).as_posix() in {
+                        'web/fixture.json', 'units.toml', 'web/lead_rules.toml', 'web/study.toml'}):
                     add(archive, f'src/archive_research/{path.relative_to(source)}', path.read_bytes())
             from importlib.metadata import distribution
             import json
@@ -94,7 +95,7 @@ def build_package():
                          '[project.scripts]\narchive-research = "archive_research.cli:main"\n'
                          '[project.optional-dependencies]\nweb = ' + json.dumps(web_dependencies) + '\n'
                          '[tool.setuptools.packages.find]\nwhere = ["src"]\n'
-                         '[tool.setuptools.package-data]\n"archive_research.web" = ["fixture.json", "templates/research_web/*.html"]\n')
+                         '[tool.setuptools.package-data]\n"archive_research" = ["units.toml"]\n"archive_research.web" = ["fixture.json", "lead_rules.toml", "study.toml", "templates/research_web/*.html"]\n')
             add(archive, 'pyproject.toml', packaging.encode())
             for name in ('evidence.json', 'assertions.jsonl'):
                 add(archive, f'runtime/records/{name}', read_bytes(root / 'records' / name))

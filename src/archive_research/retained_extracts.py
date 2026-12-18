@@ -13,25 +13,15 @@ from .workbench_inputs import (
     OFFLINE_ERRNOS, InputIntegrityError, InputOfflineError, _Research, _clip_space,
     _locator, _relative, _require_same, _row, _stamp,
 )
-
+from .unit_config import UNITS, UNIT_FOLDERS
 
 _RESEARCH = "indexes/research-lookup.jsonl"
 _PHOTO = "indexes/photo-lookup.jsonl"
 _FIGURE = "indexes/figure-lookup.jsonl"
-_LOOKUPS = {
-    "archiv-wf": (_RESEARCH,),
-    "baeckerhandwerk": (_PHOTO,),
-    "bibliothek": (_RESEARCH,),
-    "brigadebuecher": (_RESEARCH,),
-    "feb": (_RESEARCH,),
-    "kurt-schwarz": (_PHOTO,),
-    "objektsammlung": (_RESEARCH,),
-    "paragon": (_RESEARCH,),
-    "pressebildarchiv-wf": (_PHOTO,),
-    "wf-alben": (_PHOTO, _FIGURE),
-}
+_INDEX_NAMES = {'research':_RESEARCH, 'photo':_PHOTO, 'figure':_FIGURE}
+_LOOKUPS = {slug:tuple(_INDEX_NAMES[k] for k in unit.lookups) for slug,unit in UNITS.items() if unit.lookups}
 RETAINED_LOOKUP_UNITS = frozenset(_LOOKUPS)
-_PHYSICAL_FEB = "FEB_ Forschungs-und-Entwicklungsberichte_aus_dem_WF"
+_PHYSICAL_FEB = UNIT_FOLDERS.get('feb')
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _METHOD_COUNT = re.compile(r"^- (\S+) · ([0-9,]+) rows?$", re.MULTILINE)
 _FEB_PILOT = "evidence/positioned-extraction-trial-20261116/outputs/"
@@ -50,7 +40,7 @@ def _indexed(rows, key_field):
 class _Lookups:
     def __init__(self, unit, holdings_root, research_root):
         self.unit = unit
-        self.physical = _PHYSICAL_FEB if unit == "feb" else unit
+        self.physical = UNIT_FOLDERS[unit]
         self.holdings = Path(holdings_root).resolve(strict=True)
         base = Path(research_root).resolve(strict=True)
         self.root = self.path(base, self.physical)

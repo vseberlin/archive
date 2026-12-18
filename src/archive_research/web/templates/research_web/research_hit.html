@@ -1,5 +1,5 @@
 <article class="rs-hit">
-  <small>{{ hit.unit }} · {{ hit.label }}{% if hit.payload.method %} · {{ hit.payload.method }}{% endif %}</small>
+  <small>{{ hit.unit_label|default:hit.unit }} · {{ hit.label }}{% if hit.payload.method %} · {{ hit.payload.method }}{% endif %}</small>
   <h3><a href="{{ hit.url }}">{{ hit.title }}{% if hit.page %} · Blatt {{ hit.page }}{% endif %}</a></h3>
   {% if hit.filename and hit.title != hit.filename and hit.kind != 'catalogue.objects' %}<small>{{ hit.filename }}</small>{% endif %}
   {% if hit.snippet %}<p>{{ hit.snippet }}</p>{% endif %}

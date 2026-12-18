@@ -56,6 +56,13 @@ def retained_response(root, prefix, *, elapsed_seconds=None):
             'cli_notices': [e['item'].get('message') for e in events if e.get('item', {}).get('type') == 'error']}
 
 
+def no_tool_settings():
+    return ['features.' + feature + '=false' for feature in
+            ('shell_tool', 'apps', 'plugins', 'remote_plugin', 'browser_use', 'computer_use',
+             'image_generation', 'multi_agent', 'multi_agent_v2', 'memories', 'hooks',
+             'view_image', 'code_mode', 'code_mode_host', 'goals')]
+
+
 def submit_once(request, transport, *, authorized_request_sha256, executable, root, prefix, timeout=240):
     require(hashlib.sha256(encoded(request).encode()).hexdigest() ==
             transport['request_sha256'] == authorized_request_sha256, 'Authorize the exact prepared evidence')
@@ -92,10 +99,7 @@ def submit_once(request, transport, *, authorized_request_sha256, executable, ro
     settings = ['model_reasoning_effort="low"', 'web_search="disabled"', 'project_doc_max_bytes=0',
                 'skills.bundled.enabled=false', 'skills.include_instructions=false', 'skills.max_context_tokens=1',
                 'model_instructions_file=' + json.dumps(str(target(root, names['instructions'])))]
-    settings += ['features.' + feature + '=false' for feature in
-                 ('shell_tool', 'apps', 'plugins', 'remote_plugin', 'browser_use', 'computer_use',
-                  'image_generation', 'multi_agent', 'multi_agent_v2', 'memories', 'hooks',
-                  'view_image', 'code_mode', 'code_mode_host', 'goals')]
+    settings += no_tool_settings()
     for setting in settings:
         command += ['-c', setting]
     for name in image_names:

@@ -8,7 +8,7 @@ from django.http import Http404
 from django.shortcuts import render
 from django.views.decorators.http import require_GET
 
-from archive_research.extract_import import UNIT_FOLDERS
+from archive_research.unit_config import UNIT_FOLDERS
 from . import archive_search as search
 from . import archive_neighbors as neighbors
 from .baseline import READ_ERRORS
@@ -33,14 +33,14 @@ def _visual(context, key, unit):
     store = caption_review.configured_store()
     for row in matches:
         search.describe(row)
-        pair = {r['unit']: r['payload'] for r in (start, row)}
-        photo = pair.get('tfa', {})
-        crop = pair.get('wf-sender', {})
+        pair = {search.catalogue(r['unit']): r['payload'] for r in (start, row)}
+        photo = pair.get('photo', {})
+        crop = pair.get('issue', {})
         if (photo.get('image_role') == 'photo' and photo.get('object_key')
                 and crop.get('image_role') == 'newspaper-crop' and crop.get('region_key')):
-            revisions = {r['unit']: r.get('target_revision') for r in (start, row)}
+            revisions = {search.catalogue(r['unit']): r.get('target_revision') for r in (start, row)}
             row['compare'] = _url('workbench_compare', photo=photo['object_key'], crop=crop['region_key'],
-                                  photo_revision=revisions['tfa'], crop_revision=revisions['wf-sender'])
+                                  photo_revision=revisions['photo'], crop_revision=revisions['issue'])
             if store:
                 obj = workbench_search.get_photo(photo['object_key'])
                 region = workbench_search.get_crop(crop['region_key'])
@@ -57,7 +57,7 @@ def _visual(context, key, unit):
 
 def _results(request, context):
     unit, query, item, image, after = (context[k] for k in ('unit', 'q', 'item', 'bild', 'after'))
-    context['units'] = search.coverage()
+    context['units'] = search.coverage(details=not any((image,item,query,unit)))
     if image:
         _visual(context, image, unit)
     elif item:
@@ -76,13 +76,13 @@ def _results(request, context):
     elif unit:
         context['images'], context['next'] = search.gallery(unit, after)
     row = context.get('record') or context.get('seed')
-    if query or (row and row['unit'] in ('tfa', 'wf-sender')):
+    if query or (row and search.catalogue(row['unit'])):
         try:
             store = caption_review.configured_store()
             key = row['key'] if row else ''
             if row and row['kind'] == 'embedding':
                 # A WF passage's object_key is the entire issue, never the caption.
-                field = 'region_key' if row['unit'] == 'wf-sender' else 'object_key'
+                field = 'region_key' if search.catalogue(row['unit']) == 'issue' else 'object_key'
                 key = row['payload'].get(field) or key
             context['matches'] = search.photo_matches(query, unit, store, record_key=key)
             if query and store:
@@ -101,11 +101,16 @@ def _results(request, context):
             context['equipment'] = entities.equipment(request, context)
             context['building'] = entities.building(query, row)
             cards = {card['key']: card for card in (context['equipment'], context['building']) if card}
-            if authored.enabled() and (cards or query):
+            if authored.enabled() and (cards or query or (row and settings.PROJECT.get('mode') == 'local_review')):
                 data = authored.Journal('entities').read()
                 for card in cards.values():
                     entity_findings.attach(card, data)
                 context['notes'] = list(entity_findings.matching_notes(request, query, data, cards))
+                from . import pilot, pilot_findings
+                endpoint = row['key'] if row else ''
+                if row and search.catalogue(row['unit']) and row['kind'] == 'embedding':
+                    endpoint = row['payload'].get('region_key') or row['payload'].get('object_key') or endpoint
+                context['notes'].extend(pilot_findings.matches(data, query, endpoint, pilot.current_evidence()))
                 context['other_notes'] = [note for note in context['notes'] if note['entity'] not in cards]
         except DatabaseError:
             raise
@@ -117,7 +122,7 @@ def _results(request, context):
             context['entity_error'] = True
 
     context['evidence_prompt'] = evidence_prompt(context)
-    if row and row['unit'] == 'tfa':
+    if row and search.catalogue(row['unit']) == 'photo':
         source = row
         if row['kind'] == 'embedding':
             source = next((r for r in context.get('related', ()) if r['key'] == row['payload'].get('object_key')), None)

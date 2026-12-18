@@ -7,6 +7,7 @@ import subprocess
 from threading import Lock
 from urllib.parse import unquote
 
+from archive_research.unit_config import record_type
 from django.contrib.auth.decorators import login_required
 from django.db import DatabaseError, connections, transaction
 from django.http import Http404, HttpResponse, StreamingHttpResponse
@@ -94,7 +95,7 @@ def intake(request):
     item = request.GET.get('item', '')
     query = request.GET.get('q', '').strip()
     if (len(query) > 160 or len(item) > 1024 or '\x00' in query + item or (query and item)
-            or (item and not (item.startswith('tfa:catalogue.objects:') or ':embedding:' in item))):
+            or (item and not (record_type(item)==('photo','catalogue.objects') or record_type(item)[1]=='embedding'))):
         raise Http404()
     if request.method == 'GET':
         context = dict(item=item, query=query, enabled=bool(_tools()))

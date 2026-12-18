@@ -9,11 +9,7 @@ from .workbench_inputs import (
     OFFLINE_ERRNOS, InputIntegrityError, InputOfflineError, _Research, _require_same, _row,
 )
 
-UNIT_FOLDERS = {key: key for key in (
-    'aeb', 'archiv-wf', 'baeckerhandwerk', 'bibliothek', 'brigadebuecher', 'kurt-schwarz',
-    'objektsammlung', 'paragon', 'pressebildarchiv-wf', 'tfa', 'trafo', 'wf-alben', 'wf-sender',
-)}
-UNIT_FOLDERS['feb'] = 'FEB_ Forschungs-und-Entwicklungsberichte_aus_dem_WF'
+from .unit_config import UNIT_FOLDERS
 
 # These are words recorded by the producer. Paths, technical IDs, numeric
 # descriptors, review histories and agent transport events are not text readings.
