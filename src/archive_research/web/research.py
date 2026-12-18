@@ -110,7 +110,7 @@ def _results(request, context):
                 endpoint = row['key'] if row else ''
                 if row and search.catalogue(row['unit']) and row['kind'] == 'embedding':
                     endpoint = row['payload'].get('region_key') or row['payload'].get('object_key') or endpoint
-                context['notes'].extend(pilot_findings.matches(data, query, endpoint, pilot.current_evidence()))
+                context['notes'].extend(pilot_findings.matches(data, query, endpoint, resolver_for=pilot.current_evidence))
                 context['other_notes'] = [note for note in context['notes'] if note['entity'] not in cards]
         except DatabaseError:
             raise

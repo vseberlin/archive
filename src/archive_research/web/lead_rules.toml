@@ -9,6 +9,14 @@ inputs = ["description", "title", "caption", "ocr"]
 search = "Archiv"
 unit = ""
 
+# Preparation selects one term per category before reusing a category.
+[preparation]
+compare = ["code", "noun", "person", "process", "department", "other", "long"]
+use = ["noun", "process", "code", "department", "person", "other", "long"]
+people = ["person", "department", "code", "noun", "process", "other", "long"]
+exclude_code_prefixes = ["DDR", "DIN", "JAHR", "FEB", "WF", "HF", "VEB", "ISO"]
+report_prefixes = ["FEB"]
+
 [image_search]
 "Gerät" = ["DINOv3"]
 "Veröffentlichung" = ["Abdruck"]
@@ -51,13 +59,13 @@ question = "Welche Aufgaben hatte die Abteilung {value}?"
 name = "Motiv"
 group = "Gerät"
 roles = ["Motiv vor Kennung"]
-inputs = ["title", "description"]
+inputs = ["title", "description", "caption"]
 question = "Welche Hinweise gibt es zum Einsatz von {value}?"
 
 [[rule]]
 name = "Kennung"
 group = "Gerät"
-roles = ["Kennung im Text", "Kennung in Aufzählung"]
+roles = ["Kennung im Text", "Kennung im Beschreibungstext", "Kennung in Aufzählung"]
 question = "Was bezeichnet die Kennung {value}?"
 
 [[rule]]
@@ -76,7 +84,7 @@ inputs = ["description"]
 [[rule]]
 name = "Quelle"
 group = "Veröffentlichung"
-roles = ["Zeitung erwähnt", "Berichtstitel", "Findbuch", "Serie", "Reihe"]
+roles = ["Zeitung erwähnt", "Berichtstitel", "Findbuch", "Serie", "Reihe", "Kennung im Bericht"]
 inputs = ["description", "caption"]
 
 [[rule]]
@@ -95,3 +103,28 @@ name = "Urheber"
 group = "Zusammenhang"
 fields = ["creator"]
 search = "Katalog"
+
+
+[[rule]]
+name = "Abteilung (Text)"
+group = "Abteilung"
+roles = ["Abteilung (Text)"]
+inputs = ["description", "caption"]
+
+[[rule]]
+name = "Hersteller"
+group = "Gerät"
+roles = ["Hersteller"]
+inputs = ["description", "caption"]
+
+[[rule]]
+name = "Zuständigkeit"
+group = "Verwendung"
+roles = ["Zuständigkeit"]
+inputs = ["description", "caption"]
+
+[[rule]]
+name = "Qualifikator (Rolle unklar)"
+group = "Zusammenhang"
+roles = ["Qualifikator (Rolle unklar)"]
+inputs = ["description", "title", "caption"]

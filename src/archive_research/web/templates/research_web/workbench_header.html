@@ -1,21 +1,18 @@
+<a class="wb-skip" href="#wb-main">Zum Inhalt</a>
 <header class="wb-header" lang="de">
   <a class="wb-brand" href="{% url 'index' %}"><i aria-hidden="true"></i><span><b>Werkbank</b><small>Industriesalon Schöneweide · Archiv</small></span></a>
   {% if user.is_authenticated %}
   {% with name=request.resolver_match.url_name %}
   <nav class="wb-nav" aria-label="Hauptnavigation">
     {% if workbench_enabled %}
-      <a href="{% url 'index' %}" {% if name == 'index' or name == 'workbench_home' %}aria-current="page"{% endif %}>Start</a>
-      <a href="{% url 'archive_research' %}" {% if name == 'archive_research' or name == 'workbench_reading' or name == 'incoming' or name == 'intake' or name == 'study' %}aria-current="page"{% endif %}>Recherche</a>
-      <a href="{% url 'workbench_cases' %}" {% if name == 'workbench_cases' or name == 'workbench_test_decision' %}aria-current="page"{% endif %}>Testfälle</a>
-      <a href="{% url 'workbench_catalogue' %}" {% if name == 'workbench_catalogue' %}aria-current="page"{% endif %}>Bestand</a>
+      <a href="{% url 'intake' %}"{% if name == 'index' or name == 'workbench_home' or name == 'intake' or name == 'study' %} aria-current="page"{% endif %}>Fotorecherche</a>
+      <a href="{% url 'archive_research' %}"{% if name == 'archive_research' or name == 'workbench_reading' or name == 'incoming' or name == 'reproduction_panel' or name == 'reproduction_search' %} aria-current="page"{% endif %}>Archivsuche</a>
+      <a href="{% url 'workbench_catalogue' %}"{% if name == 'workbench_catalogue' or name == 'workbench_extracts' or name == 'workbench_compare' %} aria-current="page"{% endif %}>Bestand</a>
     {% else %}
       <a href="{% url 'index' %}">Recherchefälle</a><a href="{% url 'page_search' %}">Seitensuche</a><a href="{% url 'image_leads' %}">Bildspuren</a><a href="{% url 'admin:index' %}">Verwaltung</a>
     {% endif %}
   </nav>{% endwith %}
   <div class="wb-account">
-    {% if workbench_enabled %}<form class="wb-global-search" action="{% url 'archive_research' %}" role="search">
-      <span aria-hidden="true">⌕</span><input aria-label="Archiv durchsuchen" type="search" name="q" placeholder="Name, Begriff oder Signatur">
-    </form>{% endif %}
     <details class="wb-user"><summary aria-label="Benutzerkonto {{ user.username }}">{{ user.username|slice:":1"|upper }}</summary>
       <div><b>{{ user.username }}</b><form method="post" action="{% url 'logout' %}">{% csrf_token %}<button type="submit">Abmelden</button></form></div>
     </details>

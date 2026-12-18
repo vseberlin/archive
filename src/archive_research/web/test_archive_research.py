@@ -1,4 +1,5 @@
 """Safety boundaries and evidence rules for cross-collection research."""
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -261,3 +262,98 @@ class ResearchTests(SimpleTestCase):
         self.assertFalse(archive_search.readings(None, 'nachher', 'trafo'))
         stale.return_value = True
         self.assertFalse(archive_search.readings(None, 'nachher', 'aeb'))
+
+
+class FindingFileTests(SimpleTestCase):
+    def test_only_unit_bound_access_copies_and_preservation_pdfs(self):
+        meta = dict(unit_key='archiv-wf', role='access_derivative',sha256='a'*64,
+                    source_path='units/archiv-wf/export/access/test.jpg')
+        self.assertEqual(workbench_media.finding_format('archiv-wf',meta),'image')
+        for change in (dict(unit_key='trafo'),dict(role='preservation_master'),dict(sha256=''),
+                       dict(source_path='units/archiv-wf/export/access/../x.jpg'),
+                       dict(source_path='units/trafo/export/access/test.jpg'),
+                       dict(source_path='units/archiv-wf/export/access/test.zip')):
+            with self.subTest(change=change):
+                self.assertIsNone(workbench_media.finding_format('archiv-wf',{**meta,**change}))
+
+    @patch.object(workbench_media.search,'_rows')
+    def test_bound_pdf_fails_closed_on_redirect_change_or_wrong_format(self, rows):
+        key='archiv-wf:extract.catalogue_paths:["fixture",1]'
+        name='units/archiv-wf/masters/test.pdf'
+        original=b'%PDF-1.6 test'
+        meta=dict(unit_key='archiv-wf',role='preservation_master',
+                  source_path=name,sha256=sha256(original).hexdigest())
+        rows.return_value=[{'payload':meta}]
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(original)
+            def read(kind='finding-file'):
+                return workbench_media.open_media(kind,key,holdings_root=tmp)
+            with closing(read()) as response:
+                self.assertEqual(response['Content-Type'],'application/pdf')
+                self.assertEqual(b''.join(response.streaming_content),original)
+            with self.assertRaises(Http404):
+                read('finding-thumb')
+            path.write_bytes(b'%PDF-1.6 changed')
+            with self.assertRaises(Http404):
+                read()
+            path.write_bytes(b'wrong format')
+            meta['sha256']=sha256(path.read_bytes()).hexdigest()
+            with self.assertRaises(Http404):
+                read()
+            real=path.with_name('real.pdf')
+            real.write_bytes(original)
+            meta['sha256']=sha256(original).hexdigest()
+            link=path.with_name('linked.pdf')
+            link.symlink_to(real)
+            meta['source_path']=str(link.relative_to(tmp))
+            with self.assertRaises(Http404):
+                read()
+
+    def test_catalogue_result_has_direct_parts_and_preview(self):
+        from . import workbench_catalogue as wc
+        def file(number, role, name):
+            return dict(key=f'archiv-wf:extract.catalogue_paths:["fixture",{number}]',unit='archiv-wf',
+                        identity='object:ref-1',revision=str(number)*64,payload=dict(
+                            unit_key='archiv-wf',inventory='ref-1',record_key='ref-1',title='Handbuch',
+                            role=role,source_path='units/archiv-wf/'+name,sha256='a'*64))
+        files=[file(1,'access_derivative','export/access/cover.jpg'),
+               file(2,'preservation_master','masters/first.pdf'),
+               file(3,'preservation_master','masters/second.pdf')]
+        entry=dict(unit='archiv-wf',kind='extract.catalogue_paths',text='Handbuch',
+                   key=files[1]['key'],payload={'content':files[1]['payload']})
+        with patch.object(archive_search.search,'_rows',side_effect=[[entry],files]) as sql:
+            rows=wc._objects('archiv-wf','',0)
+            self.assertEqual(sql.call_args.args[2],[['archiv-wf'],['object:ref-1']])
+        html=render_to_string('research_web/workbench_catalogue.html',{'rows':rows})
+        for label in ('ref-1','Handbuch','PDF 1 öffnen','PDF 2 öffnen','second.pdf','finding-thumb',
+                      'revision='+'2'*64,'revision='+'3'*64,'Vorschau vergrößern'):
+            self.assertIn(label,html)
+        self.assertNotIn('units/archiv-wf/',html)
+        self.assertNotIn('Findmittel öffnen',html)
+
+    def test_overview_counts_entries_instead_of_files(self):
+        from . import workbench_catalogue as wc
+        units=[dict(unit='archiv-wf',paths=163,catalogue=0,payload={}),
+               dict(unit='wf-sender',paths=200,catalogue=20,payload={'page':54}),
+               dict(unit='aeb',paths=0,catalogue=0,views=5,payload={})]
+        with patch.object(archive_search,'coverage',return_value=units), \
+             patch.object(archive_search,'finding_counts',return_value={'archiv-wf':55}) as counts:
+            archive,issues,search=wc._units(overview=True)
+        counts.assert_called_once_with(['archiv-wf'])
+        self.assertEqual(archive['summary'],'55 Einträge')
+        self.assertEqual(issues['summary'],'20 Ausgaben · 54 Seiten')
+        self.assertIn('Bild- und Textsuche',search['summary'])
+        self.assertIn('unit=archiv-wf',archive['url'])
+
+    def test_inventory_text_alone_cannot_connect_files(self):
+        def entry(key, object_key):
+            return dict(key=key,unit='archiv-wf',kind='extract.catalogue_paths',
+                        payload={'content':dict(inventory='same',record_key=object_key)})
+        rows=[entry('first',''),entry('second',None),entry('third','first')]
+        files=[dict(unit='archiv-wf',identity='row:first'),dict(unit='archiv-wf',identity='object:first')]
+        with patch.object(archive_search.search,'_rows',return_value=files) as sql:
+            archive_search.finding_files(rows)
+        self.assertEqual(sql.call_args.args[2][1],['row:first','row:second','object:first'])
+        self.assertEqual([r['files'] for r in rows],[[files[0]],[],[files[1]]])

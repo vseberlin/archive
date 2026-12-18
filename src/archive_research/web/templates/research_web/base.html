@@ -15,5 +15,5 @@ textarea,select{display:block;width:100%;max-width:100%;font:inherit;border:1px 
 </style>{% include 'research_web/workbench_shell_style.html' %}{% block extra_head %}{% endblock %}</head><body class="{% block body_class %}{% endblock %}">
 {% include 'research_web/workbench_header.html' %}
 {% if user.is_authenticated %}{% include 'research_web/save_feedback.html' %}{% endif %}
-<main>{% for message in messages %}<div class="notice" role="status">{{ message }}</div>{% endfor %}{% block content %}{% endblock %}</main><footer>Industriesalon Schöneweide · Interne Archivrecherche</footer>
+<main id="wb-main" tabindex="-1">{% for message in messages %}<div class="notice" role="status">{{ message }}</div>{% endfor %}{% block content %}{% endblock %}</main><footer>Industriesalon Schöneweide · Interne Archivrecherche</footer>
 </body></html>

@@ -3,7 +3,7 @@
 {% block body_class %}wb-compare{% endblock %}
 {% block extra_head %}{% include 'research_web/workbench_compare_style.html' %}{% include 'research_web/reproduction_geometry_style.html' %}{% endblock %}
 {% block content %}
-{% if offline %}<section class="wb-message"><h1>Suchindex nicht erreichbar</h1><p>Der Quellenvergleich steht wieder zur Verfügung, sobald PostgreSQL erreichbar ist.</p><a href="{% url 'workbench_cases' %}">Recherchefälle öffnen</a></section>
+{% if offline %}<section class="wb-message"><h1>Suchindex nicht erreichbar</h1><p>Der Quellenvergleich steht wieder zur Verfügung, sobald PostgreSQL erreichbar ist.</p><a href="{% url 'intake' %}">Zur Fotorecherche</a></section>
 {% elif empty %}<section class="wb-message"><span class="wb-kicker">Prüfen</span><h1>Quellen vergleichen</h1><p>Wählen Sie eine Fotografie oder eine Zeitungsausgabe aus dem Bestand.</p><form action="{% url 'workbench_catalogue' %}"><label for="pick-photo">Titel oder Signatur</label><input id="pick-photo" type="search" name="q"><button>Bestand durchsuchen</button></form></section>
 {% else %}
 <div class="wb-context"><div><a href="{% url 'workbench_catalogue' %}">Bestand</a> <span>›</span> {% if photo %}TFA <span>›</span> <b class="wb-mono">{{ photo.payload.metadata.inventory }}</b>{% else %}WF-Sender{% if page %} <span>›</span> <b class="wb-mono">{{ page.payload.metadata.inventory }}</b>{% endif %}{% endif %}</div><a href="{% url 'workbench_catalogue' %}">Objekt wechseln</a></div>
@@ -34,6 +34,7 @@
   <span class="wb-kicker">Prüfen · Quellenvergleich</span>
   <h1>{% if photo %}{{ photo.payload.metadata.title|default:photo.payload.metadata.inventory }}{% elif page %}{{ page.payload.metadata.inventory }} · Seite {{ page.payload.source.page }}{% else %}Zeitungstext{% endif %}</h1>
   <nav aria-label="Bildrecherche">
+  {% if photo %}<a href="{% url 'intake' %}?item={{ photo.key|urlencode:'' }}">Zur Fotorecherche mit {{ photo.payload.metadata.inventory }}</a>{% endif %}
   {% if reproduction_enabled %}
   {% if photo %}<a href="{% url 'reproduction_search' %}?quelle={{ photo.key|urlencode:'' }}">Abdruck im WF-Sender suchen</a>{% endif %}
   {% if crop %}<a href="{% url 'reproduction_search' %}?quelle={{ crop.key|urlencode:'' }}">Original im TFA suchen</a>{% endif %}

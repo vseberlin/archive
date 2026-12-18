@@ -386,6 +386,10 @@ class ReviewStore:
                        and latest['text'] != _line_endings(latest['evidence']['line']['raw_ocr'])),
                       key=lambda result: result['passage_key'])
 
+    def has_page_reading(self, unit, source):
+        keys = _reading_keys({'unit':unit, 'source':source})
+        return ('page_reading', tuple(keys)) in self._index
+
     def page_reading(self, evidence):
         _page_reading_evidence(evidence)
         state = _state(self._index, 'page_reading', _reading_keys(evidence), evidence)

@@ -246,7 +246,7 @@ def compare(request):
     if not shell_context(request)['workbench_enabled']:
         raise Http404()
     if not request.GET:
-        return redirect('workbench_cases')
+        return redirect('intake')
     try:
         context = _comparison(request)
     except ReviewConflict:
@@ -332,6 +332,8 @@ def media(request, kind):
         key = request.GET.get('key', '')
         if not key or len(key) > 1024 or '\x00' in key:
             raise Http404('Ungültiger Belegschlüssel')
+        if kind in ('finding-file','finding-thumb') and 'revision' not in request.GET:
+            raise Http404()
         if 'revision' in request.GET:
             parts = key.split(':', 2)
             if len(parts) != 3 or len(request.GET['revision']) != 64:

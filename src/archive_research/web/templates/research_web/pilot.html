@@ -30,6 +30,7 @@
 .study .mainpanes.wide{grid-template-columns:1fr}
 .study .mainpanes:not(.wide) .visual{position:sticky;top:8px}
 .study .strip{display:flex;overflow-x:auto;gap:6px;padding:3px}
+.study main .mini:focus-visible{outline-offset:-2px}
 .study main .mini{padding:3px;flex:none;width:78px;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .study .mini img{height:52px;width:100%;display:block;object-fit:contain;background:#f2f1ee;margin-bottom:3px}
 .study .item{border-top:1px solid var(--line);padding:7px 0}.study .item>summary{padding:2px 0}
@@ -57,8 +58,15 @@
 .study #notice:empty{display:none}.study #saved{color:var(--petrol);font-size:13px}
 .study .field{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:5px;border-top:1px solid #ebeeec;padding-top:5px}
 .study .field .text{grid-column:1/-1}.study .field strong{font-size:12px;color:#49635e}
-.study #browse form>input{flex:1 1 175px;width:auto}.study #browse form>select{width:auto}
-.study #browse h2{margin-top:8px}.study main a{color:var(--petrol)}
+.study #search>input{flex:1 1 175px;width:auto}.study #search>select{width:auto;max-width:min(215px,100%)}
+.study .searchbar{margin-bottom:8px}.study .searchbar small{overflow-wrap:anywhere}
+.study #strip .mini.hit{width:111px}.study .mini small{display:block;overflow:hidden;text-overflow:ellipsis}
+.study #picked:empty{display:none}.study #picked{max-height:145px;overflow:auto}
+.study #picked .clip{max-height:4em;font-size:13px}
+.study #original details .text{max-height:14em;overflow:auto}
+.study #draft>div:not(.field) .text{max-height:7em;overflow:auto}
+.study #purpose{background:var(--wash);color:var(--petrol)}
+.study #browse h2{margin-top:8px}.study main a:not(.wb-skip){color:var(--petrol)}
 @media(max-width:940px){.study .mainpanes{grid-template-columns:1fr}.study .mainpanes:not(.wide) .visual{position:static}.study main .tabs>button{padding:8px}.study .heading h1{width:100%}.study .tabs .grow{display:none}}
 </style>
 {% endblock %}
@@ -66,34 +74,52 @@
 <div class="heading row">
  <h1>{{ study.label }}</h1><span class="tag">{{ study.items.0.title }}</span>
  <span class="grow"></span><span id="saved" role="status"></span>
- <button id="assist">Recherchehilfe · Sol</button>
+ <a class="wb-skip" href="#questions">Zu den Fragen</a>
+ <a href="{% url 'intake' %}">Foto wählen</a>
+ {% if not study.photoStudy %}<button id="assist">Recherchehilfe · Sol</button>{% endif %}
  <button id="help">Kurzhilfe</button><button id="trail">Verlauf</button>
 </div>
 <div class="tabs row">
- <button id="single" aria-pressed="true">Einzelrecherche</button>
- <button id="related" aria-pressed="false">Zusammenhänge</button>
+ <button id="single" aria-controls="panes" aria-pressed="true">Einzelrecherche</button>
+ <button id="related" aria-controls="browse" aria-pressed="false">Zusammenhänge</button>
  <span class="grow"></span><button id="goal"></button>
 </div>
 <div id="notice" role="alert"></div>
 <section class="box" id="suggestions" hidden>
-  <div class="row"><strong>Spuren aus Bildern</strong><div class="row grow" id="leadChips"></div>
+  <div class="row"><strong>Spuren im Fall</strong><div class="row grow" id="leadChips"></div>
     <button id="allLeads" class="tiny" aria-expanded="false" aria-controls="leadList">Alle Spuren</button></div>
   <div id="leadList" hidden></div>
 </section>
+<div class="searchbar">
+ <form id="search" class="row">
+  <select aria-label="Lokales Suchziel" id="purpose">{% for k,v in study.purposes.items %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select>
+  <button type="button" id="local">Lokal suchen</button>
+  <select aria-label="Suchbereich" id="scope"><option value="Archiv">Gesamtes Archiv</option><option value="Katalog">Katalog und Findmittel</option></select>
+  <select aria-label="Sammlung" id="unit"><option value="">Alle Sammlungen ({{ study.units|length }})</option>
+   {% for u,name in study.collections.items %}<option value="{{ u }}">{{ name }}</option>{% endfor %}
+  </select>
+  <input id="term" placeholder="Name, Abteilung, Signatur oder Text" aria-label="Suchbegriff" required maxlength="150">
+  <button class="primary">Suchen</button>
+  <button type="button" class="tiny" id="more" hidden>Weitere Treffer</button>
+ </form>
+ <div class="row"><small id="progress" role="status"></small><button class="plain tiny" id="allResults" hidden>Alle Treffer zeigen</button></div>
+ <div id="alternatives" class="row" hidden></div>
+</div>
 <div id="panes" class="mainpanes">
  <div class="visual stack">
   <div id="viewer"></div>
   <div class="row spread"><strong id="selection"></strong>
    <div class="row"><button id="reset">Nur Ausgangsfoto</button><button id="wide">Breiter Vergleich</button><button id="add">+ Bilder</button></div>
   </div>
-  <div id="strip" class="strip"></div>
+  <div id="picked" class="stack"></div>
+  <div id="strip" class="strip" role="group" aria-label="Bilder und Fundstellen zum Vergleich"></div>
   <div id="original" class="box stack"></div>
  </div>
  <div class="stack">
   <section id="draft" class="box stack"></section>
   <section class="box">
    <div class="row spread" style="margin-bottom:8px"><h2 id="count"></h2><button id="lead">+ Frage oder Spur</button></div>
-   <div id="questions"></div>
+   <div id="questions" tabindex="-1"></div>
   </section>
  </div>
 </div>
@@ -102,16 +128,6 @@
   <div class="row" id="filters"></div><span class="grow"></span>
   <button id="dino">DINOv3</button><button id="clip">CLIP</button><button id="print">Abdrucksuche · DINOv3, SIFT wo verfügbar</button>
  </div>
- <form id="search" class="row">
-  <select aria-label="Suchbereich" id="scope"><option value="Archiv">Gesamtes Archiv</option><option value="Katalog">Katalog und Findmittel</option></select>
-  <select aria-label="Sammlung" id="unit"><option value="">Alle Sammlungen ({{ study.units|length }})</option>
-   {% for u,name in study.collections.items %}<option value="{{ u }}">{{ name }}</option>{% endfor %}
-  </select>
-  <input id="term" placeholder="Name, Abteilung, Signatur oder Text" aria-label="Suchbegriff" required maxlength="150">
-  <button class="primary">Suchen</button><small id="progress" role="status"></small>
-  <button type="button" class="tiny" id="more" hidden>Weitere Treffer</button>
- </form>
- <div id="alternatives" class="row" hidden></div>
  <div id="gallery" class="stack"></div>
  <div class="shelf row box"><strong id="summary"></strong><span class="grow"></span>
   <button id="clear">Auswahl leeren</button><button class="primary" id="compare">Zur Einzelrecherche</button>

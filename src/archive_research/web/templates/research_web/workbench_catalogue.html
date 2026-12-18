@@ -16,9 +16,8 @@
       {% if record.inventory %}<p class="wb-mono">Physischer Findhinweis · {{ record.inventory }}</p>{% endif %}
       {% if record %}<p class="wb-mono">UID · {{ record.uid|default:"Nicht erfasst" }}</p>{% endif %}
     {% else %}
-      <h1>Bestand</h1>
-      <p>Signaturen, Titel, Beschreibungen und Findmittel aller importierten Sammlungen durchsuchen.</p>
-      <p><a href="{% url 'archive_research' %}?q={{ query|urlencode }}">Auch in allen Texten und OCR suchen</a> · <a href="{% url 'workbench_extracts' %}">Transkripte, OCR und weitere Extrakte durchsuchen</a></p>
+      <h1>Bestand{% if unit %} · {{ unit_label }}{% endif %}</h1>
+      <p><a href="{% url 'archive_research' %}?q={{ query|urlencode }}&amp;unit={{ unit|urlencode }}">In Texten und OCR suchen</a> · <a href="{% url 'workbench_extracts' %}?unit={{ unit|urlencode }}">Transkripte und Lesungen</a></p>
     {% endif %}
   </div>
 
@@ -51,7 +50,7 @@
       {% if record.photo %}
         <a href="{% url 'workbench_compare' %}?photo={{ record_key|urlencode:'' }}">Foto prüfen</a>
         <a href="{% url 'archive_research' %}?item={{ record_key|urlencode:'' }}">Im Archiv recherchieren</a>
-        <a href="{% url 'intake' %}?item={{ record_key|urlencode:'' }}">Fall vorbereiten</a>
+        <a href="{% url 'intake' %}?item={{ record_key|urlencode:'' }}">In der Werkbank öffnen</a>
       {% else %}
         <p class="notice">Zu diesem Katalogeintrag ist keine Bilddatei zum Vergleich importiert.</p>
       {% endif %}
@@ -60,16 +59,42 @@
     {% endif %}
   {% elif rows %}
     <section aria-labelledby="wb-results-title">
-      <h2 id="wb-results-title">{% if issue_key %}Importierte PDF-Blätter{% elif query %}Suchergebnisse{% else %}Katalogeinträge{% endif %}</h2>
+      <h2 id="wb-results-title">{% if issue_key %}Importierte PDF-Blätter{% elif query %}Suchergebnisse{% else %}Einträge{% endif %}</h2>
       <ul class="wb-entry-card wb-catalogue-results">
         {% for row in rows %}
           <li>
             {% if issue_key %}
               <a href="{% url 'workbench_compare' %}?page={{ row.key|urlencode:'' }}"><strong>PDF-Blatt {{ row.leaf }}</strong></a>
               {% if row.passage %}<a href="{% url 'workbench_compare' %}?passage={{ row.passage|urlencode:'' }}">Seitentext öffnen</a>{% endif %}
+            {% elif row.finding %}
+              {% if row.previews %}
+                <a class="wb-thumb" href="{{ row.previews.0.url }}" data-preview aria-label="Vorschau vergrößern · {{ row.inventory|default:row.title }}">
+                  <img loading="lazy" decoding="async" src="{{ row.previews.0.thumb }}" alt="Vorschau">
+                </a>
+              {% endif %}
+              <div class="wb-finding">
+                <span class="wb-muted wb-mono">{{ row.unit_name }}{% if row.inventory %} · {{ row.inventory }}{% endif %}</span>
+                <strong>{{ row.title|default:row.inventory|default:row.unit_name }}</strong>
+                {% if row.snippet %}<small>{{ row.snippet }}</small>{% endif %}
+                <div class="wb-sources">
+                  {% for pdf in row.documents %}
+                    <a href="{{ pdf.url }}" title="{{ pdf.name }}" aria-label="{{ row.inventory|default:row.title }} · {{ pdf.name }}">PDF{% if row.documents|length > 1 %} {{ forloop.counter }}{% endif %} öffnen</a>
+                  {% endfor %}
+                  {% if row.previews %}
+                    <a href="{{ row.previews.0.url }}" data-preview>{% if row.previews|length > 1 %}{{ row.previews|length }} Bilder ansehen{% else %}Vorschau vergrößern{% endif %}</a>
+                  {% elif not row.documents %}<small>Keine Vorschau im Index</small>{% endif %}
+                </div>
+                <details>
+                  <summary>Quellen und Dateien ({{ row.filenames|length }})</summary>
+                  {% for file in row.filenames %}<small class="wb-mono">{{ file }}</small>{% endfor %}
+                  <a href="{{ row.object_url }}">Indexeintrag öffnen</a>
+                </details>
+                {% if row.previews %}{{ row.previews|json_script }}{% endif %}
+              </div>
             {% else %}
               {% if row.photo %}
-                <a class="wb-catalogue-object" href="{% url 'workbench_compare' %}?photo={{ row.key|urlencode:'' }}">
+                <a class="wb-catalogue-object" href="{% url 'intake' %}?item={{ row.key|urlencode:'' }}">
+                  {% if row.thumb %}<img class="wb-photo-thumb" loading="lazy" src="{{ row.thumb }}" alt="">{% endif %}
               {% else %}
                 <a class="wb-catalogue-object" href="{{ row.object_url }}">
               {% endif %}
@@ -78,8 +103,9 @@
                   <strong>{{ row.title|default:row.inventory|default:row.unit_name }}</strong>
                   {% if row.snippet %}<small>{{ row.snippet }}</small>{% endif %}
                 </span>
-                <span class="wb-catalogue-action">{{ row.open_label }} <span aria-hidden="true">→</span></span>
+                <span class="wb-catalogue-action">{% if row.photo %}Werkbank öffnen{% else %}{{ row.open_label }}{% endif %} <span aria-hidden="true">→</span></span>
               </a>
+              {% if row.photo %}<a class="wb-catalogue-action" href="{% url 'workbench_compare' %}?photo={{ row.key|urlencode:'' }}">{{ row.open_label }}</a>{% endif %}
             {% endif %}
           </li>
         {% endfor %}
@@ -90,9 +116,9 @@
   {% elif issue_key %}
     <p>Für diese Ausgabe sind keine PDF-Blätter importiert.</p>
   {% elif query %}
-    <p>Keine Katalogeinträge zu „{{ query }}“ gefunden.</p>
+    <p>Keine Einträge zu „{{ query }}“ gefunden.</p>
   {% else %}
-    <p>Für diese Auswahl sind keine Katalogeinträge importiert.</p>
+    <p>Für diese Auswahl liegen keine Einträge im Bestand vor.</p>
   {% endif %}
 
   {% if prev_url or next_url %}
@@ -103,4 +129,44 @@
     </nav>
   {% endif %}
 </div>
+{% if rows and not issue_key %}
+<dialog id="finding" aria-labelledby="finding-title">
+  <div class="wb-source-bar">
+    <strong id="finding-title"></strong>
+    <button id="previous-image">Zurück</button><button id="next-image">Weiter</button>
+    <button id="close-image" autofocus>Schließen</button>
+  </div>
+  <div id="finding-view"></div>
+</dialog>
+{% include 'research_web/pilot_viewer.html' %}
+<script>
+(() => {
+  const modal=document.getElementById('finding');
+  const prev=document.getElementById('previous-image'), next=document.getElementById('next-image');
+  const viewer=window.PilotViewer(document.getElementById('finding-view'));
+  let images, index;
+  function show(n){
+    index=n;
+    const item=images[index];
+    prev.hidden=next.hidden=images.length===1;
+    prev.disabled=index===0;next.disabled=index===images.length-1;
+    viewer.show([{id:item.url,title:(index+1)+' / '+images.length+' · '+item.name,image:item.url}]);
+  }
+  for(const link of document.querySelectorAll('[data-preview]')){
+    link.addEventListener('click',event=>{
+      if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+      const row=link.closest('li');
+      images=JSON.parse(row.querySelector('script[type="application/json"]').textContent);
+      event.preventDefault();
+      document.getElementById('finding-title').textContent=row.querySelector('.wb-mono').textContent;
+      modal.showModal();show(0);
+    });
+  }
+  prev.onclick=()=>show(index-1);
+  next.onclick=()=>show(index+1);
+  document.getElementById('close-image').onclick=()=>modal.close();
+  modal.onclose=()=>viewer.show([]);
+})();
+</script>
+{% endif %}
 {% endblock %}

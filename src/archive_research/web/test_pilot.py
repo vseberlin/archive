@@ -384,3 +384,27 @@ class EvidenceSearchTests(SimpleTestCase):
         find.assert_called_once_with('TAM 2','',limit=41)
         self.assertEqual(hit['ranges'],[[10,14]])
         self.assertEqual(hit['unit'],'trafo')
+
+
+class ComparisonContextTests(SimpleTestCase):
+    def test_only_confirmed_current_sources_contribute_to_ranking(self):
+        root = dict(id='seed',kind='Foto',revision='first',title='Original',text='Messgerät')
+        peer = dict(root,id='peer',title='Vergleich',text='Drehmaschine')
+        state = study.initial()
+        state['links']['peer'] = dict(meanings={'Gleiche Aufnahmeserie':'supported'})
+        state['answers']['a'] = dict(status='supported',refs=['peer'],tags=['Spindel','Antrieb'])
+        sources = {'seed':root,'peer':peer}
+        peers,terms = pilot.comparison_context(root,sources,state,'Antrieb')
+        self.assertEqual(peers,[root,peer])
+        self.assertEqual(terms,['Spindel'])
+        rows = [dict(peer,id='other',text='Fremdes Motiv',reason='Foto'),
+                dict(peer,id='new',text='Drehmaschine Spindel',reason='Foto')]
+        ranked = pilot.photo_ranking.rank_study(rows,peers,terms)
+        self.assertEqual(ranked[0]['id'],'new')
+        self.assertIn('Vergleich mit Vergleich',ranked[0]['reason'])
+        self.assertIn('Spindel',ranked[0]['reason'])
+        for changes in ({'stale':True},{'stale':False}):
+            peer.update(changes)
+            if not peer['stale']:
+                state['ignored']['peer']=dict(revision='first')
+            self.assertEqual(pilot.comparison_context(root,sources,state,'Antrieb'),([root],[]))

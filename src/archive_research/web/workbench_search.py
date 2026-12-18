@@ -40,7 +40,7 @@ def search_photos(query, *, alias='workbench'):
         return []
     code = text_evidence.catalogue_pattern(query)
     return _rows(alias, f"""
-        SELECT record_key AS key, payload::text
+        SELECT record_key AS key, payload::text, content_sha256 AS digest
         FROM workbench.record
         WHERE {PHOTO_FILTER}
           AND (strpos(lower(payload->'metadata'->>'inventory'), lower(%s)) > 0

@@ -1,4 +1,4 @@
-"""One configured study, sharing the authenticated entities journal and its backup."""
+"""Configured and individual photograph studies sharing the authenticated entities journal."""
 from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -11,6 +11,7 @@ from django.conf import settings
 from django.db import connections, transaction
 
 from archive_research.common import plain_file, require
+from archive_research.unit_config import record_type
 from . import authored
 from .entity_findings import line
 from .workbench import _url
@@ -55,14 +56,78 @@ def plan():
     return json.loads(data)
 
 
-def history(data):
+def identity(case):
+    """A photograph uses its existing record key and a bound starting plan."""
+    if not case or not case.get('photo_study'):
+        return ENTITY, PLAN
+    require(case['photo_study'] is True and len(case['photos']) == 1, 'Invalid photograph study')
+    photo = case['photos'][0]
+    key = photo['key']
+    require(isinstance(key, str) and record_type(key) == ('photo', 'catalogue.objects')
+            and key != ENTITY and isinstance(photo['revision'], str) and photo['revision'],
+            'Invalid photograph study source')
+    return key, sha256(line(case)).hexdigest()
+
+
+def _validate_history(rows, entity, digest):
+    for pos, row in enumerate(rows, 1):
+        require(row['revision'] == pos, 'Invalid study history')
+        if entity != ENTITY and row['plan'] != digest:
+            raise ReviewConflict('Changed photograph study')
+        require(row['plan'] == digest, 'Invalid study history')
+    if rows and entity != ENTITY:
+        require(identity(rows[0]['source']) == (entity, digest), 'Invalid photograph study history')
+    return rows
+
+
+def _rows(data, entity):
     entries = []
     for raw in data.splitlines():
         row = json.loads(raw)
-        if row.get('kind') == 'study' and row.get('entity') == ENTITY:
-            require(row['revision'] == len(entries)+1 and row['plan'] == PLAN, 'Invalid study history')
+        if row.get('kind') == 'study' and row.get('entity') == entity:
             entries.append(row)
     return entries
+
+
+def history(data, case=None):
+    entity, digest = identity(case)
+    return _validate_history(_rows(data, entity), entity, digest)
+
+
+def saved_case(data, key):
+    """Reopen the original bound plan, even if question generation has changed."""
+    require(key != ENTITY, 'Invalid photograph study identity')
+    rows = _rows(data, key)
+    if not rows:
+        return None
+    case = rows[0]['source']
+    entity, digest = identity(case)
+    require(entity == key, 'Invalid photograph study identity')
+    _validate_history(rows, entity, digest)
+    return case
+
+
+def recent(data, limit=6):
+    """Navigation only. Opening a study still validates its plan and evidence."""
+    latest = {}
+    for raw in reversed(data.splitlines()):
+        row = json.loads(raw)
+        if row.get('kind') != 'study' or row['entity'] in latest:
+            continue
+        key = row['entity']
+        if key == ENTITY:
+            if row['plan'] != PLAN:
+                continue
+            url = _url('study')
+        elif record_type(key) == ('photo','catalogue.objects'):
+            url = _url('intake',item=key)
+        else:
+            continue
+        latest[key] = dict(url=url, title=row['fields']['title'], revision=row['revision'],
+                           date=row['created_at'][:10])
+        if len(latest) >= limit:
+            break
+    return list(latest.values())
 
 
 def initial():
@@ -294,16 +359,20 @@ def load_sources(case, state, resolve):
     return sources
 
 
-def commit(cmd, author, resolve):
+def commit(cmd, author, resolve, *, case=None):
     require(isinstance(cmd, dict) and author.strip(), 'Unknown author or command')
-    case = plan()
+    if case is None:
+        case = plan()
+    else:
+        require(case.get('photo_study') is True, 'Invalid photograph study')
+    entity, digest = identity(case)
     with transaction.atomic(using='workbench'), connections['workbench'].cursor() as cur:
         authored._lock_projection(cur)
         cur.execute("SELECT stream FROM workbench.authored_stream WHERE stream IN ('reviews','entities') ORDER BY stream FOR UPDATE")
         journal = authored.Journal('entities')
         before = journal.read()
-        rows = history(before)
-        if cmd.get('plan') != PLAN or type(cmd.get('revision')) is not int or cmd['revision'] != len(rows):
+        rows = history(before, case)
+        if cmd.get('plan') != digest or type(cmd.get('revision')) is not int or cmd['revision'] != len(rows):
             raise ReviewConflict('Newer study')
         state = rows[-1]['state'] if rows else initial()
         expected = cmd['bindings']
@@ -331,7 +400,7 @@ def commit(cmd, author, resolve):
         if any(sources[k]['revision'] != rev for k,rev in expected.items()):
             raise ReviewConflict('Changed selection')
         entry = change(case, rows, cmd, sources)
-        entry.update(kind='study', entity=ENTITY, plan=PLAN, revision=len(rows)+1,
+        entry.update(kind='study', entity=entity, plan=digest, revision=len(rows)+1,
                      author=author, created_at=datetime.now(timezone.utc).isoformat(), metadata_adopted=False)
         if not rows:
             entry['source'] = case
@@ -339,11 +408,29 @@ def commit(cmd, author, resolve):
         return snapshot(case, rows+[entry])
 
 
-def matches(data, query, record, resolve):
+def matches(data, query, record, resolve=None, *, resolver_for=None):
     """Only direct, currently bound findings can reappear in Recherche."""
-    rows = history(data)
-    if not rows:
-        return []
+    studies = {}
+    for raw in data.splitlines():
+        row = json.loads(raw)
+        if row.get('kind') == 'study':
+            studies.setdefault(row['entity'], []).append(row)
+    result = []
+    for entity, rows in studies.items():
+        if entity == ENTITY:
+            digest = PLAN
+        elif rows[0].get('source', {}).get('photo_study'):
+            root, digest = identity(rows[0]['source'])
+            require(entity == root, 'Invalid photograph study identity')
+        else:
+            continue
+        _validate_history(rows, entity, digest)
+        current = resolver_for(rows[0]['source']) if resolver_for else resolve
+        result.extend(_matches(rows, entity, query, record, current))
+    return result
+
+
+def _matches(rows, entity, query, record, resolve):
     head = rows[-1]
     state, case = head['state'], rows[0]['source']
     root = case['photos'][0]['key']
@@ -370,7 +457,7 @@ def matches(data, query, record, resolve):
         keys = list(dict.fromkeys([root, *refs]))
         citation = ' · '.join(state['sources'][k]['title'] for k in dict.fromkeys(refs))
         haystack = ' '.join([case['label'], state['sources'][root]['title'], citation, text, *tags])
-        if record not in keys and not (term and (term in haystack.casefold() or term == ENTITY)):
+        if record not in keys and not (term and (term in haystack.casefold() or term == entity.casefold())):
             continue
         for k in keys:
             if k not in checked:
@@ -379,7 +466,10 @@ def matches(data, query, record, resolve):
                 except (ValueError, KeyError, OSError):
                     checked[k] = False
         if all(checked[k] for k in keys):
-            result.append(dict(entity=ENTITY, title=case['label'], text=text, citation=citation,
+            focus = record or refs[0]
+            url = (_url('study', focus=focus) if entity == ENTITY
+                   else _url('intake', item=root, focus=focus))
+            result.append(dict(entity=entity, title=case['label'], text=text, citation=citation,
                                author=authored_at['author'], revision=origin, created_at=authored_at['created_at'],
-                               open=status!='supported', url=_url('study', focus=record or refs[0])))
+                               open=status!='supported', url=url))
     return result

@@ -10,10 +10,24 @@ from archive_research.vocabulary import key
 
 def load(data):
     rules, seen = [], set()
-    require(set(data)=={'defaults','rule','image_search'} and set(data['defaults'])=={'inputs','unit','search'},
+    require(set(data)-{'preparation'}=={'defaults','rule','image_search'} and set(data['defaults'])=={'inputs','unit','search'},
             'Invalid lead defaults')
     require(all(isinstance(methods,list) and set(methods)<={'DINOv3','CLIP','Abdruck'}
                 for methods in data['image_search'].values()), 'Invalid image search')
+    if 'preparation' in data:
+        prep = data['preparation']
+        goals = {'compare','use','people'}
+        filters = {'exclude_code_prefixes','report_prefixes'}
+        require(isinstance(prep,dict) and set(prep)==goals | filters,'Invalid preparation rules')
+        categories = {'code','noun','person','process','department','other','long'}
+        for goal in goals:
+            order = prep[goal]
+            require(isinstance(order,list) and len(order)==len(categories) and set(order)==categories,
+                    'Invalid preparation order')
+        for field in filters:
+            require(isinstance(prep[field],list) and prep[field] and all(
+                isinstance(v,str) and re.fullmatch('[A-ZÄÖÜ]{1,12}',v) for v in prep[field]),
+                'Invalid code prefixes')
     for spec in data['rule']:
         rule = {**data['defaults'], **spec}
         require(set(rule) <= {'name','group','labels','roles','fields','inputs','unit','search','question'}
@@ -36,6 +50,8 @@ def load(data):
     return rules, data['image_search']
 
 
-RULES, IMAGE_SEARCH = load(tomllib.loads(Path(__file__).with_name('lead_rules.toml').read_text(encoding='utf-8')))
+_DATA = tomllib.loads(Path(__file__).with_name('lead_rules.toml').read_text(encoding='utf-8'))
+RULES, IMAGE_SEARCH = load(_DATA)
+PREPARATION = _DATA['preparation']
 require(all(not rule['unit'] or rule['unit'] in UNITS for rule in RULES), 'Unknown collection in lead rules')
 LABELS = [label for rule in RULES for label in rule.get('labels',[])]

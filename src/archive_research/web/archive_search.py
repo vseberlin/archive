@@ -59,12 +59,56 @@ def coverage(*, details=True):
     return records
 
 
+# The collection menu, result list and file links must group the same records.
+_FINDING_ID = """CASE WHEN btrim(meta->>'record_key') <> '' THEN 'object:'||(meta->>'record_key')
+                      ELSE 'row:'||record_key END"""
+
+
+def finding_counts(units):
+    if not units:
+        return {}
+    rows = search._rows('workbench', f"""
+        SELECT u.unit, count(DISTINCT {_FINDING_ID}) AS total, '{{}}'::text AS payload
+        FROM workbench.unit_import u CROSS JOIN LATERAL (
+            SELECT record_key, payload->'content' AS meta FROM workbench.record
+            WHERE unit=u.unit AND kind='extract.catalogue_paths' OFFSET 0
+        ) files WHERE u.unit=ANY(%s) GROUP BY u.unit
+    """, [units])
+    return {row['unit']:row['total'] for row in rows}
+
+
+def finding_files(rows):
+    """Fetch one result page's indexed files together, never infer paths from names."""
+    wanted = {}
+    for row in rows:
+        if row['kind'] == 'extract.catalogue_paths':
+            meta = row['payload']['content']
+            key = meta.get('record_key') or ''
+            identity = 'object:'+key if key.strip(' ') else 'row:'+row['key']
+            wanted[(row['unit'],identity)] = row
+            row['files'] = []
+    if not wanted:
+        return
+    units, identities = zip(*wanted)
+    files = search._rows('workbench', f"""
+        WITH wanted AS (SELECT * FROM unnest(%s::text[],%s::text[]) AS w(unit,identity))
+        SELECT u.unit, w.identity, f.record_key AS key, f.meta::text AS payload, f.revision
+        FROM (SELECT DISTINCT unit FROM wanted) u CROSS JOIN LATERAL (
+            SELECT record_key, payload->'content' AS meta, content_sha256 AS revision
+            FROM workbench.record WHERE unit=u.unit AND kind='extract.catalogue_paths' OFFSET 0
+        ) f JOIN wanted w ON w.unit=u.unit AND w.identity={_FINDING_ID}
+        ORDER BY u.unit,w.identity,meta->>'source_path',f.record_key
+    """, [list(units),list(identities)])
+    for file in files:
+        wanted[(file['unit'],file['identity'])]['files'].append(file)
+
+
 def catalogue_hits(query, unit='', limit=40, offset=0):
     """One finding-aid result per object, alongside full catalogue descriptions."""
     number = photo_number(query)
     term = 'TFA-' + number if number else query
     code = text_evidence.catalogue_pattern(query)
-    return search._rows('workbench', """
+    return search._rows('workbench', f"""
         WITH entries AS (
             SELECT records.unit, kind, record_key, search_text,
                 CASE WHEN kind='catalogue.objects' THEN payload->'metadata'
@@ -77,7 +121,7 @@ def catalogue_hits(query, unit='', limit=40, offset=0):
         ), found AS (
             SELECT DISTINCT ON (unit,kind,identity) unit,kind,record_key,
                 CASE WHEN kind='catalogue.objects' THEN record_key ELSE
-                    coalesce(nullif(meta->>'record_key',''),nullif(meta->>'inventory',''),record_key)
+                    {_FINDING_ID}
                 END AS identity, meta->>'inventory' AS inventory
             FROM entries WHERE %s='' OR (unit='tfa' AND upper(meta->>'inventory')=%s)
                 OR strpos(lower(meta->>'inventory'),lower(%s))>0
@@ -90,7 +134,7 @@ def catalogue_hits(query, unit='', limit=40, offset=0):
                 (lower(inventory)=lower(%s)) DESC NULLS LAST,inventory,kind,record_key) AS n
             FROM found
         )
-        SELECT r.unit,r.kind,r.record_key AS key,r.search_text AS text,r.payload::text
+        SELECT r.unit,r.kind,r.record_key AS key,r.search_text AS text,r.payload::text,r.content_sha256 AS revision_hash
         FROM (SELECT * FROM chosen ORDER BY n,unit LIMIT %s OFFSET %s) AS hit
         JOIN workbench.record r USING(unit,kind,record_key)
         ORDER BY hit.n,r.unit

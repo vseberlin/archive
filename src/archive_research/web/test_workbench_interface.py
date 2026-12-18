@@ -23,12 +23,12 @@ class WorkbenchNavigationTests(SimpleTestCase):
             with self.subTest(view=view.__name__), self.assertRaises(Http404):
                 view(self.request())
 
-    def test_bare_compare_opens_current_tests_and_explicit_missing_record_is_404(self):
+    def test_bare_compare_opens_photo_picker_and_explicit_missing_record_is_404(self):
         with patch.object(workbench, 'shell_context', return_value={'workbench_enabled': True}), \
                 patch.object(workbench.search, 'get_photo', return_value=None) as lookup:
             request = self.request()
             request.session['workbench_last_photo'] = 'missing'
-            self.assertEqual(workbench.compare(request).url, reverse('workbench_cases'))
+            self.assertEqual(workbench.compare(request).url, reverse('intake'))
             lookup.assert_not_called()
             with self.assertRaises(Http404):
                 workbench._comparison(self.request({'photo': 'missing'}))

@@ -93,7 +93,7 @@
       form.inert=true;send.disabled=true;focusField.disabled=true;send.textContent='Sol arbeitet …';
       $('problem').textContent='';
       try{
-        const response=await fetch(location.pathname,{method:'POST',
+        const response=await fetch(api(),{method:'POST',
           headers:{'Content-Type':'application/json','X-CSRFToken':document.querySelector('[name=csrfmiddlewaretoken]').value},
           body:JSON.stringify(body)});
         const data=await response.json();

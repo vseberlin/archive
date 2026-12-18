@@ -4,7 +4,12 @@ The approved pilot provides local login and the original 16 real photograph,
 report and relationship review cases, plus three connected research baseline jobs.
 These include published book and patent material, publication photographs,
 caption-based names, Brigadebuch events and cross-unit photographic evidence.
-The homepage shows real cases; the synthetic demonstration has a separate link.
+The local archive opens [Fotorecherche](#local-photo-intake). Develop photo
+search, comparison, questions and the description draft together in the
+single study view. The assessment queue is available under **Weitere
+Werkzeuge und Testfälle**. Existing cases retain their direct evidence
+links and read-only admin records. Standalone synthetic projects retain
+their demonstration and evaluation views.
 There are 69 source views: 68 prepared images and one explicitly unreadable TIFF.
 Bounded assertion review/correction, readable history and recovery share the
 existing authority files. Citation links open a region viewer and bound source.
@@ -642,12 +647,32 @@ their existing timeout.
 
 ## Local photo intake
 
-Open **Fotorecherche vorbereiten** from Start or Recherche. Select a TFA
-photograph by title or number, choose **Fall vorbereiten** on an indexed
-image, or supply a single JPEG or PNG and an optional literal phrase.
-The preparation runs while the tab remains open. Other workbench pages
-remain available. Only one preparation runs at a time. Reloading an archive
-case reads the current sources again. A new file must be selected again.
+**Fotorecherche** is the start page. Open a saved study under
+**Weiterarbeiten** or search by title, number or description. Choose
+**Archivsuche** for a search across all collections or **Bestand** to
+browse the catalogue. Photograph results link to the same study view.
+The photograph opens directly in **Einzelrecherche**. Click a thumbnail to
+add or remove a comparison. The questions, description draft and current
+selection remain available during searches. **Zusammenhänge** shows the
+larger collection, including saved relationships and ignored results.
+
+The configured study keeps its existing questions and history. Each other
+catalogue photograph uses its own record key in the same journal. The
+first explicit save binds the questions and source revision. Reopening a
+changed source requires review. Confirmed answers update the draft only.
+Opening the page and searching do not save any decisions.
+
+A single JPEG or PNG and optional literal phrase still use temporary
+preparation. Other indexed images without a catalogue photograph also
+use temporary preparation. One preparation runs at a time. Temporary results
+have no study journal. Catalogue photos open in the study, including those
+selected from the temporary results.
+
+The former separate home page, standalone catalogue preparation report and
+December demonstration launcher are obsolete. Their files were retained
+outside the application. Do not start a parallel research workbench.
+Pair verification, OCR correction, the test cases and prepared enquiries
+serve separate purposes and keep their original evidence links.
 
 The local review view uses a read-only database snapshot. It shows the
 source, available OCR, up to six similar images and current TFA pair
@@ -655,15 +680,32 @@ judgments where applicable. Open the comparison to review a proposed
 reproduction. A person or department in an order can lead to related
 records without identifying the person or equipment in the photograph.
 
-The workbench tries up to three distinct quoted searches in source order,
-starting with an optional operator phrase. It checks the current corrected
-readings, filters for literal occurrences, displays up to three additional
-sources per phrase and offers vocabulary links. A single further search
-can use a different code from a displayed passage. It links back to that
+Choose **Suchziel** to prioritize comparison photos, use and publication,
+or people and departments. For a catalogue photo, use **Lokal suchen**
+after changing the goal. The study and preparation share a metadata parser.
+The optional operator phrase stays literal. Up to three distinct searches
+draw from the complete list before the compact display limit. Uncertain
+readings of catalogue fields remain available for manual investigation.
+
+Preparation retrieves up to 40 index candidates per search plus corrected
+readings. It verifies exact words, explicitly labelled compound prefixes
+and bounded code spelling variants against the current text. It ranks
+photos using shared subject words, full photo dates and requesters, with
+department as a tie breaker. Each search shows up to three additional
+pages or objects. A verified page reference can instead bring in up to
+ten photographs citing that page. Check the scan before confirming a print. One
+further search can use a different code near the match in a displayed
 passage. Repeated pages and returns to the starting photo are suppressed.
+
+The study ranks within each search page. Current confirmed links and cited
+answer keywords may help identify comparisons. The clue list reuses
+searches attached to saved evidence and distinguishes open keywords.
+Unsaved search history lasts only until reload. Ignored revisions remain
+hidden. No automatic search runs when a decision is saved.
+
 Results are suggestions. OCR can mix columns or separate words at line
 breaks. Check the linked scan. A timeout is shown separately from an empty
-result. No catalogue edit, new review record or language model call occurs.
+result. Local search performs no catalogue edit, save or language model call.
 
 The optional picker needs absolute paths in the launching environment.
 Set `ARCHIVE_INTAKE_PYTHON` to the existing offline image environment's

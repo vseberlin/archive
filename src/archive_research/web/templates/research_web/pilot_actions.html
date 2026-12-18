@@ -3,6 +3,11 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const study = JSON.parse($('study-data').textContent);
+  function api(params={}) {
+    const url=new URL(study.endpoint,location.origin);
+    for(const [name,value] of Object.entries(params))url.searchParams.set(name,value);
+    return url;
+  }
   const root = study.root, sources = new Map(study.items.map(i => [i.id, i]));
   const viewer = window.PilotViewer($('viewer'));
   const selected = new Set([root]), pages = new Set(), opened = new Set();
@@ -50,7 +55,7 @@
     });
     if(i.query && i.markable) {
       let pending;
-      i.loadMarks=()=>pending ||= fetch(location.pathname+'?'+new URLSearchParams({
+      i.loadMarks=()=>pending ||= fetch(api({
         marks:i.id,q:i.query,revision:i.revision
       })).then(async res=>{
         const data=await res.json();
@@ -108,7 +113,7 @@
   async function candidate(key,saved){
     const item=sources.get(key);
     if(item?.revision===saved.revision)return item;
-    const response=await fetch(location.pathname+'?'+new URLSearchParams({candidate:key}));
+    const response=await fetch(api({candidate:key}));
     const data=await response.json();
     if(!response.ok||data.revision!==saved.revision)throw new Error('Der frühere Beleg ist nicht mehr aktuell.');
     return prepare(data);
@@ -125,7 +130,7 @@
     $('problem').textContent=''; $('notice').textContent='';
     inside.inert=true; $('close').disabled=true;
     try {
-      const response=await fetch(location.pathname,{method:'POST',
+      const response=await fetch(api(),{method:'POST',
         headers:{'Content-Type':'application/json','X-CSRFToken':document.querySelector('[name=csrfmiddlewaretoken]').value},
         body:JSON.stringify({...command,bindings,queries,revision:study.revision,plan:study.plan})});
       const data=await response.json();
@@ -172,14 +177,19 @@
     heading('Verbindungen prüfen'),text('„Belegt“ zeigt bestätigte Verbindungen und Abdrucke. „Ohne Bezug“ blendet genau diesen Treffer für '+study.label+' auch bei späteren Suchen aus. Unter „Ignoriert“ können Sie ihn wieder einblenden. Andere Studien und das Archiv bleiben unverändert.'),
     heading('Spuren aus Bildern'),text('Die Zahl am Begriff zählt Bilder. Ein Klick zeigt Herkunft und Suchbereich. „Als Frage“ übernimmt die Belege in eine offene Spur. Ungeprüfte Lesungen bitte am Bild kontrollieren.'),
     heading('1 · Frage öffnen'),text('Ein Vorschlag bleibt offen, bis Sie ihn bestätigen. Unter „Schilder vergrößern“ führt jede Nummer direkt zum Bilddetail. Zurückgestellte und geklärte Antworten können Sie wieder öffnen.'),
-    heading('2 · Bilder vergleichen'),text('Unter „Zusammenhänge“ mehrere Bilder auswählen und gemeinsam anzeigen. „Merken“ speichert eine Spur. „Verknüpfen“ hält fest, was genau zwei Aufnahmen verbindet. Jede Bedeutung kann offen oder belegt sein.'),
+    heading('2 · Bilder vergleichen'),text('Auf einen Treffer in der Bildleiste klicken, um ihn neben das Foto zu stellen. Ein weiterer Klick entfernt ihn aus dem Vergleich. „Zusammenhänge“ zeigt die gesamte Auswahl. „Merken“ speichert eine Spur. „Verknüpfen“ hält fest, was genau zwei Aufnahmen verbindet. Jede Bedeutung kann offen oder belegt sein.'),
     heading('3 · Befund festhalten'),text('Bei einer Korrektur oder neuen Frage die Belege aus Vergleich und Merkliste auswählen. Entscheidungen werden sofort für diese Studie gespeichert. Die aktuelle Bildauswahl gilt nur für diese Seite.'),
     heading('4 · Entwurf prüfen'),text('Bestätigte Antworten aktualisieren den Entwurf. Eigener Wortlaut bleibt stehen. Über „Bearbeiten · Verlauf“ können Sie ein Feld zurücksetzen. „Verlauf“ oben nimmt die letzte Änderung zurück.'));
   function showGallery(on) {
+    const changed=browsing!==on;
     browsing=on; $('browse').hidden=!on; $('panes').hidden=on;
     $('related').setAttribute('aria-pressed',on); $('single').setAttribute('aria-pressed',!on);
     if(on) gallery(); else viewer.resize();
-    window.scrollTo(0,0);
+    progress();
+    if(changed){
+      $(on?'related':'single').focus({preventScroll:true});
+      window.scrollTo(0,0);
+    }
   }
   function compare() {
     showGallery(false);
@@ -203,8 +213,8 @@
     if(selected.has(id)){selected.delete(id);pages.delete(id);} else selected.add(id);
     if(browsing)gallery();else compare();
   }
-  $('single').onclick=()=>showGallery(false);
-  $('related').onclick=$('add').onclick=()=>showGallery(true);
+  $('single').onclick=compare;
+  $('related').onclick=$('add').onclick=()=>{filter='Alle';showGallery(true);};
   $('compare').onclick=compare;
   $('clear').onclick=()=>{selected.clear();selected.add(root);pages.clear();gallery();};
   $('reset').onclick=()=>select([]);
@@ -219,23 +229,49 @@
   }
   function strip() {
     $('selection').textContent=here().length>1 ? 'Vergleich · '+here().length : 'Fotos zum Vergleich auswählen';
-    const list=$('strip'); list.replaceChildren();
-    const keys=new Set([root,...selected,...seeds,...state().pins,...Object.keys(state().links)]);
+    const list=$('strip');
+    const focused=document.activeElement?.dataset?.comparison;
+    list.replaceChildren();
+    const keys=new Set([root,...results,study.citedPage,...seeds,...selected,...state().pins,...Object.keys(state().links)]);
+    const picked=$('picked');picked.replaceChildren();
+    $('related').textContent='Zusammenhänge · '+(activeItems().length-1);
     for(const id of keys){
       const i=get(id);
       if(!visible(i)) continue;
       const b=button(i.shortTitle||i.title,()=>id===root?select([]):toggle(id),'mini',selected.has(id));
-      b.prepend(thumb(i));b.title=i.title+' · '+i.caption;
+      b.dataset.comparison=id;
+      b.setAttribute('aria-label',(id===root?'Nur Ausgangsfoto zeigen':'Mit Foto vergleichen')+' · '+i.title+' · '+i.caption);
+      b.prepend(thumb(i));b.title=[i.title,i.caption,i.reason].filter(Boolean).join(' · ');
+      if((results.includes(id)||id===study.citedPage)&&id!==root){
+        b.classList.add('hit');
+        b.append(note(i.reason||i.kind));
+      }
       list.append(b);
+      if(focused===id)b.focus({preventScroll:true});
     }
     const original=$('original');original.replaceChildren();
     for(const k of here()){
       const i=get(k);
       const d=details(i.title+' · '+i.caption,text(marked(i.text || 'Kein Text verfügbar.',i.ranges)));
+      if(i.originalText!==undefined)d.append(details('Ursprüngliche Lesung',text(i.originalText)));
       for(const o of i.ocr||[])if(!ignored(o))d.append(details(o.input==='title'?'Findmittel':o.input==='caption'?'Bildunterschrift':'OCR · ungeprüft',
         note('Nur Lesehilfe. Für die Antwort die Aufnahme selbst prüfen.'),text(o.text)));
       if(i.reviewed)d.append(note('Geprüfte Lesung'),text(i.reviewed));
-      if(k!==root)d.append(row(button('Verbindung bearbeiten',()=>relationship(i),'plain'),ignoreButton(i)));
+      if(k!==root){
+        const pinned=state().pins.includes(k);
+        const actions=row(node('strong','',i.title),
+          button(pinned?'✓ Gemerkt':'Merken',()=>save({action:'pin',key:k}),'tiny',pinned),
+          button(state().links[k]?'Verbindung ändern':'Verknüpfen',()=>relationship(i),'tiny'),ignoreButton(i),
+          button('Aus Vergleich nehmen',()=>toggle(k),'tiny'));
+        if(i.crop||i.newspaper&&i.page)actions.append(button(pages.has(k)?'Seite ausblenden':'Ganze Seite',()=>{
+          if(pages.has(k))pages.delete(k);else pages.add(k);compare();
+        },'tiny'));
+        const box=stack(actions);
+        if(i.reason)box.append(note(i.reason));
+        if(i.correction)box.append(note('Korrigierte Lesung · Stand '+i.correction));
+        if(i.snippet)box.append(node('p','clip',marked(i.snippet,i.snippetRanges)));
+        picked.append(box);
+      }
       original.append(d);
     }
     original.prepend(heading('Originale und Quellen'));
@@ -301,24 +337,60 @@
       },'primary'));
   }
   $('lead').onclick=()=>newLead();
-  {% include 'research_web/pilot_assistant.html' %}
+  {% if not study.photoStudy %}{% include 'research_web/pilot_assistant.html' %}{% endif %}
+  const tried = new Set();
+  const searchKey = term => term.trim().toLowerCase().replace(/^([a-zäöü]{1,8}) +(?=\d)/,'$1');
+  function savedTerms() {
+    const terms=[];
+    for (const [id,source] of Object.entries(state().sources||{})) {
+      if(source.query && visible(get(id)) && get(id).revision===source.revision)
+        terms.push({term:source.query,role:'Gespeicherte Suche',group:'Zusammenhang',refs:[id]});
+    }
+    for (const [id,answer] of Object.entries(state().answers||{})) {
+      if(answer.status==='deferred'||!answer.refs.length||!answer.refs.every(k=>visible(get(k))))continue;
+      const question=study.questions.find(q=>q.id===id)||state().custom[id];
+      for(const term of answer.tags||[])if(term.length>=3&&term.length<=150)
+        terms.push({term,role:answer.status==='supported'?'Schlagwort':'Offene Spur',
+          group:question?.group||'Zusammenhang',refs:answer.refs,uncertain:answer.status!=='supported'});
+    }
+    return terms;
+  }
   function leadsFor(items) {
-    const grouped=new Map();
+    const grouped=new Map(), included=new Set();
     for(const i of items){
       if(!visible(i))continue;
+      included.add(i.id);
       for(const lead of i.leads||[]){
         if(lead.ref&&ignored(get(lead.ref)))continue;
-        const k=JSON.stringify(lead.identity);
+        const k=JSON.stringify([lead.identity,!!lead.uncertain]);
         if(!grouped.has(k))grouped.set(k,{...lead,origins:[],ids:new Set()});
         const entry=grouped.get(k);
         entry.ids.add(i.id);
-        entry.origins.push({id:i.id,ref:lead.ref,field:lead.field,term:lead.term,unchecked:lead.unchecked});
+        entry.origins.push({id:i.id,ref:lead.ref,field:lead.field,term:lead.term,unchecked:lead.unchecked,uncertain:lead.uncertain,quote:lead.quote});
       }
     }
-    return [...grouped.values()].sort((a,b)=>a.priority-b.priority||b.ids.size-a.ids.size);
+    const savedEntries=savedTerms();
+    for (const saved of savedEntries){
+      if(!saved.refs.some(id=>included.has(id)))continue;
+      const k=JSON.stringify([saved.role,searchKey(saved.term)]);
+      if(!grouped.has(k))grouped.set(k,{...saved,origins:[],ids:new Set(),search:'Archiv',unit:'',
+        priority:1,question:'Welche weiteren Belege gibt es zu „'+saved.term+'“?'});
+      const entry=grouped.get(k);
+      for(const id of saved.refs)if(!entry.ids.has(id)){
+        entry.ids.add(id);
+        entry.origins.push({id,field:saved.role,term:saved.term,uncertain:saved.uncertain});
+      }
+    }
+    const previous=new Set([...tried,...savedEntries.filter(s=>s.role==='Gespeicherte Suche').map(s=>searchKey(s.term))]);
+    const all=[...grouped.values()];
+    for(const lead of all)lead.tried=previous.has(searchKey(lead.term));
+    return all.sort((a,b)=>Number(a.tried)-Number(b.tried)||
+      Number(!state().goals.includes(a.group))-Number(!state().goals.includes(b.group))||
+      a.priority-b.priority||b.ids.size-a.ids.size);
   }
   function runLead(lead,scope=lead.search,unit=lead.unit){
     if(unit&&!study.units.includes(unit))return error('Sammlung derzeit nicht im Suchindex.');
+    if(searching&&!preparing)return error('Die Suche läuft noch. Bitte kurz warten.');
     $('term').value=lead.term;$('scope').value=scope;$('unit').value=unit;
     discover(scope,lead.term,unit);
   }
@@ -327,10 +399,10 @@
     const unit=dropdown('Sammlung',[['','Alle Sammlungen'],...study.units.map(u=>[u,study.collections?.[u]||u])],lead.unit);
     const references=stack();
     for(const id of lead.ids){
-      const tags=lead.origins.filter(o=>o.id===id).map(o=>o.field+' · '+o.term);
+      const tags=lead.origins.filter(o=>o.id===id).map(o=>o.field+' · '+o.term+(o.uncertain?' · unsicher':'')+(o.quote?' — '+o.quote:''));
       references.append(row(button(get(id).title,()=>{modal.close();focus(id);},'tiny'),note(tags.join(' / '))));
     }
-    edit(lead.role+' · '+lead.term,note('Vorschlag aus den genannten Bildern. Bezug zum Ausgangsfoto offen.'),
+    edit(lead.role+' · '+lead.term,note('Suchspur aus den genannten Belegen. Bezug zum Ausgangsfoto prüfen.'),
       row(scope,unit,button('Suchen',()=>{
         if(scope.selectedIndex===-1||unit.selectedIndex===-1)return error('Bitte einen verfügbaren Suchbereich wählen.');
         modal.close();runLead(lead,scope.value,unit.value);
@@ -346,7 +418,7 @@
     $('suggestions').hidden=!all.length;
     chips.replaceChildren();list.replaceChildren();
     const known=l=>l.origins.some(o=>active.has(o.id)||active.has(o.ref));
-    const label=l=>l.role+' · '+l.term+' ('+l.ids.size+')'+(l.origins.every(o=>o.unchecked)?' · ungeprüft':'');
+    const label=l=>l.role+' · '+l.term+' ('+l.ids.size+')'+(l.origins.every(o=>o.uncertain)?' · unsicher':l.origins.every(o=>o.unchecked)?' · ungeprüft':'')+(l.tried?' · gesucht':'');
     const primary=all.filter(known);
     for(const l of primary.slice(0,4)){
       const b=button(label(l),()=>showLead(l),'tiny');
@@ -379,10 +451,13 @@
     const wording=a?.text??q.answer;
     if(wording)body.append(note(a?.status==='supported'?'Bestätigte Antwort':a?'Bisherige Antwort':'Vorschlag'),text(wording));
     if(q.hint)body.append(note(q.hint));
+    if(q.id==='print'&&study.citedPage&&visible(get(study.citedPage))){
+      body.append(button('Zitierte Seite vergleichen',()=>focus(study.citedPage),'tiny'));
+    }
     if(incomplete)body.append(note('Beleg ausgeblendet oder nicht verfügbar. Bitte Antwort und Belege über „Korrigieren“ prüfen.'));
     if(q.group==='Personen'&&state().roles.length)body.append(note('Gesuchte Rollen · '+state().roles.join(', ')));
     for(const lead of leadsFor(refs.map(get)).filter(l=>l.group===q.group).slice(0,4)){
-      body.append(button(lead.search+' nach „'+lead.term+'“ durchsuchen',()=>runLead(lead),'plain'));
+      body.append(button((lead.uncertain?'Unsicher · ':'')+lead.search+' nach „'+lead.term+'“ durchsuchen',()=>runLead(lead),'plain'));
     }
     const links=row();
     for(const k of refs){
@@ -501,7 +576,7 @@
     tile.append(img,node('h3','',i.title),text(i.caption));
     if(i.reason)tile.append(note(i.reason));
     if(leadsFor([i]).length)tile.append(button('Spuren aus diesem Bild',()=>{
-      const options=leadsFor([i]).map(l=>button(l.role+' · '+l.term,()=>{modal.close();showLead(l);},'tiny'));
+      const options=leadsFor([i]).map(l=>button(l.role+' · '+l.term+(l.uncertain?' · unsicher':''),()=>{modal.close();showLead(l);},'tiny'));
       edit(i.title,row(...options));
     },'plain'));
     if((i.kind==='Zeitung'||i.newspaper)&&!i.review)tile.append(note('Vorschlag · Ein Treffer auf derselben Seite belegt keinen Zusammenhang.'));
@@ -512,6 +587,7 @@
       tile.append(note(g?(g.supported?'Geometrie bestätigt':'Geometrie offen')+' · '+g.method+
         (g.matched>=12?' + RANSAC · '+g.inliers+'/'+g.matched:' · '+g.matched+' Punkte'):'Keine gespeicherte Geometrieprüfung'));
     }
+    if(i.originalText!==undefined)tile.append(details('Ursprüngliche Lesung',node('p','clip',i.originalText)));
     if(i.snippet)tile.append(node('p','clip',marked(i.snippet,i.snippetRanges)));
     else if(i.text){
       const description=details(i.kind==='Zeitung'?'Textvorschlag prüfen':'Beschreibung',node('p','clip',i.text));
@@ -563,7 +639,8 @@
     if(filter==='Ignoriert')ignoredList(target);
     const shown=filter==='Ignoriert'?[]:filter==='Suchergebnis'?results.map(get).filter(visible):all.filter(tests[filter]);
     for(const i of shown){
-      const title=filter==='Suchergebnis'?'Aktuelle Treffer':i.id in s.links?'Gespeicherte Verbindungen':
+      const title=filter==='Suchergebnis'?
+        (i.kind==='Zeitung'||i.newspaper?'Zeitungen':i.kind==='Foto'||i.kind==='Bild'?'Vergleichsbilder':'Weitere Dokumente'):i.id in s.links?'Gespeicherte Verbindungen':
         i.group || (s.pins.includes(i.id)?'Merkliste':'Weitere Vorschläge');
       if(!groups.has(title))groups.set(title,node('div','tiles'));
       groups.get(title).append(card(i));
@@ -573,40 +650,55 @@
     $('summary').textContent='Ausgangsfoto + '+(here().length-1)+' ausgewählt · '+s.pins.length+' gemerkt';
     $('compare').textContent=here().length>1?'Auswahl vergleichen':'Zur Einzelrecherche';
   }
-  let lastSearch;
+  let lastSearch, sequence=0, preparing=false;
   function progress(){
     if(!lastSearch||searching)return;
     const {method,q,more,missing,offset}=lastSearch, counts=new Map();
     const items=results.map(get).filter(visible);
-    if(q)for(const {unit} of items)counts.set(unit,(counts.get(unit)||0)+1);
+    if(q&&method!=='Lokal')for(const {unit} of items)counts.set(unit,(counts.get(unit)||0)+1);
+    $('allResults').hidden=browsing||!items.length;
     $('progress').textContent=method+' · '+items.length+(more?' Treffer angezeigt':' Treffer')+
       [...counts].map(([u,n])=>' · '+(study.collections?.[u]||u)+' '+n).join('')+
       (missing.length?' · Keine Treffer oder nicht verfügbar: '+missing.join(', '):'')+
+      (lastSearch.terms?.length?' · '+lastSearch.terms.join(' · '):'')+
+      (lastSearch.warnings?.length?' · '+lastSearch.warnings.join(' '):'')+
       (more&&offset>=400?' · Bitte Suche eingrenzen':'');
   }
   async function discover(method,q='',unit='',offset=0){
-    if(searching)return;
-    showGallery(true);
+    if(searching&&(!preparing||method==='Lokal'))return;
+    preparing=method==='Lokal';
+    const run=++sequence;
     searching=true;lastSearch=null;
+    $('allResults').hidden=true;
     const alternatives=$('alternatives');
     alternatives.hidden=true;alternatives.replaceChildren();
     $('progress').textContent=method+' sucht …';
-    $('notice').textContent='';
     $('more').hidden=true;
-    const controls=['dino','print','clip', 'search'];
-    controls.forEach(k=>$(k).inert=true);
+    $('local').disabled=true;
+    const controls=['term','scope','unit','clip','dino','print'];
+    for(const id of controls)$(id).disabled=!preparing;
     try {
-      const res=await fetch(location.pathname+'?'+new URLSearchParams({method,q,unit,offset}));
+      const res=await fetch(api({method,q,unit,offset}));
       const data=await res.json();
+      if(run!==sequence)return;
       if(!res.ok||data.error)throw new Error(data.error);
       const ids=new Set(offset?results:[]);
       for(const item of data.items){
         const prev=get(item.id);
         if(prev&&(prev.stale||prev.revision!==item.revision))throw new Error('Quelle geändert. Bitte neu laden.');
-        sources.set(item.id,prepare({...prev,...item,...(item.query?{marks:undefined,markNote:''}:{})}));
+        const merged={...prev,...item};
+        if(item.query){
+          Object.assign(merged,{marks:undefined,markNote:'',loadMarks:undefined,
+            query:item.query,snippet:item.snippet});
+        }
+        sources.set(item.id,prepare(merged));
         ids.add(item.id);
       }
-      results=[...ids];filter='Suchergebnis';
+      for(const term of data.terms||[])tried.add(searchKey(term));
+      if(q&&method!=='Lokal')tried.add(searchKey(q));
+      results=[...ids];
+      if(method!=='Lokal'||!browsing)filter='Suchergebnis';
+      if(!offset)$('strip').scrollLeft=0;
       if(data.alternatives?.length){
         alternatives.hidden=false;
         alternatives.append(note('Keine gemeinsame Fundstelle. Einzeln suchen'));
@@ -614,13 +706,20 @@
           runLead({term,search:method,unit});
         },'tiny'));
       }
-      lastSearch={method,q,more:data.more,missing:data.missing,offset};
+      lastSearch={method,q,more:data.more,missing:data.missing,offset,terms:data.terms,warnings:data.warnings};
       $('more').hidden=!data.more||offset>=400;
       $('more').onclick=()=>discover(method,q,unit,offset+40);
-      if(browsing)gallery();else suggestions();
-    }catch(e){$('progress').textContent='Suche unvollständig';error(e.message);}
-    finally{searching=false;progress();controls.forEach(k=>$(k).inert=false);}
+      strip();if(browsing)gallery();else suggestions();
+    }catch(e){if(run===sequence)$('progress').textContent='Suche unvollständig · '+e.message;}
+    finally{
+      if(run===sequence){
+        searching=false;progress();$('local').disabled=false;
+        for(const id of controls)$(id).disabled=false;
+      }
+    }
   }
+  $('local').onclick=()=>discover('Lokal',$('purpose').value);
+  $('allResults').onclick=()=>{filter='Suchergebnis';showGallery(true);};
   $('dino').onclick=()=>discover('DINOv3');
   $('clip').onclick=()=>discover('CLIP');
   $('print').onclick=()=>discover('Abdruck');
@@ -649,6 +748,6 @@
     discover($('scope').value,query,$('unit').value).then(()=>{
       if(results.includes(start))focus(start);
     });
-  }
+  }else discover('Lokal',$('purpose').value);
 })();
 </script>

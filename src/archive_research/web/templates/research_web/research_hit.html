@@ -4,5 +4,8 @@
   {% if hit.filename and hit.title != hit.filename and hit.kind != 'catalogue.objects' %}<small>{{ hit.filename }}</small>{% endif %}
   {% if hit.snippet %}<p>{{ hit.snippet }}</p>{% endif %}
   {% if hit.reading %}<a href="{{ hit.reading }}">Lesungen vergleichen und korrigieren</a> · {% endif %}
+  {% if hit.profile == 'photo' and hit.kind == 'catalogue.objects' and hit.payload.metadata.master_relative_path %}
+    <a href="{% url 'intake' %}?item={{ hit.key|urlencode:'' }}">In der Werkbank öffnen</a> ·
+  {% endif %}
   {% if hit.original %}<a href="{{ hit.original }}">Beleg öffnen</a>{% endif %}
 </article>

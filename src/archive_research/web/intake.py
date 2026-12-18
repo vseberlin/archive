@@ -1,4 +1,4 @@
-"""One operator-initiated, in-memory case. No storage, external requests or queue."""
+"""Open indexed photographs in the workbench. File preparation stays in memory."""
 import hashlib
 import json
 import os
@@ -16,9 +16,9 @@ from django.template.loader import render_to_string
 from django.utils.deprecation import MiddlewareMixin
 from django.views.decorators.http import require_http_methods
 
-from . import case_preparation, workbench_search
+from . import archive_search, authored, case_preparation, pilot, pilot_findings, workbench_search
 from .views import operator
-from .workbench import shell_context
+from .workbench import _media_url, _url, shell_context
 
 _LIMIT = 16 * 1024 * 1024
 _BUSY = Lock()
@@ -58,7 +58,7 @@ def _event(**values):
     return json.dumps(values, ensure_ascii=False) + '\n'
 
 
-def _stream(item, data, note):
+def _stream(item, data, note, purpose='compare'):
     if not _BUSY.acquire(blocking=False):
         yield _event(error='Eine Recherche wird bereits vorbereitet. Bitte gleich erneut versuchen.')
         return
@@ -77,9 +77,9 @@ def _stream(item, data, note):
         with transaction.atomic(using='workbench'), connections['workbench'].cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             cur.execute("SET LOCAL statement_timeout = '12s'")
-            for message in case_preparation.prepare(case, item, upload, note):
+            for message in case_preparation.prepare(case, item, upload, note, purpose):
                 yield _event(progress=message)
-        yield _event(html=render_to_string('research_web/intake_case.html', case))
+        yield _event(html=render_to_string('research_web/temporary_results.html', case))
     except (DatabaseError, OSError, ValueError, KeyError, TypeError):
         yield _event(error='Quelle oder Index nicht verfügbar. Bitte den Ausgangsbeleg erneut öffnen.')
     finally:
@@ -97,16 +97,50 @@ def intake(request):
     if (len(query) > 160 or len(item) > 1024 or '\x00' in query + item or (query and item)
             or (item and not (record_type(item)==('photo','catalogue.objects') or record_type(item)[1]=='embedding'))):
         raise Http404()
+    if item and authored.enabled():
+        key = item
+        if record_type(item)[1] == 'embedding':
+            vector = archive_search.lookup(item)
+            if not vector:
+                raise Http404
+            key = vector['payload'].get('object_key')
+            if key and record_type(key) == ('photo','catalogue.objects'):
+                photo = workbench_search.get_photo(key)
+                if not photo or photo['digest'] != vector.get('target_revision'):
+                    raise Http404
+        if key and record_type(key) == ('photo','catalogue.objects'):
+            if request.method == 'POST':
+                # Old preparation tabs must reopen in the single study view.
+                return HttpResponse(status=409 if not request.read(1) else 400)
+            return pilot.study(request, photo_key=key)
     if request.method == 'GET':
-        context = dict(item=item, query=query, enabled=bool(_tools()))
+        context = dict(item=item, query=query, enabled=bool(_tools()), purposes=case_preparation.PURPOSES)
         if query:
             try:
-                context['photos'] = workbench_search.search_photos(query)
+                photos = workbench_search.search_photos(query)
+                for photo in photos:
+                    photo['thumb'] = _media_url('photo-thumb', photo['key'], photo['digest'])
+                context['photos'] = photos
             except DatabaseError:
                 context['offline'] = True
+        elif not item:
+            from .workbench_catalogue import _units
+            try:
+                context['units'] = _units(overview=True)
+            except DatabaseError:
+                context['offline'] = True
+            if authored.enabled():
+                try:
+                    recent = pilot_findings.recent(authored.Journal('entities').read())
+                    context.update(recent=recent, show_study=not any(r['url']==_url('study') for r in recent))
+                except (DatabaseError, OSError, ValueError, KeyError, TypeError):
+                    context['history_unavailable'] = True
         return render(request, 'research_web/intake.html', context)
     # A raw, size-bounded body bypasses multipart handlers and their temporary files.
     if request.content_type != 'application/octet-stream' or query:
+        return HttpResponse(status=400)
+    purpose = request.headers.get('X-Research-Purpose','compare')
+    if purpose not in case_preparation.PURPOSES:
         return HttpResponse(status=400)
     note = unquote(request.headers.get('X-Search-Phrase', '')).strip()
     if len(note) > 150 or '\x00' in note or '"' in note:
@@ -116,4 +150,4 @@ def intake(request):
         return HttpResponse(status=413)
     if bool(item) == bool(data) or (data and not _tools()):
         return HttpResponse(status=400)
-    return StreamingHttpResponse(_stream(item, data, note), content_type='application/x-ndjson')
+    return StreamingHttpResponse(_stream(item, data, note, purpose), content_type='application/x-ndjson')

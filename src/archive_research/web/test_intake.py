@@ -52,7 +52,8 @@ class PrepareTests(SimpleTestCase):
             self.assertEqual(intake.intake(self.request(b'123456')).status_code, 413)
         self.assertEqual(intake.intake(self.request(b'')).status_code, 400)
         self.assertEqual(intake.intake(self.request(b'file', 'tfa:catalogue.objects:1')).status_code, 400)
-        self.assertContains(intake.intake(self.request()), 'Eigenes Foto')
+        with patch('archive_research.web.workbench_catalogue._units',return_value=[]):
+            self.assertContains(intake.intake(self.request()), 'Eigenes Foto')
         with patch.object(intake, '_process', side_effect=ValueError):
             resp = intake.intake(self.request(b'bad'))
             events = [json.loads(chunk) for chunk in resp.streaming_content]
@@ -102,7 +103,7 @@ class PrepareTests(SimpleTestCase):
         self.assertEqual(len(case['groups'][0]['hits']), 1)
         self.assertEqual(case['follow']['origin']['key'], 'p1')
         self.assertEqual([r['key'] for r in case['follow']['hits']], ['p2'])
-        self.assertIn('Einmalige Folgesuche', render_to_string('research_web/intake_case.html', case))
+        self.assertIn('Einmalige Folgesuche', render_to_string('research_web/temporary_results.html', case))
 
     @patch.object(cp.search, 'text_hits')
     def test_object_and_its_ocr_are_not_independent(self, query):
@@ -145,7 +146,107 @@ class PrepareTests(SimpleTestCase):
         self.assertEqual(leads, [('Lesung · ungeprüft · ISS', 'Messgerät')])
 
     def test_raw_text_is_escaped_in_stream_fragment(self):
-        html = render_to_string('research_web/intake_case.html', {
+        html = render_to_string('research_web/temporary_results.html', {
             'upload': {'width': 1}, 'readings': [{'text': '<script>alert(1)</script>'}]})
         self.assertNotIn('<script>', html)
         self.assertIn('&lt;script&gt;', html)
+
+    def test_select_by_question_from_uncapped_candidates(self):
+        leads = [('Textanfang','Eine sehr lange Beschreibung von mehreren Geräten'),
+                 ('Kennung im Text','XX 032'), ('Kennung im Text','XX032'),
+                 ('Besteller','Winter'), ('Motiv vor Kennung','Messbrücke'),
+                 ('Abteilung','BK2'), ('Tätigkeit','Drehen der Spule')]
+        panel = dict(leads=[],candidates=[dict(role=r,phrase=v) for r,v in leads] + [
+            dict(role='Abteilung',phrase='Unsicher',uncertain=True)])
+        candidates = list(cp._phrases(panel,[]))
+        self.assertEqual(candidates,leads)
+        for purpose, expected in [('compare',['XX 032','Messbrücke','Winter']),
+                                  ('use',['Messbrücke','Drehen der Spule','XX 032']),
+                                  ('people',['Winter','BK2','XX 032'])]:
+            self.assertEqual([v for _,v in cp._select(candidates,purpose)],expected)
+        manual = list(cp._select([('Eigener Suchbegriff','XY'),*leads],'use'))
+        self.assertEqual(manual[0][1],'XY')
+        self.assertEqual(len(manual),3)
+
+    def test_code_spacing_and_compounds_do_not_change_operator_literal(self):
+        for phrase, variant, other in [('G 944','G944','G 9441'),('M1215','M 1215','M 01215'),
+                                        ('Z 572 S','Z572S','Z572C'),('XX 012','XX012','XX12')]:
+            _, pattern, forms = cp._forms(phrase,'Kennung im Text')
+            self.assertIn(variant, forms)
+            self.assertTrue(pattern.search(variant))
+            self.assertFalse(pattern.search('A'+variant))
+            self.assertFalse(pattern.search(other))
+            self.assertFalse(cp._forms(phrase,'Eigener Suchbegriff')[1].search(variant))
+        with patch.object(cp.search,'text_hits',return_value=[hit('a','Messbrückennummern')]) as lookup:
+            item, = cp._hits('Messbrücke',None,set(),'Motiv vor Kennung')
+            lookup.assert_called_once_with('Messbrücke',limit=40)
+            self.assertEqual(item['matched'],'Messbrückennummern')
+            self.assertFalse(cp._hits('Messbrücke',None,set(),'Eigener Suchbegriff'))
+
+    def test_late_series_hit_and_other_matches_survive_before_display_limit(self):
+        def photo(i, subject, day=''):
+            return dict(key=str(i),title=str(i),unit='tfa',kind='catalogue.objects',
+                        text='Messer Winter',payload={'metadata':dict(description=subject,date_text=day)})
+        seed = cp.photo_ranking.subject(dict(description='Messgerät. Besteller: Winter.',date_text='01.01.1960'))
+        rows = [photo(i,'Werkstatt und Tische.') for i in range(25)]
+        rows.append(photo(25,'Messgerät. Besteller: Winter.', '01.01.1960'))
+        with patch.object(cp.search,'text_hits',return_value=rows):
+            groups = [dict(phrase=t,role='Besteller',hits=cp._hits(t,None,set(),'Besteller',seed))
+                      for t in ('Winter','Messer')]
+        cp._choose(groups,set(),'compare')
+        top = groups[0]['hits'][0]
+        self.assertEqual(top['key'],'25')
+        self.assertEqual(top['also'],['Messer'])
+        self.assertIn('01.01.1960',top['reasons'])
+        self.assertEqual(len({h['key'] for g in groups for h in g['hits']}),6)
+
+    def test_follow_up_skips_unrelated_sentence_year_and_code_alias(self):
+        item = dict(hit('p',''),excerpt='XX 12 und XX12. DDR 1984. Neue Notiz AB 44.',
+                    matched='XX 12',before='')
+        self.assertIsNone(cp._branch([dict(hits=[item])],{cp._identity('XX 12')}))
+        item['excerpt']='XX 12 und TT 1. Neue Notiz AB 44.'
+        self.assertEqual(cp._branch([dict(hits=[item])],{cp._identity('XX 12')})[0],'TT 1')
+
+
+@override_settings(PROJECT={'mode': 'local_review'}, MACHINE={})
+class PhotoEntryTests(SimpleTestCase):
+    def setUp(self):
+        from . import workbench_catalogue
+        self.enterContext(patch.object(intake, 'shell_context',return_value={'workbench_enabled':True}))
+        self.enterContext(patch.object(workbench_catalogue,'_units',return_value=[]))
+        self.enterContext(patch.object(intake.authored, 'enabled',return_value=True))
+        self.journal = self.enterContext(patch.object(intake.authored,'Journal')).return_value
+        self.journal.read.return_value = b''
+        self.key = 'tfa:catalogue.objects:["test-a"]'
+        self.user = SimpleNamespace(is_staff=True,is_authenticated=True,username='Anna')
+
+    def test_picker_links_directly_to_the_study_with_thumbnail(self):
+        photo = dict(key=self.key,digest='abc',payload={'metadata':dict(inventory='F-7',title='Messgerät')})
+        request = RequestFactory().get(reverse('intake'),{'q':'F-7'})
+        request.user = self.user
+        with patch.object(intake.workbench_search,'search_photos',return_value=[photo]):
+            response = intake.intake(request)
+        self.assertContains(response,'photo-thumb')
+        self.assertContains(response,reverse('intake')+'?item=tfa%3A')
+        self.assertContains(response,'Messgerät')
+        self.journal.append.assert_not_called()
+
+    def test_obsolete_catalogue_stream_is_rejected(self):
+        request = RequestFactory().post(reverse('intake')+'?item='+self.key,b'',content_type='application/octet-stream')
+        request.user = self.user
+        with patch.object(intake,'_stream',side_effect=AssertionError):
+            self.assertEqual(intake.intake(request).status_code,409)
+        self.journal.append.assert_not_called()
+
+    def test_bookmarked_home_and_picker_share_one_entry_screen(self):
+        from . import workbench_catalogue
+        for view in (workbench_catalogue.workbench_home, intake.intake):
+            request = RequestFactory().get('/')
+            request.user = self.user
+            with patch.object(workbench_catalogue, 'shell_context',return_value={'workbench_enabled':True}):
+                response = view(request)
+            self.assertContains(response,'Weiterarbeiten')
+            self.assertContains(response,'id="photo-query"',count=1)
+            self.assertContains(response,'href="#wb-main"')
+            self.assertNotContains(response,'Aktuelle Testfälle öffnen')
+        self.journal.append.assert_not_called()

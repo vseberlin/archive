@@ -226,3 +226,45 @@ class DescriptionTests(SimpleTestCase):
         self.assertEqual(list(dl.candidates('6 F 6.', {})), [])
         self.assertIn(('Textanfang', 'Gruppe'), list(dl.candidates('Gruppe (rechts, links).', {})))
         self.assertIn(('Tätigkeit', 'Montieren'), list(dl.candidates('Frauen beim „Montieren“ im Werk.', {})))
+
+    def test_expanded_fields_and_unasserted_slash_qualifier(self):
+        text = ('Gerät XY12.) Besteller: TM5/Gärtner/Frank (Abteilung: TT9). '
+                'Fotograf: Dr. Wolf.')
+        candidates = dl.panel(photo(text))['candidates']
+        self.assertIn(('Abteilung', 'TT9'), [(x['role'], x['phrase']) for x in candidates])
+        names = {x['phrase'] for x in candidates if x['role'] == 'Besteller'}
+        self.assertEqual(names, {'Gärtner', 'Frank'})
+        qualifier, = [x for x in candidates if x['phrase'] == 'TM5']
+        self.assertFalse(qualifier['asserted'])
+        self.assertTrue(qualifier['uncertain'])
+        self.assertIn('TM5/Gärtner/Frank (Abteilung: TT9)', qualifier['quote'])
+
+    def test_later_codes_report_context_and_device_noun(self):
+        text = ('Technische Sachaufnahme. Pumpgestell G 944, Typ: Skz 27585, '
+                'FMG 1, Z 572 S. Bericht „Entwicklung der Röhre SRS 461“. '
+                'Inventar TFA 12345, Regal AB12, Jahr 1971, DDR 1984.')
+        self.assertIn(('Kennung im Text','Z 573 S'),list(dl.candidates('Röhren Z 573 S und Z 573 C.',{})))
+        panel = dl.panel(photo(text))
+        candidates = {(x['role'], x['phrase']) for x in panel['candidates']}
+        self.assertIn(('Motiv vor Kennung', 'Pumpgestell'), candidates)
+        for code in ('G 944', 'Skz 27585', 'FMG 1', 'Z 572 S'):
+            self.assertIn(('Kennung im Beschreibungstext', code), candidates)
+        self.assertIn(('Kennung im Bericht', 'SRS 461'), candidates)
+        self.assertFalse({'TFA 12345', 'DDR 1984', 'AB12', 'Z 572'} & {v for _, v in candidates})
+        self.assertLessEqual(len(panel['leads']), 8)
+
+    def test_prose_hedges_and_sources(self):
+        text = ('Gerät XY12 hergestellt vom VEB Funkwerk Köpenick. '
+                'Der Besteller dürfte in der Abt. Technische Stelle gearbeitet haben. '
+                'Besteller: Wolf.')
+        panel = dl.panel(dict(photo(text), payload={'metadata': dict(
+            description=text, title='Messbrücke Q 321', department='ER')}))
+        clues = panel['candidates']
+        department, = [x for x in clues if x['role'] == 'Abteilung (Text)']
+        self.assertEqual(department['phrase'], 'Technische Stelle')
+        self.assertTrue(department['uncertain'])
+        self.assertFalse(department['asserted'])
+        self.assertIn('dürfte', department['quote'])
+        self.assertIn(('Hersteller', 'VEB Funkwerk Köpenick'), [(x['role'], x['phrase']) for x in clues])
+        self.assertIn(('title', 'Q 321'), [(x['field'], x['phrase']) for x in clues])
+        self.assertIn(('department', 'ER'), [(x['field'], x['phrase']) for x in clues])

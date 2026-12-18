@@ -14,6 +14,7 @@ from django.http import FileResponse, Http404, HttpResponse
 
 from archive_research.contracts import digest, relative_path, require
 from archive_research.sources import Root, VOLUME
+from archive_research.unit_config import UNIT_FOLDERS
 from archive_research.workbench_inputs import _stat_stamp
 
 from . import workbench_search as search
@@ -275,6 +276,47 @@ def _archive_image(key, original, alias, holdings_root, research_root):
                             content_type='image/jpeg', magic=(b'\xff\xd8\xff',))
 
 
+def finding_format(unit, meta):
+    """Only indexed access images, access PDFs and preservation PDFs are readable here."""
+    if unit not in UNIT_FOLDERS or meta.get('unit_key') != unit:
+        return None
+    name = meta.get('source_path') or ''
+    try:
+        relative_path(name)
+        _sha256(meta.get('sha256'))
+    except (ValueError,TypeError):
+        return None
+    prefix = 'units/' + UNIT_FOLDERS[unit]
+    if meta.get('role') == 'access_derivative' and name.startswith(prefix+'/export/access/'):
+        if name.lower().endswith(('.jpg','.jpeg')):
+            return 'image'
+        if name.lower().endswith('.pdf'):
+            return 'pdf'
+    if (meta.get('role') == 'preservation_master' and name.startswith(prefix+'/masters/')
+            and name.lower().endswith('.pdf')):
+        return 'pdf'
+
+
+def _finding(key, thumb, root, alias):
+    unit, kind, _ = key.split(':',2)
+    require(unit in UNIT_FOLDERS and kind=='extract.catalogue_paths', 'Unknown finding aid')
+    rows = search._rows(alias, """
+        SELECT (payload->'content')::text AS payload FROM workbench.record
+        WHERE (unit,kind,record_key)=(%s,%s,%s)
+    """, [unit,kind,key])
+    require(len(rows)==1, 'Missing finding aid')
+    meta = rows[0]['payload']
+    fmt = finding_format(unit,meta)
+    require(fmt and (not thumb or fmt=='image'), 'Unsupported finding aid')
+    name, expected = meta['source_path'],meta['sha256']
+    prefix = 'units/'+UNIT_FOLDERS[unit]
+    if thumb:
+        return _thumbnail(root,name,prefix,expected)
+    mime,magic = ('image/jpeg', (b'\xff\xd8\xff',)) if fmt=='image' else ('application/pdf',(b'%PDF-',))
+    with ExitStack() as stack:
+        return _stream_file(stack,root,name,prefix,expected,content_type=mime,magic=magic)
+
+
 def open_media(kind, key, *, alias='workbench', holdings_root=None, research_root=None):
     """Serve evidence selected by a record key. The calling view authenticates the request."""
     try:
@@ -284,6 +326,8 @@ def open_media(kind, key, *, alias='workbench', holdings_root=None, research_roo
             root = research_root if research_root is not None else settings.MACHINE['workbench']['research_root']
             return _crop(key, root, alias)
         root = holdings_root if holdings_root is not None else settings.MACHINE['source_roots']['archive']
+        if kind in ('finding-file','finding-thumb'):
+            return _finding(key,kind=='finding-thumb',root,alias)
         if kind in ('photo', 'photo-original', 'photo-thumb'):
             return _photo(key, kind, root, alias)
         if kind == 'line':

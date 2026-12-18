@@ -1,6 +1,6 @@
 {% extends 'research_web/base.html' %}
 {% block language %}de{% endblock %}
-{% block title %}Recherche{% endblock %}
+{% block title %}Archivsuche{% endblock %}
 {% block body_class %}workbench-page{% endblock %}
 {% block extra_head %}
 <style>
@@ -28,13 +28,11 @@
 {% endblock %}
 {% block content %}
 <div class="rs">
-  <small><a href="{% url 'archive_research' %}">Alle Sammlungen</a> · <a href="{% url 'workbench_reading' %}">OCR und Handschrift</a></small>
-  <h1>Recherche</h1>
-  <a href="{% url 'study' %}"><strong>{{ active_study.label }} · Fotorecherche und Zusammenhänge</strong></a>
-  <p><a href="{% url 'intake' %}">Fotorecherche vorbereiten · Archivfoto oder eigene Datei</a></p>
-  {% if has_panel %}<p><a href="{% url 'reproduction_panel' %}">Abdrucksuche · TFA und WF-Sender im Vergleich</a></p>{% endif %}
-  {% for slug, entry in incoming_cases.items %}<p><a href="{% url 'incoming' %}?case={{ slug|urlencode }}">Bildrecherche · {{ entry.title }}</a></p>{% endfor %}
-  {% if incoming_title %}<p><a href="{% url 'incoming' %}">Bildrecherche · {{ incoming_title }}</a></p>{% endif %}
+  <h1>Archivsuche</h1>
+  <nav aria-label="Weitere Suchmöglichkeiten">
+    <a href="{% url 'workbench_reading' %}">OCR und Handschrift</a>
+    {% if has_panel %}<a href="{% url 'reproduction_panel' %}">Abdrucksuche</a>{% endif %}
+  </nav>
   {% if offline %}<p role="alert" class="notice">Die Suche konnte nicht abgeschlossen werden. Bitte versuchen Sie es mit einem genaueren Begriff erneut.</p>
   {% else %}
     <form class="rs-form" role="search">
@@ -142,9 +140,9 @@
     {% endif %}
     {% if record or seed %}
       {% if record.profile == 'photo' and record.kind == 'catalogue.objects' %}
-        <p><a class="button" href="{% url 'intake' %}?item={{ record.key|urlencode:'' }}">Fall vorbereiten</a></p>
+        <p><a class="button" href="{% url 'intake' %}?item={{ record.key|urlencode:'' }}">In der Werkbank öffnen</a></p>
       {% elif seed.profile == 'photo' and seed.payload.object_key %}
-        <p><a class="button" href="{% url 'intake' %}?item={{ seed.payload.object_key|urlencode:'' }}">Fall vorbereiten</a></p>
+        <p><a class="button" href="{% url 'intake' %}?item={{ seed.payload.object_key|urlencode:'' }}">In der Werkbank öffnen</a></p>
       {% endif %}
       {% if seed %}<h2>Ausgangsbild</h2><div class="rs-source">{% include 'research_web/research_image.html' with hit=seed %}</div>
       {% elif record.image %}<div class="rs-source">{% include 'research_web/research_image.html' with hit=record %}</div>
@@ -160,7 +158,7 @@
             {% endif %}
             <p>Begriff in allen Sammlungen suchen. Die Zuordnung zum Foto bleibt zu prüfen.</p>
             {% for lead in description.leads %}
-              <div><small>{{ lead.role }}</small> <a href="{{ lead.url }}">{{ lead.phrase }}</a></div>
+              <div><small>{{ lead.role }}{% if lead.uncertain %} · unsicher{% endif %}</small> <a href="{{ lead.url }}">{{ lead.phrase }}</a></div>
             {% endfor %}
           {% endif %}
           <details>

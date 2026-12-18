@@ -1,9 +1,10 @@
 """Staff entry points for imported catalogues and finding aids."""
 
+from pathlib import PurePosixPath
 from urllib.parse import urlencode
 
 from django.contrib.auth.decorators import login_required
-from django.db import DatabaseError, connections
+from django.db import DatabaseError, connections, transaction
 from django.http import Http404
 from django.shortcuts import render
 from django.views.decorators.http import require_GET
@@ -12,49 +13,87 @@ from archive_research.identity import valid_uid
 from archive_research.unit_config import catalogue, label
 from archive_research.workbench_inputs import _key
 
-from . import archive_search
+from . import archive_search, workbench_media
 from .views import operator
-from .workbench import shell_context
+from .workbench import _media_url, _url, shell_context
 
 
 PAGE_SIZE = 24
 MAX_PAGE = 1000
 
 
-def _units():
-    return [dict(key=r['unit'], label=label(r['unit']),
-                 counts=(r['catalogue'], r['payload'].get('page',0), r['paths']))
-            for r in archive_search.coverage(details=False)]
+def _units(*, overview=False):
+    rows = archive_search.coverage(details=False)
+    totals = archive_search.finding_counts([r['unit'] for r in rows if r['paths'] and not r['catalogue']]) if overview else {}
+    entries = []
+    for row in rows:
+        unit = row['unit']
+        entry = dict(key=unit,label=label(unit))
+        if overview:
+            count = row['catalogue'] or totals.get(unit)
+            if count:
+                noun = {'issue':'Ausgaben','photo':'Fotoeinträge'}.get(catalogue(unit),'Einträge')
+                info = [f'{count} {noun}']
+                if row['payload'].get('page'):
+                    info.append(f"{row['payload']['page']} Seiten")
+                entry['url'] = _url('workbench_catalogue',unit=unit)
+            else:
+                info = ['Bild- und Textsuche' if row['views'] else 'Textsuche']
+                entry['url'] = _url('archive_research',unit=unit)
+            entry['summary'] = ' · '.join(info)
+        entries.append(entry)
+    return entries
 
 
 @login_required
 @require_GET
 def workbench_home(request):
     operator(request)
-    context = {}
-    if not shell_context(request)['workbench_enabled']:
-        raise Http404()
-    try:
-        context['units'] = _units()
-    except DatabaseError:
-        context = {'offline': True}
-    return render(request, 'research_web/workbench_home.html', context,
-                  status=503 if context.get('offline') else 200)
+    # Keep both bookmarked start URLs on the same photo picker.
+    from .intake import intake
+    return intake(request)
+
+
+def _references(row):
+    previews, documents, access_pdfs, filenames = [], [], [], []
+    for file in row['files']:
+        meta = file['payload']
+        filename = PurePosixPath(meta.get('source_path') or '').name
+        if filename:
+            filenames.append(filename)
+        fmt = workbench_media.finding_format(row['unit'],meta)
+        if not fmt:
+            continue
+        key, revision = file['key'], file['revision']
+        link = dict(url=_media_url('finding-file',key,revision),name=filename)
+        if fmt == 'image':
+            previews.append(dict(link,thumb=_media_url('finding-thumb',key,revision)))
+        elif meta['role'] == 'access_derivative':
+            access_pdfs.append(link)
+        else:
+            documents.append(link)
+    return dict(previews=previews, documents=access_pdfs or documents, filenames=filenames)
 
 
 def _objects(unit, query, offset):
     results = []
-    for row in archive_search.catalogue_hits(query, unit, PAGE_SIZE+1, offset):
+    rows = archive_search.catalogue_hits(query, unit, PAGE_SIZE+1, offset)
+    archive_search.finding_files(rows)
+    for row in rows:
         slug, key = row['unit'], row['key']
         obj = row['kind'] == 'catalogue.objects'
         meta = row['payload']['metadata' if obj else 'content']
         photo = obj and catalogue(slug) == 'photo' and bool(meta.get('master_relative_path'))
         uid = row['payload'].get('uid')
         hit = archive_search.describe(row,query)
-        results.append(dict(unit_name=label(slug), key=key, inventory=meta.get('inventory'),
-                            title=meta.get('title'), physical_inventory=obj and catalogue(slug)=='photo',
+        references = _references(row) if not obj else {}
+        if photo and meta.get('access_relative_path') and row.get('revision_hash'):
+            references['thumb'] = _media_url('photo-thumb',key,row['revision_hash'])
+        results.append(dict(unit_name=label(slug), key=key, inventory=meta.get('inventory') or meta.get('record_key') or '',
+                            finding=not obj, **references,
+                            title=meta.get('title') or hit.get('filename'), physical_inventory=obj and catalogue(slug)=='photo',
                             uid=uid if valid_uid(uid) else None, photo=photo,
-                            snippet=hit['snippet'] if query else '',
+                            snippet=hit['snippet'] if query and hit['snippet']!=meta.get('title') else '',
                             object_url=hit['original'] if obj and catalogue(slug) else hit['url'],
                             open_label='Foto prüfen' if photo else 'Blätter öffnen' if obj and catalogue(slug)=='issue'
                                        else 'Katalogeintrag öffnen' if obj else 'Findmittel öffnen'))
@@ -130,7 +169,8 @@ def workbench_catalogue(request):
     offset = (page - 1) * PAGE_SIZE
     context = {'unit': unit, 'unit_label': label(unit), 'query': query, 'issue_key': issue_key, 'record_key': record_key, 'page': page}
     try:
-        with connections['workbench'].cursor() as cursor:
+        with transaction.atomic(using='workbench'), connections['workbench'].cursor() as cursor:
+            cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
             if record_key:
                 context['record'] = _tfa_details(cursor, record_key)
                 rows = []

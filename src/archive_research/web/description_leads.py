@@ -10,16 +10,27 @@ from . import archive_search, lead_rules, vocabulary
 from .workbench import _url
 
 # Keep punctuation and suffixes such as the (1) in LU18340 (1).
-CODE = re.compile(r'(?<![\w-])(?:\d{1,2} [A-Z]{1,3} \d{1,3}|(?:[A-ZÄÖÜ]{2,8}|[A-ZÄÖÜ](?= ?\d{3,6}\b))(?:/[A-Z]{1,3}|[ -]?)'
-                  r'\d{1,6}(?:[./x-]\d+)*[A-Za-z]?)(?: \([A-Z0-9]+\))?(?!\w)')
+CODE = re.compile(r'(?<![\w-])(?:\d{1,2} [A-Z]{1,3} \d{1,3}|(?:[A-ZÄÖÜ]{2,8}|[A-ZÄÖÜ](?= ?\d{3,6}\b|\d+/\d))(?:/[A-Z]{1,3}|[ -]?)'
+                  r'\d{1,6}(?:[./x,-]\d+)*[A-Za-z]?)(?: [A-Z](?=[,;.\n)"“]| (?:und|oder)\b|$))?(?: \([A-Z0-9]+\))?(?!\w)')
 UNCERTAIN = re.compile(r'\b(?:nicht|kein\w*|vermutlich|wohl|vielleicht|unbekannt|unklar|'
-                       r'unsicher|fraglich|möglicherweise|wahrscheinlich|früher|statt)\b|\?', re.I)
+                       r'unsicher|fraglich|möglicherweise|wahrscheinlich|früher|statt|dürfte\w*|'
+                       r'womöglich|angeblich|soll(?:en|te)?)\b|\?', re.I)
+MISSING = re.compile(r'^(?:k\.?\s*a\.?|n\.?\s*n\.?|ohne angabe|unbekannt|entfällt|[-–])$', re.I)
+_EXCLUDED = lead_rules.PREPARATION['exclude_code_prefixes'] + [
+    u.inventory_prefix for u in unit_config.UNITS.values() if u.inventory_prefix]
+NOISE_CODE = re.compile(r'^(?:(?:' + '|'.join(map(re.escape,_EXCLUDED)) + r')(?:\b|(?=\d))|IS(?=\d{5,6}\b))')
+REPORT_CODE = re.compile(r'(?:' + '|'.join(lead_rules.PREPARATION['report_prefixes']) + r') \d{1,2}/\d{1,6}')
+CODE_CONTEXT = re.compile(r'(?:Nr\.?|Nummer|Regal|Fach|Etikett|Schild|Jahr|Inventar(?:nummer)?|'
+                          r'Signatur|Fabriknummer|Seriennummer|Abteilung|Abt\.)\s*:?\s*$', re.I)
+ABBREVIATION = re.compile(r'(?:\b(?:Koll|Abt|Nr|Fabr|Dr|Prof|Dipl\.-Ing|elek|phys|z\.B|v\.l\.n\.r)|\d)\.$', re.I)
 
 
 def label_pattern(labels):
     alternatives = '|'.join([*(re.escape(v) for v in labels), r'Fabr\.\s*-?\s*Nr\.?'])
-    return re.compile(r'(?:^|[.;,\n“"]\s*)(' + alternatives + r')'
-                      r'\s*(?::\s*|\s+)(?:(?:Prof|Dr|Dipl\.-Ing)\.\s+){0,2}([^,;\n.]{1,65})(?=[,;\n.]|$)', re.I)
+    return re.compile(r'(?:^|[.;,\n“"()]\s*)(' + alternatives + r')'
+                      r'\s*(?::\s*|\s+)(?:(?:Prof|Dr|Dipl\.-Ing)\.\s+){0,2}'
+                      r'([^,;\n.():]{1,65}?)(?:\s*\((?:Abteilung|Abt\.)\s*:?\s*([^);\n]{1,65})\))?'
+                      r'(?=[,;\n.)]|$)', re.I)
 
 
 LABEL = label_pattern(lead_rules.LABELS)
@@ -30,47 +41,155 @@ ISSUE = re.compile(r' Nr\.? ?\d+(?:/\d+)?\b')
 PAGE = re.compile(r'\b(?:HF|WF)-Sender Nr\.? (\d{1,2}) (?:im |vom (?:\d{1,2}\. )?)'
                   r'[A-ZÄÖÜ][a-zäöüß]+ (19\d{2}) auf (?:S\.|Seite) (\d{1,2})\b')
 TITLE = re.compile(r"""\b([\w-]*bericht(?: Nr\.? ?\d+)?|Reihe|Serie|Findbucheintrag:)\s+[„"']([^“"'\n]{6,145})[“"']""", re.I)
-ORDER = re.compile(r'(?:^|[.;\n]\s*)Die Fotobestellung kam aus (?:der (Abt\. )|dem (Bereich ))'
-                   r'([^.,;\n]{2,110})(?=[.,;]|$)')
+ORDER = re.compile(r'\bDie Fotobestellung kam aus (?:der|dem|des) '
+                   r'((?:Abt\.|Abteilung|Bereich|Gerätelabor \d+|Labor|Werkstatt)\s+[^,;\n]{2,110})', re.I)
+PROSE = (
+    ('Abteilung (Text)', re.compile(r'\b(?:der|die|in der) (?:Abt\.|Abteilung)\s+([^,;\n]{2,80})', re.I)),
+    ('Hersteller', re.compile(r'\bhergestellt (?:vom|im|von der|bei) ((?:VEB |Werk )[^,;\n]{2,80})', re.I)),
+    ('Zuständigkeit', re.compile(r'\b(?:Verantwortlicher|zuständig) für ([^,;\n]{3,80})', re.I)),
+)
 FINDING_AID = re.compile(
     r"""\bim Findbuch (bezeichnet als|mit|lediglich|als) """
     r"""(?:„([^“”"\n]{4,95})“|"([^"\n]{4,95})"|'([^'"\n]{4,95})')""")
 GENERIC = {'foto', 'negativ', 'fotoabzug', 'digitalisat', 'aufnahme', 'ansicht', 'frau', 'mann', 'kind',
            'portrait', 'porträt', 'arbeiter', 'arbeiterin', 'geräts', 'gerätes', 'gerät',
            'bauteil', 'gruppenfoto', 'blick', 'rückseite', 'vorderseite', 'arbeitsraum', 'maschine',
-           'verbleib', 'hintergrund', 'vorderansicht', 'rückansicht', 'seitenansicht', 'schrägansicht',
+           'blatt', 'skizze', 'repro', 'koll', 'veb werk', 'verbleib', 'hintergrund', 'vorderansicht', 'rückansicht', 'seitenansicht', 'schrägansicht',
            'sachaufnahme', 'beschriftung', 'produktion', 'ausstellung', 'industrie', 'arbeitsplatz'}
 
 
+def _sentence_end(text, start):
+    for match in re.finditer(r'\.(?=\s|[A-ZÄÖÜ]|$)|[;\n]', text[start:]):
+        end = start + match.start()
+        if match[0] == '.' and ABBREVIATION.search(text[start:end + 1]):
+            # A numbered designation can end a sentence, an ordinal cannot.
+            if not re.search(r'\d\.$', text[start:end + 1]) or (
+                    re.search(r'(?<!\w)\d{1,2}\.$', text[start:end + 1])
+                    and not re.search(r'\b[A-ZÄÖÜ]{1,8} \d{1,2}\.$', text[start:end + 1])):
+                continue
+        return end
+    return len(text)
+
+
+def _clause(text, pos):
+    start = 0
+    while (end := _sentence_end(text, start)) < pos:
+        start = end + 1
+    return text[start:end].strip()
+
+
 def _opening(text):
-    # Some local descriptions begin with a catalogue formula before the quoted title.
     quoted = re.match(r'Technische Sachaufnahme;\s*im Findbuch bezeichnet als „([^“]+)“', text)
     if quoted:
         return quoted[1]
     text = text.partition('Die Fotobestellung kam aus ')[0].rstrip()
     text = re.sub(r'^Überarbeiteter Findbucheintrag:\s*', '', text)
-    return re.split(r'[,;\n]|\s+(?:Nr\.|Besteller:)|(?<!\d)\.(?=\s|$)|(?<=\d):|'
-                    r'(?<=\d)\.(?=\s+(?:Besteller|Foto|Abteilung)\b|$)', text, 1)[0].strip()
+    text = text[:_sentence_end(text, 0)]
+    opening = re.split(r'(?<!\d),|,(?!\d)|\s+(?:Nr\.|Besteller:)|(?<=\d):', text, 1)[0].strip()
+    return re.sub(r'^(?:Gruppenfoto|Teilansicht|Gesamtansicht) (?:von|des|der|eines|einer) (?:den )?', '', opening).rstrip('.')
+
+
+def _clue(role, phrase, quote, uncertain=False):
+    return dict(role=role, phrase=phrase, quote=quote, uncertain=bool(uncertain), asserted=not uncertain)
+
+
+def _valid_field(value):
+    return (len(value) >= 2 and not MISSING.fullmatch(value) and not value.isdecimal()
+            and re.fullmatch(r'[\w /()\-?\[\]]+', value) and len(value.split()) <= 5
+            and key(value) not in {'k', 'o', 'n', 'nn', 'dr', 'prof', 'dipl'})
+
+
+def _field_clues(text):
+    for match in LABEL.finditer(text):
+        label, raw, department = match.groups()
+        if ':' not in match[0] and not label.startswith('Fabr.'):
+            continue
+        quote = match[0].lstrip(' .;,\n“"()')
+        raw = raw.strip()
+        if MISSING.fullmatch(raw) or re.match(r'k\.?\s*a\.?$', raw, re.I):
+            continue
+        people = key(label) in {'besteller', 'bestellerin', 'auftraggeber', 'auftraggeberin'}
+        values = raw.split('/') if people else [raw]
+        for value in values:
+            value = value.strip()
+            if not _valid_field(value):
+                continue
+            if people and len(values) > 1 and re.fullmatch(r'[A-ZÄÖÜ]{1,4} ?\d{0,3}', value):
+                yield _clue('Qualifikator (Rolle unklar)', value, quote, True)
+            else:
+                yield _clue(label, value, quote, UNCERTAIN.search(raw))
+        if department and _valid_field(department.strip()):
+            yield _clue('Abteilung', department.strip(), quote, UNCERTAIN.search(department))
 
 
 def _fields(text):
-    for match in LABEL.finditer(text):
-        label, value = match[1], match[2].strip()
-        if (':' not in match[0] and not label.startswith('Fabr.')) or UNCERTAIN.search(value):
+    for clue in _field_clues(text):
+        if clue['asserted']:
+            yield clue['role'], clue['phrase']
+
+
+def _code_clues(text, opening, *, draft=False):
+    """Keep codes tied to their printed contexts, including report mentions."""
+    blocked = [m.span() for m in LABEL.finditer(text)]
+    blocked += [(m.start(), _sentence_end(text, m.start())) for m in ORDER.finditer(text)]
+    blocked += [m.span() for m in FINDING_AID.finditer(text)]
+    reports = [m.span(2) for m in TITLE.finditer(text) if 'bericht' in key(m[1])]
+    listing = re.search(r'v\.l\.n\.r\.\s*([^\n]{1,250})', text, re.I)
+    if listing:
+        for entry in re.split(r';', listing[1]):
+            match = re.match(r'\s*(\d?[A-Z]{1,6}\d{1,5})\s*\([^()]+\)', entry)
+            if match:
+                yield _clue('Kennung in Aufzählung', match[1], entry.strip(), UNCERTAIN.search(entry))
+    code_matches = list(CODE.finditer(text))
+    code_matches.extend(re.finditer(r'(?<=Typ: )([A-ZÄÖÜ][a-zäöü]{1,5} \d{1,6}(?: [A-Z])?)(?!\w)', text))
+    for match in sorted(code_matches, key=lambda match: match.start()):
+        if listing and listing.start(1) <= match.start() < listing.end(1):
             continue
-        if key(value) in {'k', 'o', 'n', 'nn', 'dr', 'prof', 'dipl', 'ohne angabe', 'entfällt', '-'} or value.isdecimal():
+        code = match[0]
+        clause = _clause(text, match.start())
+        report_reference = (REPORT_CODE.fullmatch(code)
+                            and re.search(r'\b[\w-]*bericht\b', clause, re.I))
+        context = text[max(0, match.start()-45):match.start()]
+        if (not report_reference and (NOISE_CODE.match(code) or CODE_CONTEXT.search(context))
+                or any(start <= match.start() < end for start, end in blocked)):
             continue
-        if re.fullmatch(r'[\w /()-]+', value) and len(value.split()) <= 5:
-            yield label, value
+        if re.match(r'^(?:Regal|Inventar|Signatur|Besteller|Fotograf|Abteilung|Bestellung|Abzug|Aufnahmedatum|Foto,)\b',
+                    clause, re.I):
+            continue
+        if draft and not re.fullmatch(r'[A-ZÄÖÜ]{2,6} ?\d{2,5}', code):
+            continue
+        if all(len(token) == 1 for token in code.split()):
+            suffix = re.match(r' (?:WF|RFT)\b', text[match.end():])
+            if not suffix:
+                continue
+            code += suffix[0]
+        role = ('Kennung im Bericht' if report_reference or any(start <= match.start() < end for start, end in reports)
+                else 'Kennung im Text' if code in opening else 'Kennung im Beschreibungstext')
+        if role != 'Kennung im Bericht' and re.search(r'\b(?:Bericht|veröffentlicht|Zeitung)\b', clause, re.I):
+            continue
+        yield _clue(role, code, clause, UNCERTAIN.search(clause))
+
+
+def _prose_clues(text):
+    for role, pattern in PROSE:
+        for match in pattern.finditer(text):
+            clause = _clause(text, match.start())
+            if role == 'Abteilung (Text)' and ORDER.search(clause):
+                continue
+            value = match[1][:_sentence_end(match[1], 0)].strip()
+            value = re.split(r'\s+(?:gearbeitet|tätig|beschäftigt|nachweisbar|im Werkteil|im Bereich)\b', value, 1)[0]
+            if len(value) >= 3 and not MISSING.fullmatch(value):
+                yield _clue(role, value, clause, UNCERTAIN.search(clause))
 
 
 def _catalogue_clues(text):
     """Keep the ordering unit distinct from the requester and the subject."""
     for m in ORDER.finditer(text):
-        name = re.split(r' im (?:Bereich|(?:dem )?Werkteil)\b', m[3], 1)[0].rstrip()
-        if (re.fullmatch(r'[\w /()-]+', name) and not UNCERTAIN.search(m[3])
-                and len(name) >= 2 and not name.isdecimal() and key(name) not in {'nn', 'ohne angabe'}):
-            yield 'Fotobestellung', (m[1] or m[2]) + name
+        name = m[1][:_sentence_end(m[1], 0)].strip()
+        name = re.split(r' im (?:Bereich|(?:dem )?Werkteil)\b', name, 1)[0].rstrip()
+        if (not UNCERTAIN.search(name) and not re.search(r'\bk\.\s*a\.?', m[1], re.I)
+                and len(name) >= 6 and not MISSING.fullmatch(name)):
+            yield 'Fotobestellung', name
     for m in FINDING_AID.finditer(text):
         if re.search(r'\b(?:nicht|vermutlich|vielleicht|wohl)\s*$', text[max(0, m.start()-24):m.start()], re.I):
             continue
@@ -106,25 +225,9 @@ def candidates(text, terms):
         r'^(?:Im Hintergrund|Auf dem Tisch|Besteller|Fotograf|Auftraggeber|Foto\b|Abteilung|'
         r'Aufnahme(?:datum)?\b|Bestellung|Abzug|Regal|Inventar|Signatur|Fabr\.|Seriennummer)', opening)
     if usable:
-        for match in CODE.finditer(opening):
-            if (not re.search(r'(?:Nr\.?|Nummer|Regal|Fach|Etikett|Schild|Jahr)\s*:?\s*$', opening[:match.start()], re.I)
-                    and not re.match(r'(?:TFA|DDR|DIN|JAHR)\b', match[0])):
-                code = match[0]
-                # Single-character tokens alone can exhaust the full-text search
-                # budget. Keep a printed manufacturer when it qualifies the code.
-                if all(len(token) == 1 for token in code.split()):
-                    suffix = re.match(r' (?:WF|RFT)\b', opening[match.end():])
-                    if not suffix:
-                        continue
-                    code += suffix[0]
-                yield 'Kennung im Text', code
-        # A labelled left-to-right list can contain a separate code per object.
-        listing = re.match(r',\s*v\.l\.n\.r\.\s*([^.\n]{1,250})', text[len(opening):], re.I)
-        if listing and not UNCERTAIN.search(listing[1]):
-            for entry in listing[1].split(';'):
-                code = re.fullmatch(r'(\d?[A-Z]{1,6}\d{1,5})\s*\([^()]+\)', entry.strip())
-                if code:
-                    yield 'Kennung in Aufzählung', code[1]
+        for clue in _code_clues(text, opening):
+            if clue['asserted'] and clue['role'] == 'Kennung im Text':
+                yield clue['role'], clue['phrase']
         activity = re.search(r'\bbeim [„"]?([A-ZÄÖÜ][\w-]{3,}(?:en|eln|ern)\b(?: (?:der|des) [A-ZÄÖÜ][\w-]+)?)', opening)
         if activity:
             yield 'Tätigkeit', activity[1]
@@ -134,6 +237,11 @@ def candidates(text, terms):
         if not publication.match(subject):
             subject = re.sub(r'^(?:(?:Die|Der|Das) |\w*ansicht (?:eines|einer|von|des|der) )', '', subject)
         subject = re.sub(r'\s+(?:des|der|eines|einer)$', '', subject)
+        generic_subject = re.match(r'^(?:Blatt|Skizze|Repro) (?:mit|zu|des|der) (.+)', opening)
+        if generic_subject:
+            subject = generic_subject[1]
+        if re.match(r'^Koll\.', subject):
+            subject = ''
         brigade = re.search(r'Brigade [„"][^"“]+["“]', opening)
         if brigade:
             subject = brigade[0]
@@ -143,6 +251,9 @@ def candidates(text, terms):
                 and not re.fullmatch(r'(?:\w+ ){0,3}(?:Frauen|Frau|Mann|Männer|Kinder|Kind)', subject)
                 and not activity and not publication.search(subject) and subject.count('"') % 2 == 0):
             yield 'Textanfang', subject
+    for clue in _code_clues(text, opening):
+        if clue['asserted'] and clue['role'] != 'Kennung im Text':
+            yield clue['role'], clue['phrase']
     yield from _catalogue_clues(text)
     yield from _fields(text)
     for m in publication.finditer(text):
@@ -157,16 +268,69 @@ def candidates(text, terms):
             if (not re.search(r'(?:zeitung|ausgabe)\s*[„"]?$', context, re.I)
                     and quotes not in valid_quotes and issue_quotes not in valid_quotes):
                 continue
-        yield 'Zeitung erwähnt', text[m.start():end]
+        if not UNCERTAIN.search(_clause(text, m.start())):
+            yield 'Zeitung erwähnt', text[m.start():end]
     for m in TITLE.finditer(text):
         role = {'reihe': 'Reihe', 'serie': 'Serie', 'findbucheintrag:': 'Findbucheintrag'}.get(key(m[1]), 'Berichtstitel')
-        if not UNCERTAIN.search(m[2]):
-            yield role, m[2].rstrip('.')
+        if not UNCERTAIN.search(m[2]) and (role in {'Reihe', 'Serie'} or not UNCERTAIN.search(_clause(text, m.start()))):
+            yield role, m[2].strip().rstrip('.').strip()
     if not re.search(r'(?:Aufnahmedatum|Foto|Aufnahme)\s*:?\s*(?:ist |bleibt )?unbekannt', text, re.I):
         for m in DATE.finditer(text):
             yield 'Fotodatierung laut Text', m[2]
+    for clue in _prose_clues(text):
+        if clue['asserted']:
+            yield clue['role'], clue['phrase']
     if usable:
         yield from technical(re.split(r'\s+(?:mit|im Hintergrund|vor)\s+', opening, 1)[0], terms)
+
+
+def detailed_candidates(text, terms, *, draft=False):
+    """Return source spans and uncertainty while retaining the tuple API above."""
+    opening = _opening(text)
+    details = list(_field_clues(text)) + list(_code_clues(text, opening, draft=draft))
+    if not draft:
+        details.extend(_prose_clues(text))
+        ordered = []
+        for role, phrase in candidates(text, terms):
+            matching = next((item for item in details if item['role'] == role
+                             and item['phrase'] == phrase and item['asserted']), None)
+            ordered.append(matching or _clue(role, phrase, _clause(text, text.find(phrase))))
+        ordered.extend(item for item in details if item not in ordered)
+        # Reuse the device noun in both study and preparation. A noun preceding
+        # a printed designation is a publication search lead in its own right.
+        for item in tuple(ordered):
+            if item['role'] not in {'Kennung im Text', 'Kennung im Beschreibungstext'}:
+                continue
+            before = re.search(r'([A-ZÄÖÜ][a-zäöüß]{1,60}(?:-[A-ZÄÖÜa-zäöüß][a-zäöüß]{1,60})*)\s+$',
+                               item['quote'].partition(item['phrase'])[0])
+            if item['asserted'] and before and len(before[1]) >= 5 and key(before[1]) not in GENERIC:
+                ordered.append(_clue('Motiv vor Kennung', before[1], item['quote'], item['uncertain']))
+        opening_clue = next((item for item in ordered if item['role'] == 'Textanfang'), None)
+        if opening_clue and opening != opening_clue['phrase'] and len(opening) <= 150:
+            ordered.append(dict(_clue('Vollständiger Textanfang', opening, opening), asserted=False))
+        return ordered
+    return details
+
+
+def metadata_candidates(metadata, terms, readings=(), *, rules=lead_rules.RULES, fields=('description', 'title', 'caption')):
+    """Read only bound metadata and readings, preserving their field and source."""
+    inputs = [(field, metadata.get(field), '', '') for field in fields]
+    inputs.extend((r['input'], r['text'], r['id'], r.get('revision', '')) for r in readings)
+    for field, text, ref, revision in inputs:
+        if isinstance(text, str) and text.strip():
+            for clue in detailed_candidates(text[:12000], terms, draft=field == 'ocr'):
+                yield dict(clue, field=field, ref=ref, revision=revision, unchecked=field == 'ocr')
+    for rule in rules:
+        for field in rule.get('fields', []):
+            value = metadata.get(field)
+            if not isinstance(value, str):
+                continue
+            role = (rule.get('labels') or [rule['name']])[0]
+            for part in value.split(';'):
+                phrase = part.strip()
+                if 2 <= len(phrase) <= 150 and not MISSING.fullmatch(phrase):
+                    yield dict(_clue(role, phrase, value, UNCERTAIN.search(phrase)),
+                               field=field, ref='', revision='', unchecked=False)
 
 
 def _page(text):
@@ -189,34 +353,44 @@ def _page(text):
     src = payload.get('source') or {}
     if (payload.get('page_key') == page_key and src.get('page') == page
             and src.get('path') == f'units/wf-sender/export/access/{stem}.pdf'):
-        return dict(phrase=m[0], url=_url('workbench_compare', passage=target))
+        return dict(phrase=m[0], key=target, url=_url('workbench_compare', passage=target))
 
 
 def panel(row):
     if (not row or unit_config.catalogue(row.get('unit')) != 'photo'
             or row.get('kind') != 'catalogue.objects' or not row.get('revision_hash')):
         return None
-    text = (row['payload'].get('metadata') or {}).get('description')
-    if not isinstance(text, str) or not text.strip():
+    metadata = row['payload'].get('metadata') or {}
+    text = metadata.get('description')
+    text = text if isinstance(text, str) else ''
+    if not text.strip() and not any(metadata.get(field) for field in ('title', 'caption', 'requester', 'department')):
         return None
     terms = vocabulary.terms()
     leads = []
-    for role, phrase in candidates(text[:12000], terms):
+    for clue in metadata_candidates(metadata, terms):
+        role, phrase = clue['role'], clue['phrase']
         if role == 'Findbuch':
-            # Attribute an existing opening once. A lone word in later prose
-            # is too broad to justify an additional link.
             opening = next((item for item in leads if item['role'] == 'Textanfang' and item['phrase'] == phrase), None)
             if opening:
                 leads.remove(opening)
             elif len(phrase.split()) < 2:
                 continue
         if not phrase or any(key(phrase) == key(item['phrase']) and (
-                role == item['role'] or role in {'Textanfang', 'ISS', 'Technikthesaurus'}) for item in leads):
+                role == item['role'] or role in {'Textanfang', 'ISS', 'Technikthesaurus'})
+                and clue['field'] == item['field'] and clue['uncertain'] == item['uncertain'] for item in leads):
             continue
         quoted = (role.startswith('Kennung') or role in ('Zeitung erwähnt', 'Berichtstitel', 'Fotobestellung')
                   or (role == 'Findbuch' and ' ' in phrase))
         query = f'"{phrase}"' if quoted else phrase
-        leads.append(dict(role=role, phrase=phrase, url=_url('archive_research', q=query)))
-        if len(leads) == 8:
-            break
-    return dict(leads=leads, page=_page(text[:12000]), text=text, revision=row['revision_hash'], source=row['key'])
+        leads.append(dict(clue, url=_url('archive_research', q=query),
+                          source=row['key'], revision=row['revision_hash']))
+    # Preserve the compact description display, with additional sources and
+    # device nouns available through the complete candidate list.
+    displayed = [item for item in leads if item['field'] == 'description'
+                 and item['role'] not in {'Motiv vor Kennung', 'Vollständiger Textanfang'}]
+    if not text.strip():
+        displayed = leads
+    if not text.strip() and not any(item['role'] != 'Textanfang' for item in leads):
+        return None
+    return dict(leads=displayed[:8], candidates=leads, page=_page(text[:12000]),
+                text=text, revision=row['revision_hash'], source=row['key'])

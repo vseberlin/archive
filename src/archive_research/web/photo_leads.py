@@ -18,57 +18,28 @@ def _identity(value):
 
 def extract(metadata, readings=(), *, rules=lead_rules.RULES):
     """Keep distinct roles and origins even if their normalized spelling agrees."""
-    inputs = [(k,metadata.get(k),'') for k in ('title','description','caption')]
-    inputs.extend((r['input'],r['text'],r['id']) for r in readings)
-    candidates = []
-    for field,text,ref in inputs:
-        if not isinstance(text,str) or not text.strip():
-            continue
-        text = text[:12000]
-        # A draft reading is only a lead. Avoid promoting arbitrary prose or
-        # strings of noisy OCR tokens to names, places or equipment codes.
-        if field=='ocr':
-            found = list(description_leads._fields(text))
-            found.extend(('Kennung im Text',m[0]) for m in description_leads.CODE.finditer(text)
-                         if re.fullmatch(r'[A-ZÄÖÜ]{2,6} ?\d{2,5}',m[0]))
-        else:
-            found = list(description_leads.candidates(text,{}))
-            # A device name can occur in publications without the type number.
-            # Only split an already accepted opening phrase, never arbitrary OCR.
-            for role,phrase in tuple(found):
-                if role != 'Textanfang':
-                    continue
-                code = description_leads.CODE.search(phrase)
-                if not code or ('Kennung im Text',code[0]) not in found:
-                    continue
-                noun = phrase[:code.start()].strip()
-                if re.fullmatch(r'[A-ZÄÖÜ][a-zäöüß-]{4,60}',noun) and key(noun) not in description_leads.GENERIC:
-                    found.append(('Motiv vor Kennung',noun))
-        for role,value in found:
-            if role.startswith('Fabr.'):
-                role = 'Fabr.-Nr.'
-            candidates.append((field,key(role),value,ref))
+    candidates = list(description_leads.metadata_candidates(metadata, {}, readings, rules=rules,
+                                                            fields=('title', 'description', 'caption')))
 
     leads, seen = [], set()
     for priority,rule in enumerate(rules):
         labels = {key(v) for v in rule.get('labels',[]) + rule.get('roles',[])}
-        matches = [(field,value,ref) for field,label,value,ref in candidates
-                   if label in labels and field in rule['inputs']]
-        for field in rule.get('fields',[]):
-            raw = metadata.get(field)
-            if isinstance(raw,str):
-                matches.extend((field,v.strip(),'') for v in raw.split(';'))
-        for field,value,ref in matches:
-            if not (2 <= len(value) <= 150) or description_leads.UNCERTAIN.search(value):
+        matches = [clue for clue in candidates
+                   if ((key(clue['role']) in labels or (clue['role'].startswith('Fabr.') and key('Fabr.-Nr.') in labels)) and clue['field'] in rule['inputs'])
+                   or clue['field'] in rule.get('fields', [])]
+        for clue in matches:
+            field, value, ref = clue['field'], clue['phrase'], clue['ref']
+            if not 2 <= len(value) <= 150:
                 continue
             identity = (rule['name'],_identity(value))
-            origin = (identity,field,ref)
+            origin = (identity,field,ref,clue['uncertain'])
             if origin in seen:
                 continue
             seen.add(origin)
             question = rule.get('question','{value}').replace('{value}',value)
             leads.append(dict(role=rule['name'], group=rule['group'], term=value, identity=identity,
-                              unchecked=field=='ocr',
+                              unchecked=field=='ocr' or clue['uncertain'], uncertain=clue['uncertain'], asserted=clue['asserted'],
+                              quote=clue['quote'], revision=clue['revision'],
                               priority=priority, field=INPUTS.get(field,field), ref=ref,
                               search=rule['search'],unit=rule['unit'],question=question))
     return leads

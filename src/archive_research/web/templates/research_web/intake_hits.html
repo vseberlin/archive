@@ -1,8 +1,11 @@
 {% for hit in group.hits %}
+  {% ifchanged hit.photo %}<h3>{% if hit.photo %}Vergleichsfotos · gemeinsame Serie prüfen{% else %}Dokumente und Zeitungen{% endif %}</h3>{% endifchanged %}
   <article class="excerpt"{% if hit.key == follow.origin.key %} id="origin"{% endif %}>
     <small>{{ hit.unit }} · {{ hit.label }}{% if hit.correction %} · Lesung korrigiert, Stand {{ hit.correction }}{% endif %}</small>
-    <h3><a href="{% if hit.unit == 'tfa' and hit.kind == 'passage' %}{{ hit.url }}{% else %}{% firstof hit.reading hit.original hit.url %}{% endif %}">{{ hit.title }}{% if hit.page %} · Blatt {{ hit.page }}{% endif %}</a></h3>
-    <p>{{ hit.excerpt }}</p>
+    <h3><a href="{% if hit.photo and hit.kind == 'catalogue.objects' and hit.payload.metadata.master_relative_path %}{% url 'intake' %}?item={{ hit.key|urlencode:'' }}{% elif hit.photo and hit.kind == 'passage' %}{{ hit.url }}{% else %}{% firstof hit.reading hit.original hit.url %}{% endif %}">{{ hit.title }}{% if hit.page %} · Blatt {{ hit.page }}{% endif %}</a></h3>
+    {% if hit.reasons %}<small>{{ hit.reasons|join:" · " }}</small>{% endif %}
+    {% if hit.also %}<small>Weitere Treffer im selben Beleg · {{ hit.also|join:", " }}</small>{% endif %}
+    <p>{{ hit.before }}<mark>{{ hit.matched }}</mark>{{ hit.after }}</p>
     {% if hit.correction %}<details><summary>Ursprünglicher Indextext</summary><p>{{ hit.original_text|truncatechars:600 }}</p></details>{% endif %}
   </article>
 {% empty %}{% if not group.incomplete %}<p>Keine zusätzliche wörtliche Fundstelle in der Auswahl.</p>{% endif %}{% endfor %}

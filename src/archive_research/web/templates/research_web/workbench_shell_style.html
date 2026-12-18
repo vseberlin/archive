@@ -3,9 +3,13 @@ body{font-family:"IBM Plex Sans",system-ui,sans-serif}.wb-mono{font-family:"IBM 
 header.wb-header,.workbench-page>header.wb-header{display:flex;align-items:center;justify-content:flex-start;gap:clamp(16px,2.4vw,36px);padding:0 24px;min-height:60px;background:#16191d;color:white;font-size:14px}
 .wb-brand{display:inline-flex;align-items:center;gap:10px;text-decoration:none;line-height:1.15;flex-shrink:0}.wb-brand i{display:block;width:21px;height:21px;border-radius:4px;background:#e2581c}.wb-brand span{display:grid;gap:3px}.wb-brand b{font-size:16px}.wb-brand small{color:#c4c8ce;font-size:11px}.wb-header a,.wb-header a:hover{color:white}
 .wb-header .wb-nav{display:flex;align-self:stretch;align-items:stretch;gap:1px}.wb-nav a{align-content:center;color:#d4d8dd;padding:17px 12px 14px;text-decoration:none;font-weight:550;border-bottom:3px solid transparent}.wb-nav a:hover,.wb-nav [aria-current=page]{background:#22262a;color:white}.wb-nav [aria-current=page]{border-color:#e2581c}
-.wb-account{margin-left:auto;display:flex;align-items:center;gap:16px}.wb-global-search{display:flex;align-items:center;gap:6px;color:#c1c6cd;background:#2c3036;border:1px solid #42474d;border-radius:7px;padding:0 10px}.wb-global-search span{font-size:22px;line-height:1}.wb-global-search input{border:none;background:none;color:white;width:190px;height:35px;font-size:13px;margin:0;padding:5px}.wb-global-search input::placeholder{color:#c3c6cb}
+.wb-account{margin-left:auto;display:flex;align-items:center;gap:16px}
+.wb-skip{position:fixed;top:6px;left:8px;z-index:20;color:white;background:#155c58;padding:10px 15px;border-radius:4px;transform:translateY(-160%)}
+.wb-skip:focus{transform:none;color:white}
+.wb-header :focus-visible{outline:3px solid #ffcf7e;outline-offset:-3px}
+#wb-main:focus{outline:none}
 .wb-user{position:relative}.wb-user summary{list-style:none;border-radius:50%;background:#3a4048;color:white;display:grid;place-items:center;width:34px;height:34px}.wb-user summary::-webkit-details-marker{display:none}.wb-user>div{position:absolute;right:0;top:calc(100% + 6px);z-index:5;min-width:145px;background:white;color:var(--ink);padding:12px;border:1px solid var(--line);border-radius:8px;box-shadow:0 5px 16px #0002}.wb-user button{margin-top:8px;padding:4px 10px;font-size:14px}
 a:focus-visible,summary:focus-visible{outline:3px solid #478ce0;outline-offset:3px}
-@media(max-width:900px){.wb-global-search{display:none}}
-@media(max-width:650px){header.wb-header,.workbench-page>header.wb-header{gap:0 12px;padding:10px 14px 0}.wb-header .wb-nav{order:3;flex:0 0 100%;gap:0;justify-content:space-between;margin-top:3px}.wb-header .wb-nav a{padding:10px 4px 8px;font-size:13px}.wb-account{margin-left:auto}.wb-brand small{font-size:10px}}
+
+@media(max-width:720px){header.wb-header,.workbench-page>header.wb-header{gap:0 12px;padding:10px 14px 0}.wb-header .wb-nav{order:3;flex:0 0 100%;gap:0;justify-content:space-between;margin-top:3px}.wb-header .wb-nav a{padding:12px 4px 10px;font-size:13px}.wb-account{margin-left:auto}.wb-brand small{font-size:10px}}
 </style>
