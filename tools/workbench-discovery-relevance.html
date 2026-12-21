@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Suchhinweise · Archivprüfung</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--green:#115849;--ink:#1d302d;--line:#cbd2cb;--sand:#f5f4ed;--muted:#52645f;font:16px/1.44 system-ui,sans-serif;color:var(--ink);background:var(--sand)}
+body,h1,h2,p,blockquote{margin:0}
+body{max-width:1840px;margin:auto}
+button,select,.button{font:inherit;color:inherit;cursor:pointer;background:white;border:1px solid var(--line);border-radius:6px;padding:.44rem .73rem;font-weight:550;line-height:1.28}
+button:hover,.button:hover,select:hover{border-color:var(--green);background:#eff7f0}
+button:disabled{opacity:.42;cursor:default}
+.primary,button[aria-pressed=true],.choices label:has(input:checked){background:var(--green);color:white;border-color:var(--green)}
+.primary:hover{background:#094538}
+button:focus-visible,select:focus-visible,summary:focus-visible,label:has(:focus-visible),#glass:focus-visible{outline:3px solid #d7801b;outline-offset:2px}
+.bar,.row,.tools,.choices{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
+.bar{padding:.75rem 1.15rem;gap:.65rem}
+header{border-bottom:1px solid var(--line)}
+.brand{font:600 1.34rem Georgia,serif;letter-spacing:-.03em}
+.spacer{flex:1}
+#progress{color:var(--muted);font-size:.86rem}
+#progress span{display:inline-block;width:8px;height:8px;margin-right:.36rem;border-radius:50%;background:#c78d36}
+#progress.done span{background:var(--green)}
+main{display:grid;grid-template-columns:minmax(0,1.28fr) minmax(0,1fr);gap:1.1rem;padding:1rem 1.15rem;align-items:start}
+section,aside{min-width:0}
+aside{position:sticky;top:.7rem;align-self:start;display:flex;flex-direction:column;gap:.48rem}
+h1{font:600 clamp(1.38rem,2.1vw,2rem)/1.16 Georgia,serif;letter-spacing:-.025em;overflow-wrap:anywhere}
+h2{font-size:.99rem}
+.kicker{font-size:.74rem;letter-spacing:.11em;text-transform:uppercase;font-weight:700;color:var(--green);margin-bottom:.28rem}
+.help,summary,small{font-size:.88rem;color:var(--muted)}
+summary{cursor:pointer;font-weight:600}
+details[open] summary{margin-bottom:.46rem}
+a{color:var(--green);text-underline-offset:3px}
+#tabs button,.tools button,.tools select{font-size:.86rem}
+#tabs{max-height:6.5rem;overflow:auto}
+#glass{background:#212b29;overflow:hidden;height:clamp(340px,65vh,1040px);position:relative;touch-action:none;cursor:grab;user-select:none;border-radius:8px}
+#glass:active{cursor:grabbing}
+#plane{position:absolute;transform-origin:0 0;pointer-events:none}
+#plane img{display:block;width:100%;height:100%}
+.box{position:absolute;background:rgba(255,215,47,.34);box-shadow:0 0 0 1px #e6a51aab}
+.box.area{background:transparent;box-shadow:0 0 0 2px #ffc236,0 0 0 3px #523510}
+#plane.hide .box{display:none}
+#legend{color:var(--muted);font-size:.85rem}
+#caption{font-size:.92rem;max-height:7rem;overflow:auto;background:#ebece4;padding:.52rem .7rem;border-left:3px solid #b8bca9}
+#caption:empty{display:none}
+aside.big{position:fixed;inset:0;background:var(--sand);z-index:5;padding:.8rem}
+aside.big #glass{height:auto;flex:1;min-height:130px}
+body:has(.big){overflow:hidden}
+.intro{margin:.5rem 0 .75rem}
+.baseline{padding:.8rem 1rem;margin-bottom:.75rem;border:1px solid var(--line);border-radius:9px}
+.baseline>p{margin:.3rem 0;font-size:.95rem}
+.proposal{border:1px solid var(--line);background:#fff;border-radius:10px;padding:.8rem 1rem;margin-bottom:.7rem}
+.proposal.active{border-color:var(--green);box-shadow:0 0 0 1px var(--green)}
+.letter{display:inline-grid;place-items:center;background:var(--green);color:white;border-radius:5px;width:1.85rem;height:1.85rem;font-weight:700}
+.proposal button{font-size:.86rem}
+.claim{margin:.55rem 0;font-weight:550}
+blockquote{font-family:Georgia,serif;line-height:1.5;overflow-wrap:anywhere;padding:.5rem .68rem;background:#f8f6ee;border-left:3px solid #dfb753;margin:.45rem 0;white-space:pre-wrap}
+mark{color:#2e2b21;background:#ffea9d}
+.source{font-size:.89rem;overflow-wrap:anywhere;margin:.68rem 0}
+.source blockquote{font-family:inherit}
+.grade{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;font-size:.86rem;margin-top:.7rem}
+.grade select{flex:1;min-width:0;max-width:100%;font-weight:500}
+.grade select.filled{background:#e4f0e9;border-color:#76a694}
+#save{position:sticky;bottom:0;padding:.65rem 0 .8rem;background:var(--sand);border-top:1px solid var(--line)}
+.choices{margin:.45rem 0}
+.choices label{cursor:pointer;position:relative;border:1px solid var(--line);padding:.38rem .64rem;border-radius:6px;background:white;font-size:.9rem;font-weight:550}
+.choices input,.sr{position:absolute;width:1px;height:1px;opacity:0}
+#save button{font-size:.87rem}
+#notice{color:#854605;font-size:.85rem}
+footer{padding:.75rem 1.15rem 1.25rem;border-top:1px solid var(--line)}
+[hidden]{display:none!important}
+@media(max-width:940px){main{grid-template-columns:1fr;padding:.8rem}aside{position:static}#glass{height:48vh;min-height:260px}#save{position:static}.bar{padding:.65rem}.brand{font-size:1.15rem}.bar .spacer{display:none}.proposal{padding:.75rem}.grade{display:grid;grid-template-columns:1fr}.row{gap:.35rem}}
+@media(max-height:700px){aside:not(.big){position:static}#save{position:static}}
+
+#emptyImage{min-height:180px;display:grid;place-items:center;text-align:center;padding:1rem;background:#ebece4;border-radius:8px;color:var(--muted)}
+.modebar{padding:.44rem 1.15rem;border-bottom:1px solid var(--line);background:#fff;font-size:.90rem}
+.modebar button{font-size:.85rem}
+#modeNote{flex:1;min-width:12rem}
+.offer-head{display:flex;align-items:flex-start;gap:.45rem;flex-wrap:wrap}
+.offer-head h2{flex:1;min-width:9rem;overflow-wrap:anywhere}
+.offer-head .letter{width:1.55rem;height:1.55rem;font-size:.8rem}
+#moreOffers{border:1px solid var(--line);border-radius:8px;padding:.65rem;margin-bottom:.7rem}
+#moreOffers .proposal:last-child{margin-bottom:0}
+#directSources .source{margin:.5rem 0}
+#directSources p{font-size:.92rem;white-space:pre-wrap}
+.reason{margin:.45rem 0;color:var(--green);font-size:.88rem}
+.reason ul{margin:.25rem 0;padding-left:1.15rem}
+.grade{margin-top:.55rem}
+#progress{white-space:nowrap}
+.empty{padding:.7rem;background:#ebece4;border-radius:6px;margin:.45rem 0 .7rem}
+</style>
+</head>
+<body>
+<header class="bar">
+<div class="brand">Suchhinweise prüfen</div>
+<button id="prev" aria-label="Vorherige Frage">←</button><select id="jump" aria-label="Frage auswählen"></select><button id="next" aria-label="Nächste Frage">→</button>
+<span class="spacer"></span><div id="progress" aria-live="polite"></div>
+<label class="button">Laden<input id="import" class="sr" type="file" accept=".json,application/json"></label>
+<button id="export" class="primary" disabled>JSON exportieren</button>
+</header>
+<div class="row modebar" aria-label="Ansicht">
+<button id="blind" aria-pressed="true">Blindprüfung</button><button id="search" aria-pressed="false">Suche</button>
+<span id="modeNote" class="help"></span>
+</div>
+<main>
+<aside id="viewer" aria-label="Bildbetrachter">
+<div id="tabs" class="row"></div>
+<div id="emptyImage" hidden>Zu dieser Frage gibt es in der Datei derzeit keine eingebetteten Bilder.</div>
+<div id="glass" tabindex="0" role="group" aria-label="Bild verschieben mit Maus oder Pfeiltasten, zoomen mit Plus und Minus">
+<div id="plane"><img id="image" alt=""><div id="overlay"></div></div>
+</div>
+<div class="tools" id="imageTools">
+<button id="minus" aria-label="Verkleinern">−</button><button id="plus" aria-label="Vergrößern">+</button>
+<button id="fit">Ganzes Bild</button><button id="focus">Ausschnitt</button>
+<button id="toggle" aria-pressed="true">Markierung</button>
+<span class="spacer"></span><button id="expand">Großansicht</button>
+</div>
+<div id="legend"></div>
+<p id="caption"></p>
+</aside>
+
+<section id="study">
+<div class="kicker" id="question"></div>
+<h1 id="subject" tabindex="-1"></h1>
+<p class="intro help">Welchen Beitrag leistet jeder Hinweis zur Frage? Prüfen Sie die Fundstelle, die Beschreibung und verfügbare Bilder.</p>
+<details class="baseline" id="direct"><summary>Direkte Beschreibungen zur Frage</summary><div id="directSources"></div></details>
+<div id="resultsLabel" class="help"></div>
+<div id="proposals"></div>
+<details id="moreOffers" hidden><summary id="moreLabel"></summary><div id="additional"></div></details>
+<div id="save">
+<div class="row"><button id="reset">Bewertungen dieser Frage löschen</button><span class="spacer"></span><button class="primary" id="forward">Weiter →</button></div>
+<div id="notice" role="status"></div>
+</div>
+</section>
+</main>
+<footer class="help">Bewerten Sie jeden Hinweis einzeln und freiwillig. Änderungen bleiben im Arbeitsspeicher. Vor dem Schließen JSON exportieren. Mit „Laden“ können Sie die Prüfung fortsetzen. Quellenlinks öffnen die lokale Werkbank, sofern sie erreichbar ist.</footer>
+<noscript>Bitte JavaScript für diese lokale Datei aktivieren.</noscript>
+<script id="data" type="application/json">__PACKET__</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const {binding,cards,images}=JSON.parse($('data').textContent);
+const ratings={'':'Offen','C':'C · Ergänzender Kontext','K':'K · Bestätigung','N':'N · Neue Tatsache','U':'U · Ohne Bezug','D':'D · Wiederholung','I':'I · Belege reichen nicht aus'};
+const allOffers=cards.flatMap(c=>c.offers);
+const offerIds=new Set(allOffers.map(o=>o.id));
+let i=0, answers=new Map(), dirty=false, revealed=false, searchMode=false;
+let current=null, active, views=[], zoom=1, x=0, y=0, drag;
+const el=(tag,txt,cls)=>{const a=document.createElement(tag);if(txt!==undefined)a.textContent=txt;if(cls)a.className=cls;return a};
+const button=(txt,fn)=>{const b=el('button',txt);b.onclick=fn;return b};
+const glass=$('glass'),plane=$('plane');
+function clamp(n,lo,hi){return Math.max(lo,Math.min(hi,n))}
+function paint(){
+ if(!current)return;
+ const W=glass.clientWidth,H=glass.clientHeight,w=current.width*zoom,h=current.height*zoom;
+ x=w<=W?(W-w)/2:clamp(x,W-w,0);
+ y=h<=H?(H-h)/2:clamp(y,H-h,0);
+ plane.style.transform='translate('+x+'px,'+y+'px) scale('+zoom+')';
+}
+function full(){return Math.min(glass.clientWidth/current.width,glass.clientHeight/current.height)}
+function locate(detail){
+ let [a,b,w,h]=[0,0,1,1];
+ const boxes=current.marks;
+ if(detail && current.focus){[a,b,w,h]=current.focus}
+ else if(detail && boxes.length){
+   a=Math.min(...boxes.map(m=>m[0]));b=Math.min(...boxes.map(m=>m[1]));
+   w=Math.max(...boxes.map(m=>m[0]+m[2]))-a;h=Math.max(...boxes.map(m=>m[1]+m[3]))-b;
+ }else detail=false;
+ const W=glass.clientWidth,H=glass.clientHeight;
+ zoom=detail?clamp(.88*Math.min(W/(w*current.width),H/(h*current.height)),full(),Math.max(1.8,full())):full();
+ x=W/2-(a+w/2)*current.width*zoom;y=H/2-(b+h/2)*current.height*zoom;paint();
+}
+function magnify(factor,cx=glass.clientWidth/2,cy=glass.clientHeight/2){
+ const z=clamp(zoom*factor,full(),Math.max(4,full()*6));
+ x=cx-(cx-x)*z/zoom;y=cy-(cy-y)*z/zoom;zoom=z;paint();
+}
+function display(n){
+ active=n;current=views[n];drag=null;
+ $('emptyImage').hidden=!!current;$('glass').hidden=!current;$('imageTools').hidden=!current;
+ if(!current){
+   $('legend').textContent='';$('caption').textContent='';$('image').removeAttribute('src');return;
+ }
+ plane.style.width=current.width+'px';plane.style.height=current.height+'px';
+ $('image').alt=current.title;$('image').src='data:image/jpeg;base64,'+images[current.asset];
+ $('legend').textContent=current.title+' · '+current.note;
+ $('caption').textContent=current.caption;
+ $('overlay').replaceChildren();
+ for(const [a,b,w,h] of current.marks){
+   const box=el('div',undefined,'box'+(current.focus?' area':''));
+   Object.assign(box.style,{left:100*a+'%',top:100*b+'%',width:100*w+'%',height:100*h+'%'});
+   $('overlay').append(box);
+ }
+ plane.classList.remove('hide');$('toggle').setAttribute('aria-pressed','true');
+ $('toggle').hidden=!current.marks.length;
+ $('focus').hidden=!(current.focus||current.marks.length);
+ $('fit').textContent=current.leaf?'Ganze Seite':'Ganzes Bild';
+ $('focus').textContent=current.focus?'Bildausschnitt':'Zitat zeigen';
+ [...$('tabs').children].forEach((b,j)=>b.setAttribute('aria-pressed',j===n));
+ document.querySelectorAll('.proposal').forEach(b=>b.classList.toggle('active',b.dataset.view===String(n)));
+ locate(true);
+}
+$('image').onerror=()=>{$('legend').textContent='Bild konnte nicht geladen werden. Bitte Originalquelle prüfen.'};
+$('minus').onclick=()=>magnify(1/1.45);$('plus').onclick=()=>magnify(1.45);
+$('fit').onclick=()=>locate(false);$('focus').onclick=()=>locate(true);
+$('toggle').onclick=()=>{$('toggle').setAttribute('aria-pressed',!plane.classList.toggle('hide'))};
+function expand(){
+ const big=$('viewer').classList.toggle('big');
+ $('expand').textContent=big?'Schließen · Esc':'Großansicht';
+ for(const part of document.querySelectorAll('header,.modebar,#study,footer'))part.inert=big;
+ locate(true);$('expand').focus({preventScroll:true});
+}
+$('expand').onclick=expand;
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('viewer').classList.contains('big'))expand()});
+glass.onpointerdown=e=>{if(!current)return;glass.setPointerCapture(e.pointerId);drag=[e.pointerId,e.clientX-x,e.clientY-y]};
+glass.onpointermove=e=>{if(drag&&drag[0]===e.pointerId){x=e.clientX-drag[1];y=e.clientY-drag[2];paint()}};
+glass.onpointerup=glass.onpointercancel=()=>{drag=null};
+glass.ondblclick=e=>{if(!current)return;const r=glass.getBoundingClientRect();magnify(1.8,e.clientX-r.left,e.clientY-r.top)};
+glass.onkeydown=e=>{
+ if(!current)return;
+ if(e.key==='+'||e.key==='=')magnify(1.4);
+ else if(e.key==='-')magnify(1/1.4);
+ else if(e.key==='ArrowRight')x-=80;
+ else if(e.key==='ArrowLeft')x+=80;
+ else if(e.key==='ArrowDown')y-=80;
+ else if(e.key==='ArrowUp')y+=80;
+ else return;
+ e.preventDefault();paint();
+};
+window.addEventListener('resize',()=>{if(current)locate(true)});
+
+function localLink(title,url){
+ try{
+   const parsed=new URL(url);
+   if(['http:','https:'].includes(parsed.protocol)&&['localhost','127.0.0.1','[::1]'].includes(parsed.hostname)&&!parsed.username&&!parsed.password){
+     const a=el('a',title+' ↗');a.href=parsed.href;a.target='_blank';a.rel='noopener noreferrer';return a;
+   }
+ }catch{}
+ return el('span',title);
+}
+function excerpt(offer){
+ const block=el('blockquote'),p=offer.text.indexOf(offer.quote);
+ if(offer.quote&&p>=0)block.append(offer.text.slice(0,p),el('mark',offer.quote),offer.text.slice(p+offer.quote.length));
+ else block.textContent=offer.text;
+ return block;
+}
+function hasImage(view){
+ return view&&Object.hasOwn(images,view.asset)&&!!images[view.asset];
+}
+function proposal(offer,idx){
+ const section=el('section',undefined,'proposal');
+ section.dataset.offer=offer.id;
+ const head=el('div',undefined,'offer-head');
+ const letter=String.fromCharCode(65+idx);
+ const b=el('small','Hinweis '+letter);
+ head.append(b,el('h2',offer.title));
+ if(hasImage(offer.view)){
+   head.append(button('Bildbeleg ansehen',()=>{
+     const n=views.indexOf(offer.view);
+     if(n>=0)display(n);
+     if(matchMedia('(max-width:940px),(max-height:700px)').matches)$('viewer').scrollIntoView({block:'start'});
+   }));
+ }else head.append(el('small','Kein Bildbeleg eingebettet'));
+ section.append(head);
+ if(searchMode&&offer.reasons.length){
+   const reason=el('div','Suchsignale','reason'),list=el('ul');
+   offer.reasons.forEach(r=>list.append(el('li',r)));
+   reason.append(list);section.append(reason);
+ }
+ const source=el('div',undefined,'source');
+ source.append(localLink('Originalquelle öffnen',offer.url));
+ if(offer.term)source.append(el('p','Suchbegriff · '+offer.term));
+ if(offer.anchor)source.append(el('p','Anker · „'+offer.anchor+'“'));
+ source.append(excerpt(offer));section.append(source);
+ const grade=el('label','Einschätzung','grade'),sel=el('select');
+ for(const [k,v] of Object.entries(ratings))sel.add(new Option(v,k));
+ sel.value=answers.get(offer.id)||'';
+ sel.classList.toggle('filled',!!sel.value);
+ sel.onchange=()=>{
+   if(sel.value)answers.set(offer.id,sel.value);else answers.delete(offer.id);
+   sel.classList.toggle('filled',!!sel.value);dirty=true;update();
+ };
+ grade.append(sel);section.append(grade);return section;
+}
+function update(){
+ $('progress').replaceChildren(el('span'),answers.size+' / '+allOffers.length+' bewertet');
+ $('progress').classList.toggle('done',!dirty);
+ $('export').disabled=false;
+ $('notice').textContent=dirty?'Noch nicht exportiert. Vor dem Schließen JSON sichern.':'';
+ $('modeNote').textContent=searchMode?'Priorisierte Hinweise sind zuerst sichtbar. Weitere Hinweise können Sie aufklappen.':
+   revealed?'Priorisierung wurde bereits offengelegt. Hinweise sind wieder in Prüf-Reihenfolge.':'Alle Hinweise in Prüf-Reihenfolge. Die Priorisierung bleibt verborgen.';
+ cards.forEach((c,j)=>{
+   const count=c.offers.filter(o=>answers.has(o.id)).length;
+   $('jump').options[j].text='Frage '+(j+1)+' / '+cards.length+(count?' · '+count+' bewertet':'');
+ });
+ $('reset').disabled=!cards[i].offers.some(o=>answers.has(o.id));
+}
+function groups(card){
+ if(!searchMode)return {main:card.offers,more:[]};
+ const ordered=[...card.offers].sort((a,b)=>a.rank-b.rank);
+ return {main:ordered.filter(o=>o.priority),more:ordered.filter(o=>!o.priority)};
+}
+function updateViews(preferred=null){
+ const c=cards[i],{main,more}=groups(c);
+ const shown=$('moreOffers').open?main.concat(more):main;
+ views=c.views.filter(hasImage).concat(shown.map(o=>o.view).filter(hasImage));
+ const tabs=c.views.filter(hasImage).map((v,j)=>button(v.title,()=>display(j)));
+ let n=tabs.length;
+ for(const o of shown){
+   if(!hasImage(o.view))continue;
+   const index=n++;
+   tabs.push(button('Hinweis '+String.fromCharCode(65+c.offers.indexOf(o)),()=>display(index)));
+ }
+ $('tabs').replaceChildren(...tabs);
+ document.querySelectorAll('.proposal').forEach(div=>{
+   const offer=c.offers.find(o=>String(o.id)===div.dataset.offer);
+   div.dataset.view=String(views.indexOf(offer.view));
+ });
+ const next=views.indexOf(preferred);
+ display(views.length?(next<0?0:next):-1);
+}
+function show(index){
+ i=index;const c=cards[i];
+ $('subject').textContent=c.subject;
+ $('question').textContent='Frage '+(i+1)+' von '+cards.length;
+ $('jump').value=String(i);
+ $('direct').open=false;
+ $('directSources').replaceChildren(...c.direct.map(d=>{
+   const div=el('div',undefined,'source');
+   div.append(localLink(d.title,d.url),el('p',d.text));return div;
+ }));
+ if(!c.direct.length)$('directSources').append(el('p','Keine direkten Beschreibungen in dieser Prüfdatei.','help'));
+ $('prev').disabled=i===0;$('next').disabled=i===cards.length-1;
+ $('forward').textContent=i===cards.length-1?'JSON exportieren':'Weiter →';
+ $('blind').setAttribute('aria-pressed',String(!searchMode));$('search').setAttribute('aria-pressed',String(searchMode));
+ const {main,more}=groups(c);
+ $('resultsLabel').textContent=searchMode?'Priorisierte Suchhinweise':'Hinweise zur Prüfung';
+ $('proposals').replaceChildren(...main.map(o=>proposal(o,c.offers.indexOf(o))));
+ if(!main.length)$('proposals').append(el('p',!c.offers.length?'Keine Suchhinweise zu dieser Frage in der Prüfdatei.':'Keine priorisierten Suchhinweise.','empty'));
+ $('moreOffers').hidden=!more.length;$('moreOffers').open=false;
+ $('moreLabel').textContent='Weitere Hinweise ('+more.length+')';
+ $('additional').replaceChildren(...more.map(o=>proposal(o,c.offers.indexOf(o))));
+ updateViews();update();window.scrollTo(0,0);
+}
+$('moreOffers').ontoggle=()=>{if(searchMode)updateViews(current)};
+$('blind').onclick=()=>{if(searchMode){searchMode=false;show(i)}};
+$('search').onclick=()=>{
+ if(searchMode)return;
+ if(!revealed&&!confirm('In der Suche sehen Sie die Priorisierung und ihre Gründe. Die Blindprüfung gilt danach als offengelegt. Möchten Sie die Priorisierung ansehen?'))return;
+ if(!revealed){revealed=true;dirty=true}
+ searchMode=true;show(i);
+};
+cards.forEach((c,j)=>$('jump').add(new Option(String(j+1),String(j))));
+$('jump').onchange=e=>show(Number(e.target.value));
+$('prev').onclick=()=>show(i-1);$('next').onclick=()=>show(i+1);
+$('forward').onclick=()=>{if(i+1<cards.length)show(i+1);else download()};
+$('reset').onclick=()=>{
+ if(!confirm('Alle Bewertungen dieser Frage löschen?'))return;
+ cards[i].offers.forEach(o=>answers.delete(o.id));dirty=true;show(i);
+};
+function download(){
+ const data={version:1,binding,revealed,answers:allOffers.flatMap(o=>answers.has(o.id)?[{id:o.id,rating:answers.get(o.id)}]:[])};
+ const file=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+ const a=el('a');a.href=URL.createObjectURL(file);a.download='archiv-suchhinweise-bewertungen.json';
+ document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+ dirty=false;update();$('notice').textContent='Export gestartet. Bitte Datei im Downloadordner prüfen.';
+}
+$('export').onclick=download;
+function restore(obj){
+ if(!obj||obj.version!==1||obj.binding!==binding||typeof obj.revealed!=='boolean'||!Array.isArray(obj.answers))throw Error();
+ const next=new Map();
+ for(const a of obj.answers){
+   if(!a||!offerIds.has(a.id)||next.has(a.id)||Object.keys(a).some(k=>!['id','rating'].includes(k))||
+      typeof a.rating!=='string'||!a.rating||!Object.hasOwn(ratings,a.rating))throw Error();
+   next.set(a.id,a.rating);
+ }
+ return next;
+}
+$('import').onchange=async e=>{
+ const file=e.target.files[0];e.target.value='';if(!file)return;
+ try{
+   if(file.size>100000)throw Error();
+   const obj=JSON.parse(await file.text()),next=restore(obj);
+   if((answers.size||dirty)&&!confirm('Aktuelle Bewertungen durch die geladene Datei ersetzen?'))return;
+   dirty=revealed&&!obj.revealed;
+   revealed=revealed||obj.revealed;answers=next;searchMode=false;show(0);
+   $('notice').textContent=answers.size+' Bewertungen geladen.'+(dirty?' Offenlegung in dieser Sitzung bitte erneut exportieren.':'');
+ }catch{$('notice').textContent='Die Datei passt nicht zu dieser Prüfung. Bisherige Angaben bleiben erhalten.'}
+};
+window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
+show(0);
+</script>
+</body>
+</html>

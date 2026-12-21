@@ -3,9 +3,12 @@
   <div>
     <small>{{ hit.unit_label|default:hit.unit }}{% if hit.page %} · Blatt {{ hit.page }}{% endif %}{% if hit.score != None %} · Kosinus {{ hit.score|floatformat:3 }}{% endif %}</small>
     <h3><a href="{{ hit.url }}">{{ hit.title }}</a></h3>
+    {% if hit.reason %}<p>{{ hit.reason }}</p>{% endif %}
+    {% if hit.context_url %}<p><a href="{{ hit.context_url }}">{{ hit.context_reason }}</a></p>{% endif %}
     {% if hit.payload.image_role == 'photo-crop' %}<p>Gesamtfoto zum Bildausschnitt</p>
     {% elif hit.payload.projection == 'dinov3-pilot' and hit.payload.image_role != 'photo' %}<p>Seitenansicht zum Bildausschnitt</p>{% endif %}
     <a href="{{ hit.similar }}">Ähnliche Bilder</a>
+    {% if hit.payload.projection == 'dinov3-batch' %} · <a href="{{ hit.similar }}&amp;method=Kombiniert">Kombiniert suchen</a>{% endif %}
     {% if hit.key %} · <a href="{% url 'intake' %}?item={{ hit.key|urlencode:'' }}">In der Werkbank öffnen</a>{% endif %}
     {% if hit.original %} · <a href="{{ hit.original }}">Zum Beleg</a>{% endif %}
     {% if hit.review %}<p><strong>{{ hit.review }}</strong></p>{% endif %}

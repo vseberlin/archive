@@ -542,6 +542,113 @@ candidates. Both the photograph and the WF-Sender crops must have vectors in the
 selected space. Set the limit to a positive integer and restart the local workbench
 after changing either setting.
 
+### Archive-wide visual search
+
+Open an indexed image in Recherche or use **+ Bilder** in the photo study.
+Choose a collection or leave all collections selected. **Kombiniert** keeps
+the original image fixed. DINOv3 and OpenCLIP use separate pgvector HNSW
+indexes to shortlist archive-wide candidates by cosine distance. SIFT searches the retained local
+features independently. Its shortlist needs no global similarity score.
+All three methods use the same checked image and crop links for display.
+
+The combined list sums reciprocal ranks with a constant of 20, taking at
+most 20 candidates per method. Up to five pairs get a live geometry check.
+Two places are reserved for the strongest SIFT results and the remaining
+places go to the highest combined ranks. Exact mutual descriptor matches
+feed deterministic RANSAC with a 12-point minimum. Supported pairs appear
+first. A missing check is inconclusive. The separate newspaper comparison
+keeps its existing pair reviews and shows saved geometry where available.
+
+Matching descriptive text adds at most 0.006 to a combined rank score. This
+requires two distinctive words or a shared full name with a dated Archiv WF
+directory lead. Eligible text comes from a current TFA record, a single
+WF-Sender caption candidate for the crop or the exact TRAFO page. A caption
+proposal, page mention or directory entry still needs human review. These
+links do not start a follow-up search or save an attribution.
+
+On 21 December, 75,513 views per method had matching source bindings for
+OpenCLIP and SIFT across 14 collections. Other views can still have DINOv3.
+PostgreSQL 17 with pgvector 0.8.0 has separate partial cosine indexes for
+384-dimensional DINOv3 and 512-dimensional OpenCLIP. The indexed expression
+and predicate pin both model and dimension. Candidate discovery is approximate.
+The query then checks source revisions and removes duplicates. It retries
+with exact search if the shortlist yields too few displayable results.
+Collection filters, requests over 20 and the specialist newspaper comparison
+use exact vector search throughout. OCR remains in the German full-text GIN
+index on `to_tsvector('german', search_text)`.
+
+After rebuilding the PostgreSQL projection, run `manage workbench_hnsw`
+through the same guarded workbench command as `manage workbench_import`.
+Run it between imports. Readers can continue during construction. The command
+builds one index at a time, verifies both definitions and updates planner
+statistics. PostgreSQL maintains these indexes during subsequent imports.
+Use `EXPLAIN` to check for `record_hnsw_dinov3_384` and
+`record_hnsw_openclip_512` on archive-wide searches. A scan on
+`record_vector_space` alone means the graph is unused. The build uses
+`m=16` and `ef_construction=128`. Search breadth is transaction-local,
+400 for DINOv3 and 600 for OpenCLIP.
+
+On 21 December 2026 a local check used one seed per collection, including
+a known TFA and WF-Sender pair. At breadth 400 OpenCLIP missed one fifth-place
+neighbor. After widening its search, both methods returned all 280 expected
+top-20 entries and all 14 first results in their respective display lists.
+This tuning sample measures agreement with exact retrieval. Historical
+relevance still needs review. Median retrieval time including binding checks
+fell from 326 to 148 ms for DINOv3 and from 2,265 to 284 ms for OpenCLIP.
+Exact queries ran first in this single pass, so cache warming can affect the
+timings. Image rendering, SIFT and geometry are separate costs.
+
+The photo and WF-Sender SIFT caches are reused. The third cache is
+`cache/archive-sift-signatures.npz` in the private pilot root. To rebuild
+it in the configured Django environment, use the existing guarded
+`tools/workbench-sift.py` entry point with `--build-archive`. This reads
+retained NPZ members, checks hashes and counts, then atomically replaces the
+cache. A changed import or cache file triggers revalidation.
+
+#### Faster independent SIFT search
+
+After all three signature files are current, run `manage workbench_sift_cache`
+through the same guarded command as `manage workbench_import`. It reads one
+consistent PostgreSQL snapshot, checks all three gallery fingerprints and
+atomically publishes `cache/sift-gallery-rows.json` with private permissions.
+On the next process start, the first lookup can read these rows directly.
+Import timestamps must match and every gallery still passes the original
+signature checks. Missing, damaged or stale rows fall back to PostgreSQL.
+Search never writes the cache.
+
+The optional CPython module `_sift_scan` scans the same 128-bit signatures
+in four independent ranges of views. Both probes per band, the 37-bit
+Hamming cutoff, minimum distance per feature and view, and vote order stay
+the same. The NumPy implementation handles missing builds, large batches
+and requests with progress callbacks. Geometry still uses the original
+arrays. Neither implementation uses a DINOv3 or CLIP shortlist.
+
+For a fresh local checkout, build once with the pilot Python headers and
+system compiler. Run from the checkout on the qualified workstation with
+the existing private cache directory. Restart the manual workbench after
+building. The Python ABI-specific binary stays local.
+
+```sh
+sudo -n /usr/local/libexec/iss-archive-job-guard launch --cwd "$PWD" -- /bin/bash -ec '
+  umask 077
+  pilot=/home/vladimir/archive-local/research-pilot
+  export TMPDIR="$pilot/cache" PYTHONDONTWRITEBYTECODE=1
+  py="$pilot/.venv/bin/python"
+  src=src/archive_research/_sift_scan
+  suffix=$("$py" -c "import sysconfig;print(sysconfig.get_config_var(\"EXT_SUFFIX\"))")
+  inc=$("$py" -c "import sysconfig;print(sysconfig.get_path(\"include\"))")
+  test ! -e "$src$suffix"
+  cc -std=c11 -O3 -fPIC -pipe -Wall -Wextra -Werror -shared -I"$inc" "$src.c" -o "$src$suffix"
+  PYTHONPATH="$PWD/src" "$py" -c "from archive_research import _sift_scan"
+'
+```
+
+In the 21 December local check, three searches (TFA, WF-Sender and TRAFO)
+gave byte-identical score arrays across all 75,523 indexed views. All 30
+known pairs retained their recorded SIFT ranks through the top-50 cutoff
+in both directions. The scanner changes lookup time only. Full search also
+includes loading, checking source links, geometry and rendering.
+
 For integration tests, use a disposable PostgreSQL instance with a test-only
 project and machine configuration. Create a fresh database named
 `archive_workbench_test_…` on its local socket, distinct from the project

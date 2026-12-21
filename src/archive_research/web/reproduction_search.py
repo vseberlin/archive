@@ -21,6 +21,7 @@ from .workbench import _media_url, _url, shell_context
 
 # Both methods have a fixed budget. Their scores never share a scale.
 DEPTH = 10
+CHECKS = 5
 _LOCK = Lock()
 
 
@@ -33,12 +34,11 @@ def _imports():
     return stamps
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
 def _index(reverse, path, stamp, imports):
-    """Retain at most one validated gallery. A refresh or file change evicts it."""
-    from archive_research import sift_retrieval as sift
-    rows = sift.photo_gallery() if reverse else sift.gallery()
-    return rows, sift.load_index(rows, path)
+    """Share both validated galleries with archive search, keyed by file and import."""
+    from .sift_bindings import load_gallery
+    return load_gallery('tfa' if reverse else 'wf-sender', path, imports)
 
 
 def _sift(key, reverse, imports):
@@ -48,7 +48,7 @@ def _sift(key, reverse, imports):
         return seed, []
     path = plain_file(sift.cache_path(settings.PILOT_ROOT, reverse))
     rows, index = _index(reverse, path, _stat_stamp(path.stat()), imports)
-    scores = sift.rank(index, [arrays[1]], workers=2)[0]
+    scores = sift.rank(index, [arrays[1]], workers=sift.LIVE_WORKERS)[0]
     return seed, [row for row, _ in sift.candidates(scores, rows, DEPTH)]
 
 
@@ -139,6 +139,34 @@ def _dino_digest(view, digest):
     return view['digest']
 
 
+def _live_checks(key, reverse, seed, hits):
+    """Keep prior bound results. Check a bounded number of new pairs on demand."""
+    from archive_research import sift_geometry, sift_retrieval as sift
+
+    def arrays(view, is_crop, digest):
+        (row, data), = sift.queries([view], reverse=is_crop)
+        actual = row['raster'] if is_crop else row['source']['sha256']
+        require(actual == digest, 'Changed SIFT view')
+        return data
+
+    candidates = [hit for hit in hits if not hit['evidence']][:CHECKS]
+    if not candidates:
+        return
+    errors = (OSError, ValueError, KeyError, BadZipFile, EOFError)
+    try:
+        source = arrays(key, reverse, seed['digest'])
+    except errors:
+        return
+    for hit in candidates:
+        try:
+            target = arrays(hit['key'], not reverse, hit['digest'])
+            check = sift_geometry.verify(source, target)
+            if check['reason'] not in ('feature_limit', 'degenerate_geometry'):
+                hit['evidence'] = dict(check=check, live=True)
+        except errors:
+            continue
+
+
 def _results(key, reverse):
     imports = _imports()
     seed = _bound_views([key]).get(key)
@@ -161,7 +189,6 @@ def _results(key, reverse):
     views = _bound_views(list(dict.fromkeys(k for k, _ in dino + local)))
     dino = [(k, _dino_digest(views.get(k), digest)) for k, digest in dino]
     hits = _merge(dino, local, reverse)
-    require(imports == _imports(), 'Import changed during query')
     pairs = reproduction_evidence.saved_pairs()
     for hit in hits:
         other = hit['key']
@@ -173,6 +200,9 @@ def _results(key, reverse):
             pairs, photo, crop, master['digest'], raster['digest'], reverse=reverse)
         hit.update(view, compare=_url('workbench_compare', photo=photo, crop=crop,
                                        photo_revision=master.get('revision'), crop_revision=raster.get('revision')))
+    if local:
+        _live_checks(key, reverse, seed, hits)
+    require(imports == _imports(), 'Import changed during query')
     return dict(seed=seed, hits=hits, reverse=reverse, missing=missing)
 
 

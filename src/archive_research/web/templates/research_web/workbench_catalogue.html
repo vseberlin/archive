@@ -77,6 +77,7 @@
                 <strong>{{ row.title|default:row.inventory|default:row.unit_name }}</strong>
                 {% if row.snippet %}<small>{{ row.snippet }}</small>{% endif %}
                 <div class="wb-sources">
+                  <a href="{{ row.object_url }}">Im Archiv recherchieren</a>
                   {% for pdf in row.documents %}
                     <a href="{{ pdf.url }}" title="{{ pdf.name }}" aria-label="{{ row.inventory|default:row.title }} · {{ pdf.name }}">PDF{% if row.documents|length > 1 %} {{ forloop.counter }}{% endif %} öffnen</a>
                   {% endfor %}
@@ -87,7 +88,6 @@
                 <details>
                   <summary>Quellen und Dateien ({{ row.filenames|length }})</summary>
                   {% for file in row.filenames %}<small class="wb-mono">{{ file }}</small>{% endfor %}
-                  <a href="{{ row.object_url }}">Indexeintrag öffnen</a>
                 </details>
                 {% if row.previews %}{{ row.previews|json_script }}{% endif %}
               </div>

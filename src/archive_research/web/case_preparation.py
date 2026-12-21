@@ -108,8 +108,28 @@ def _forms(phrase, role):
     return '"' + phrase + '"', _literal(phrase), [phrase]
 
 
-def _hits(phrase, store, seen, role='', seed=None):
+def _focused_match(text, pattern, anchor):
+    """Keep the original wording near the new code, including on repeated pages."""
+    original = _literal(anchor)
+    for candidate in pattern.finditer(text):
+        left, right = max(0, candidate.start()-140), candidate.end()+140
+        for clue in original.finditer(text, left, min(len(text), right+1)):
+            if clue.end() > right:
+                continue
+            if clue.end() <= candidate.start():
+                gap = text[clue.end():candidate.start()]
+            elif candidate.end() <= clue.start():
+                gap = text[candidate.end():clue.start()]
+            else:
+                continue
+            if not re.search(r'[.!?]\s', gap):
+                return candidate
+
+
+def _hits(phrase, store, seen, role='', seed=None, *, anchor=''):
     query, pattern, forms = _forms(phrase, role)
+    if anchor:
+        query = f'"{anchor}" "{phrase}"'
     corrected = {}
     if store:
         for form in forms:
@@ -129,7 +149,10 @@ def _hits(phrase, store, seen, role='', seed=None):
         if leaf in seen or not (hit := _current(row, store)):
             continue
         text = ' '.join(hit['text'].split())
-        match = (_literal(phrase).search(text) if query == phrase else None) or pattern.search(text)
+        if anchor:
+            match = _focused_match(text, pattern, anchor)
+        else:
+            match = (_literal(phrase).search(text) if query == phrase else None) or pattern.search(text)
         if not match:
             continue
         # Show the spelling on the current page, never a reconstructed citation.
@@ -153,6 +176,8 @@ def _hits(phrase, store, seen, role='', seed=None):
                 score = (min(3,len(context))*.1,False)
         if normalized(spelling) != normalized(phrase):
             reasons.append(('Wortanfang' if len(forms)==1 else 'Schreibweise')+' · '+spelling)
+        if anchor:
+            reasons.insert(0, 'Ausgangsspur und Kennung gemeinsam · '+anchor+' · '+spelling)
         hit.update(rank=score, reasons=reasons)
         if leaf not in hits or score > hits[leaf]['rank']:
             hits[leaf] = hit
@@ -252,17 +277,18 @@ def _branch(groups, used):
         return max(candidates,key=lambda pair: (pair[1].get('rank',(0,False)),len(pair[0].replace(' ',''))))
 
 
-def _search(phrase, role, seen, store, warnings, seed=None):
+def _search(phrase, role, seen, store, warnings, seed=None, *, anchor=''):
     hits = []
     incomplete = False
     try:
         with transaction.atomic(using='workbench'):
-            hits = _hits(phrase, store, seen, role, seed)
+            hits = _hits(phrase, store, seen, role, seed, anchor=anchor)
     except (DatabaseError, OSError, ValueError, KeyError, TypeError):
         incomplete = True
         warnings.append(f'Suche nach „{phrase}“ unvollständig.')
+    query = f'"{anchor}" "{phrase}"' if anchor else _forms(phrase,role)[0]
     return dict(phrase=phrase, role=role, hits=hits, incomplete=incomplete,
-                url=_url('archive_research', q=_forms(phrase,role)[0]))
+                url=_url('archive_research', q=query), anchor=anchor)
 
 
 def _choose(groups, seen, purpose):
@@ -376,6 +402,10 @@ def prepare(case, item, upload=None, note='', purpose='compare'):
     follow = _branch(groups, known)
     if follow:
         code, origin = follow
-        yield 'Einmalige Folgesuche · ' + code
-        case['follow'] = dict(_search(code, 'Kennung im Texttreffer', seen, store, warnings, seed), origin=origin)
+        anchor = origin['matched']
+        if len(anchor) + len(code) + 5 > 160 or '"' in anchor:
+            return
+        yield 'Einmalige Folgesuche · ' + anchor + ' + ' + code
+        case['follow'] = dict(_search(code, 'Kennung im Texttreffer', seen, store, warnings, seed,
+                                      anchor=anchor), origin=origin)
         _choose([case['follow']], seen, purpose)

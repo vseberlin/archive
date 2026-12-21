@@ -52,7 +52,8 @@ class PrepareTests(SimpleTestCase):
             self.assertEqual(intake.intake(self.request(b'123456')).status_code, 413)
         self.assertEqual(intake.intake(self.request(b'')).status_code, 400)
         self.assertEqual(intake.intake(self.request(b'file', 'tfa:catalogue.objects:1')).status_code, 400)
-        with patch('archive_research.web.workbench_catalogue._units',return_value=[]):
+        with (patch('archive_research.web.workbench_catalogue._units',return_value=[]),
+              patch.object(intake.authored.Journal, 'read', return_value=b'')):
             self.assertContains(intake.intake(self.request()), 'Eigenes Foto')
         with patch.object(intake, '_process', side_effect=ValueError):
             resp = intake.intake(self.request(b'bad'))
@@ -86,7 +87,9 @@ class PrepareTests(SimpleTestCase):
             with self.assertRaises(ValueError):
                 archive_neighbors.incoming_neighbors(v)
         rows.assert_not_called()
-        archive_neighbors.incoming_neighbors([1]+[0]*383)
+        with patch.object(archive_neighbors.vector_index, 'ranked', return_value=[]) as ann:
+            archive_neighbors.incoming_neighbors([1]+[0]*383)
+        self.assertIn('vector(384)', ann.call_args.args[1])
         self.assertEqual(rows.call_args.args[2][0], archive_neighbors.BATCH_SPACE)
         self.assertIn('vector_space', rows.call_args.args[1])
 
@@ -94,12 +97,14 @@ class PrepareTests(SimpleTestCase):
     def test_follow_up_only_once_skips_input_and_repeated_pages(self, query):
         query.side_effect = [
             [hit('p1', 'GAZ 17 und TT 1'), hit('copy', 'GAZ 17 und TT 1')],
-            [hit('p1', 'TT 1'), hit('p2', 'TT 1 und TT 2', 'two')]]
+            [hit('p1', 'GAZ 17 und TT 1'), hit('p2', 'TT 1 und GAZ 17', 'two'),
+             hit('p3', 'TT 1 und TT 2', 'three'), hit('p4', 'GAZ 17. Andere Spalte TT 1', 'four')]]
         case = {}
         with (patch.object(cp.caption_review, 'configured_store', return_value=None),
               patch.object(cp.transaction, 'atomic', side_effect=lambda **kw: nullcontext())):
             list(cp.prepare(case, '', {'ocr': 'GAZ 17', 'vector': None}, 'GAZ 17'))
-        self.assertEqual([call.args[0] for call in query.call_args_list], ['"GAZ 17"', '"TT 1"'])
+        self.assertEqual([call.args[0] for call in query.call_args_list], ['"GAZ 17"', '"GAZ 17" "TT 1"'])
+        self.assertEqual(case['follow']['anchor'], 'GAZ 17')
         self.assertEqual(len(case['groups'][0]['hits']), 1)
         self.assertEqual(case['follow']['origin']['key'], 'p1')
         self.assertEqual([r['key'] for r in case['follow']['hits']], ['p2'])
@@ -206,6 +211,13 @@ class PrepareTests(SimpleTestCase):
         self.assertIsNone(cp._branch([dict(hits=[item])],{cp._identity('XX 12')}))
         item['excerpt']='XX 12 und TT 1. Neue Notiz AB 44.'
         self.assertEqual(cp._branch([dict(hits=[item])],{cp._identity('XX 12')})[0],'TT 1')
+
+    def test_follow_up_retains_the_original_clue_at_the_new_match(self):
+        pattern = cp._literal('TT 1')
+        text = 'TT 1 am Eingang. Bildtext zu Beispiel und TT 1'
+        self.assertEqual(cp._focused_match(text, pattern, 'Beispiel').start(), text.rindex('TT 1'))
+        self.assertIsNone(cp._focused_match('TT 1 ' + 'x ' * 90 + 'Beispiel', pattern, 'Beispiel'))
+        self.assertIsNone(cp._focused_match('TT 1 ' + 'x ' * 65 + '  Beispielwort', pattern, 'Beispiel'))
 
 
 @override_settings(PROJECT={'mode': 'local_review'}, MACHINE={})

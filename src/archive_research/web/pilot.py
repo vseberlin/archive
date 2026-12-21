@@ -17,7 +17,7 @@ from archive_research.workbench_inputs import CLIP_SPACE, _key
 from archive_research.workbench_dinov3_batch import BATCH_SPACE
 from . import (archive_neighbors, archive_search, authored, caption_review, case_preparation, description_leads, lead_rules, page_readings,
                photo_leads, photo_ranking, pilot_findings as findings, reproduction_search, research_assistant,
-               text_evidence, workbench_search as search)
+               text_evidence, visual_search, workbench_search as search)
 from .views import operator
 from .workbench import _media_url, _url, shell_context
 from .workbench_reviews import ReviewConflict
@@ -48,6 +48,8 @@ def _document(key, store=None):
             title += ' · ' + str(source['row'])
     item = dict(id=key, title=label(unit)+' · '+title, caption=hit['label'], kind='Text',
                 revision=row['revision_hash'], text=row['text'][:30000], href=hit.get('reading') or hit['url'])
+    if unit == 'trafo':
+        item['issue_source'] = PurePosixPath(hit.get('path') or '').stem
     if kind in page_readings.KINDS:
         try:
             page_readings.source(row)
@@ -186,6 +188,12 @@ def _reprints(key, resolve):
         rows = archive_neighbors.visual_neighbors(key, space=BATCH_SPACE, unit=spec.slug, limit=10)
         if not rows:
             missing.append(f'{spec.label} · DINOv3')
+        if record_type(key) == ('photo','catalogue.objects'):
+            extra = visual_search.newspaper(key, spec.slug, rows, missing)
+            if extra:
+                for row in extra:
+                    hits.append(dict(resolve(row['key']), reason=f"{spec.label} · {row['reason']}"))
+                continue
         for n, row in enumerate(rows, 1):
             item = resolve(row['key'])
             item.update(reason=f'{spec.label} · DINOv3 Rang {n} · ohne SIFT')
@@ -351,13 +359,25 @@ def discovery(case, method, query, unit='', offset=0, *, state=None):
     resolve = current_evidence(case)
     if method == 'Lokal':
         return _local(key, query, resolve, state)
-    if method in ('DINOv3', 'CLIP'):
-        space = BATCH_SPACE if method == 'DINOv3' else CLIP_SPACE
-        for n,row in enumerate(archive_neighbors.visual_neighbors(key, space=space, limit=20), 1):
+    if method in visual_search.METHODS:
+        require(not unit or unit in UNITS, 'Unknown collection')
+        warnings = []
+        if method in ('DINOv3', 'CLIP'):
+            space = BATCH_SPACE if method == 'DINOv3' else CLIP_SPACE
+            rows = archive_neighbors.visual_neighbors(key, space=space, unit=unit, limit=20)
+        else:
+            view = visual_search._display_rows([key]).get(key)
+            require(view and view.get('target_revision') == original['revision'], 'Changed image')
+            rows, warnings = visual_search.search(view, method, unit)
+        for n,row in enumerate(rows, 1):
             p = row['payload']
             target = (p.get('object_key') if catalogue(row['unit'])=='photo' else
                       p.get('region_key') if catalogue(row['unit'])=='issue' else None)
-            hits.append(dict(resolve(target or row['key']), reason=f'{method} · Rang {n}'))
+            hits.append(dict(resolve(target or row['key']), reason=row.get('reason') or f'{method} · Rang {n}',
+                             context_url=row.get('context_url'), context_reason=row.get('context_reason'),
+                             unit=row['unit']))
+        return dict(items=photo_leads.annotate(_visible([h for h in hits if h['id'] != key],state)),
+                    missing=missing, warnings=warnings)
     elif method == 'Abdruck':
         if not reproduction_search._LOCK.acquire(blocking=False):
             return dict(error='Bildsuche läuft bereits. Bitte gleich erneut versuchen.')
@@ -473,6 +493,7 @@ def workspace(case=None):
 @login_required
 @require_http_methods(['GET','POST'])
 def study(request, *, photo_key=None):
+    from . import research_links
     operator(request)
     if not shell_context(request)['workbench_enabled'] or not authored.enabled():
         raise Http404
@@ -513,10 +534,16 @@ def study(request, *, photo_key=None):
                         raise ReviewConflict('Changed candidate')
                     if prior.get('query'):
                         _highlight(item,prior['query'])
-                    return JsonResponse(photo_leads.annotate([item])[0])
-                return JsonResponse(discovery(case,request.GET['method'],request.GET.get('q',''),
-                                              request.GET.get('unit',''),int(request.GET.get('offset',0)),state=state))
-            return render(request, 'research_web/pilot.html', {'study':workspace(case)})
+                    annotated = photo_leads.annotate([item])
+                    research_links.study(annotated)
+                    return JsonResponse(annotated[0])
+                result = discovery(case,request.GET['method'],request.GET.get('q',''),
+                                   request.GET.get('unit',''),int(request.GET.get('offset',0)),state=state)
+                research_links.study(result.get('items', []))
+                return JsonResponse(result)
+            data = workspace(case)
+            research_links.study(data['items'])
+            return render(request, 'research_web/pilot.html', {'study':data})
     except ReviewConflict:
         return JsonResponse(dict(error='Stand oder Quelle geändert. Bitte neu laden und prüfen.'), status=409)
     except (ValueError, KeyError, TypeError, OSError, Http404):

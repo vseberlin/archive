@@ -1,0 +1,18 @@
+{% for link in links %}
+  <p><a href="{{ link.url }}">{{ link.title }}</a></p>
+  {% if link.scan %}
+    <details class="wf-directory">
+      <summary>{% if photo %}Foto und zitierte Zeitungsseite vergleichen{% else %}Zitierte Zeitungsseite ansehen{% endif %}</summary>
+      <p>Der Seitenverweis stammt aus dem Text. Die Zuordnung zum Bild ist offen.</p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px">
+        {% if photo %}<a href="{{ photo.url }}" target="_blank" rel="noopener"><img src="{{ photo.url }}" loading="lazy" alt="Foto aus dem Katalogeintrag" style="width:100%;height:auto"></a>{% endif %}
+        <div class="wf-directory-view">
+          <label class="wf-directory-zoom"><input type="checkbox"> Seite vergrößern</label>
+          <div class="wf-directory-scroll" tabindex="0" role="region" aria-label="Zeitungsseite">
+            <div class="wf-directory-figure"><img src="{{ link.scan }}" alt="{{ link.title }}" loading="lazy"></div>
+          </div>
+        </div>
+      </div>
+    </details>
+  {% endif %}
+{% endfor %}

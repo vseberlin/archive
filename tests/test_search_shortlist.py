@@ -56,3 +56,11 @@ class SearchShortlistTests(TestCase):
         self.assertEqual(previews(docs, [3, 1], dense), [3, 2, 1])
         self.assertEqual(previews(docs, [0], dense), [0])
         self.assertEqual(previews(docs, [], dense), [])
+
+    def test_photo_previews_do_not_hide_the_third_page(self):
+        docs = [{'leaf': key} for key in ('a', 'a', 'b', 'c')]
+        scores = [0.1, 0.9, 0.8, 0.5]
+        self.assertEqual(previews(docs, [0, 1, 2, 3], scores, subject="photo"), [0, 2, 3])
+        self.assertEqual(previews(docs, [0, 1, 2, 3], scores, subject="newspaper"), [1, 0, 2])
+        with self.assertRaises(ValueError):
+            previews(docs, [0], scores, subject="unknown")

@@ -18,8 +18,14 @@ import numpy as np
 from .contracts import encoded, require
 from .sift import decode_arrays
 
+try:
+    from . import _sift_scan
+except ImportError:
+    _sift_scan = None
+
 RECIPE = 'rootsift-pca128-sign-v1'
 BANDS = 8
+LIVE_WORKERS = 4 if _sift_scan is not None else 2
 
 
 def gallery(keys=None):
@@ -63,6 +69,66 @@ def _member(archive, name, limit):
     return archive.read(info)
 
 
+def _archive_row(unit, key, revision, payload):
+    from .workbench_inputs import _key
+    result, source = payload['result'], payload['source']
+    content = payload.get('content') or {}
+    crop = payload.get('crop') or {}
+    if key.startswith(unit + ':extract.figure:'):
+        data = content['features']['sift']
+        crop = result
+    else:
+        data = payload.get('value') or content.get('record') or content
+        parts = json.loads(key.split(':', 2)[2])
+        kind = {'trafo': 'extract.region', 'aeb': 'extract.embedding'}.get(unit, 'extract.clip')
+        if kind == 'extract.clip' and parts[1] == 'sift.json':
+            parts[1] = 'clip.json'
+        key = _key(unit, kind, *parts)
+    require(result['root'] == 'research' and source['root'] == 'holdings'
+            and data.get('status', 'ok') == 'ok' and data['keypoints'] >= 0,
+            'Invalid retained SIFT binding')
+    if crop:
+        require(crop['member_sha256'] == data.get('raster_sha256', crop['member_sha256']),
+                'SIFT raster mismatch')
+    direct = data.get('result')
+    if direct:
+        require(direct['path'] == result['path'] and direct['archive_member'] == data['member']
+                and direct['member_sha256'] == data['sha256'], 'SIFT member mismatch')
+    return dict(unit=unit, key=key, revision=revision, path=result['path'],
+                member=data['member'], sha256=data['sha256'], count=data['keypoints'],
+                source=source, raster=crop.get('member_sha256'), direct=bool(direct))
+
+
+def archive_gallery():
+    """Whole images and extracted figures outside the two original galleries."""
+    from django.db import connections, transaction
+    from .unit_config import UNIT_FOLDERS
+    units = sorted(set(UNIT_FOLDERS) - {'tfa', 'wf-sender'})
+    with transaction.atomic(using='workbench'), connections['workbench'].cursor() as cur:
+        cur.execute('SET TRANSACTION READ ONLY')
+        cur.execute("SET LOCAL statement_timeout = '120s'")
+        cur.execute("""
+            SELECT unit, record_key, content_sha256,
+                   jsonb_build_object('result', payload->'result', 'source', payload->'source',
+                       'crop', payload->'crop', 'value', payload->'value',
+                       'content', CASE WHEN kind='extract.figure' THEN
+                         jsonb_build_object('features',jsonb_build_object(
+                             'sift',payload#>'{content,features,sift}'))
+                         ELSE payload->'content' END)::text
+              FROM workbench.record
+             WHERE unit=ANY(%s) AND (kind='extract.sift' OR
+                 (kind='extract.figure' AND payload#>>'{content,features,sift,sha256}' IS NOT NULL))
+             ORDER BY unit, record_key
+        """, [units])
+        rows = [_archive_row(u, k, rev, json.loads(p)) for u, k, rev, p in cur]
+    require(rows and len({r['key'] for r in rows}) == len(rows), 'Ambiguous archive SIFT binding')
+    return sorted(rows, key=lambda row: (row['unit'], row['path'], row['direct'], row['key']))
+
+
+def archive_cache_path(pilot_root):
+    return cache_path(pilot_root, False).with_name('archive-sift-signatures.npz')
+
+
 def features(rows):
     """Reuse the indexed, hashed NPZ payloads. Read each requested packet once."""
     from django.conf import settings
@@ -71,18 +137,28 @@ def features(rows):
     if rows and 'artifact' in rows[0]:
         yield from _tfa_features(rows, root)
         return
-    for path, group in groupby(rows, key=lambda row: row['path']):
-        with _open(root, path, 'wf-sender') as handle, ZipFile(handle) as archive:
+    from .unit_config import UNIT_FOLDERS
+    def packet_key(row):
+        return row.get('unit', 'wf-sender'), row['path'], row.get('direct', False)
+    for (unit, path, direct), group in groupby(rows, key=packet_key):
+        with _open(root, path, UNIT_FOLDERS[unit]) as handle, ZipFile(handle) as archive:
+            if direct:
+                yield from _arrays(archive, group)
+                continue
             require(archive.namelist().count('sift-arrays.zip') == 1, 'Ambiguous SIFT packet')
             packet = _member(archive, 'sift-arrays.zip', 256 * 1024**2)
         with ZipFile(BytesIO(packet)) as members:
-            require(len(set(members.namelist())) == len(members.filelist), 'Duplicate SIFT member')
-            for row in group:
-                data = _member(members, row['member'], 8 * 1024**2)
-                require(sha256(data).hexdigest() == row['sha256'], 'SIFT artifact digest mismatch')
-                arrays = decode_arrays(np, data)
-                require(len(arrays[0]) == row['count'], 'SIFT keypoint count mismatch')
-                yield row, arrays
+            yield from _arrays(members, group)
+
+
+def _arrays(members, group):
+    require(len(set(members.namelist())) == len(members.filelist), 'Duplicate SIFT member')
+    for row in group:
+        data = _member(members, row['member'], 8 * 1024**2)
+        require(sha256(data).hexdigest() == row['sha256'], 'SIFT artifact digest mismatch')
+        arrays = decode_arrays(np, data)
+        require(len(arrays[0]) == row['count'], 'SIFT keypoint count mismatch')
+        yield row, arrays
 
 
 def _root(descriptors):
@@ -161,6 +237,10 @@ def load_index(rows, path):
             and all(row.get('count', n) == n for row, n in zip(rows, np.diff(offsets)))
             and codes.dtype == np.dtype('<u2') and codes.shape == (offsets[-1], BANDS),
             'Bad SIFT gallery layout')
+    # These arrays are shared across requests. Worker threads borrow the
+    # signature buffer while scanning without the interpreter lock.
+    for array in (mean, axes, offsets, codes):
+        array.setflags(write=False)
     return mean, axes, offsets, codes
 
 
@@ -211,7 +291,32 @@ def _hits(codes, query, probes, band):
                 yield g[keep], q[keep], d[keep]
 
 
-def rank(index, queries, *, progress=None, workers=1):
+def _scan_votes(codes, qcodes, flip, offsets, workers):
+    """Split at view boundaries so each feature/view minimum belongs to one worker."""
+    n = len(offsets) - 1
+    workers = min(workers, BANDS, n)
+    bounds = np.linspace(0, n, workers + 1, dtype=int)
+    qcodes.setflags(write=False)
+    flip.setflags(write=False)
+
+    def scan(part):
+        i, j = part
+        start, stop = int(offsets[i]), int(offsets[j])
+        relative = np.ascontiguousarray(offsets[i:j+1] - start, dtype='<i8')
+        block = _sift_scan.matches(codes[start:stop], qcodes, flip, relative)
+        values = np.frombuffer(block, dtype=np.uint8).reshape(len(qcodes), j-i)
+        q, col = np.nonzero(values)
+        return q, col+i, values[q, col]
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        parts = list(pool.map(scan, zip(bounds, bounds[1:])))
+    features, crops, values = (np.concatenate(field) for field in zip(*parts))
+    # Keep the original accumulation order even when several workers contributed.
+    order = np.argsort(features, kind='stable')
+    return features[order], crops[order], np.exp2((38.0 - values[order]) / 3)
+
+
+def _votes(index, queries, *, progress=None, workers=1):
     """Score each gallery view once per query feature, irrespective of hash repeats."""
     mean, axes, offsets, codes = index
     sizes = [len(q) for q in queries]
@@ -222,6 +327,11 @@ def rank(index, queries, *, progress=None, workers=1):
     weak = abs(projected.reshape(len(qcodes), BANDS, 16)).argmin(axis=2)
     flip = (1 << ((weak // 8) * 8 + 7 - weak % 8)).astype('<u2')
     n = len(offsets) - 1
+    if (_sift_scan is not None and progress is None and np.little_endian
+            and 0 < n <= 100000 and len(qcodes) <= 4096 and workers > 0
+            and n * len(qcodes) <= 128 * 1024**2 and codes.flags.c_contiguous):
+        return _scan_votes(codes, qcodes, flip, offsets, workers)
+
     def search_band(band):
         hits = []
         probes = np.r_[qcodes[:, band], qcodes[:, band] ^ flip[:, band]]
@@ -236,7 +346,6 @@ def rank(index, queries, *, progress=None, workers=1):
             matches.extend(hits)
             if progress:
                 progress(done)
-    scores = np.zeros((len(queries), n), dtype=np.float64)
     if matches:
         packed = np.concatenate(matches)
         packed.sort()
@@ -244,13 +353,28 @@ def rank(index, queries, *, progress=None, workers=1):
         pairs = packed >> 6
         best = packed[np.r_[True, pairs[1:] != pairs[:-1]]]
         features, crops = np.divmod(best >> 6, n)
-        ids = np.searchsorted(np.cumsum(sizes), features, side='right')
-        # Weight close descriptors more, suppress bursty keypoints and large crops.
-        strength = np.exp2((37.0 - (best & 63)) / 3)
-        votes = strength / np.sqrt(np.bincount(features)[features])
-        np.add.at(scores, (ids, crops), votes)
+        return features, crops, np.exp2((37.0 - (best & 63)) / 3)
+    return np.array([], dtype=int), np.array([], dtype=int), np.array([])
+
+
+def rank_galleries(indices, queries, *, progress=None, workers=1):
+    """Use each gallery's own projection but count frequent features across all of them."""
+    sizes = np.cumsum([len(q) for q in queries])
+    hits = [_votes(index, queries, progress=progress, workers=workers) for index in indices]
+    counts = np.bincount(np.concatenate([h[0] for h in hits]))
+    results = []
+    for index, (features, crops, strength) in zip(indices, hits):
+        offsets = index[2]
+        scores = np.zeros((len(queries), len(offsets)-1), dtype=np.float64)
+        ids = np.searchsorted(sizes, features, side='right')
+        np.add.at(scores, (ids, crops), strength / np.sqrt(counts[features]))
         scores /= np.sqrt(np.maximum(np.diff(offsets), 128))
-    return scores
+        results.append(scores)
+    return results
+
+
+def rank(index, queries, *, progress=None, workers=1):
+    return rank_galleries([index], queries, progress=progress, workers=workers)[0]
 
 
 def candidates(scores, rows, limit):

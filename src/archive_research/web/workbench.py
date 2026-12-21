@@ -23,6 +23,7 @@ def shell_context(request):
 
     enabled = 'workbench' in settings.DATABASES and settings.PROJECT.get('mode') == 'local_review'
     return {'workbench_enabled': enabled,
+            'reviewed_enabled': enabled and bool(settings.PROJECT.get('reviewed_discovery')),
             'active_study': STUDY if enabled else {},
             'reproduction_enabled': enabled and bool(settings.PROJECT.get('reproduction_panel')),
             'incoming_title': enabled and settings.PROJECT.get('incoming_image', {}).get('title'),
@@ -34,6 +35,7 @@ def workbench_routes(case_list):
     from .baseline import current_tests, decision
     from .extract_search import workbench_extracts
     from .research import research, reproductions
+    from .reviewed_discovery import reviewed
     from .reproduction_search import search as reproduction_search
     from .reading_review import reading_review
     from .incoming import incoming, incoming_sheet
@@ -56,6 +58,7 @@ def workbench_routes(case_list):
         path('', start, name='index'),
         path('start/', start, name='workbench_home'),
         path('recherche/', research, name='archive_research'),
+        path('recherche/suchhinweise/', reviewed, name='reviewed_discovery'),
         path(f"recherche/{STUDY['slug']}/", study, name='study'),
         path('recherche/vorbereiten/', intake, name='intake'),
         path('recherche/abdrucke/', reproductions, name='reproduction_panel'),
@@ -236,6 +239,13 @@ def _comparison(request):
         key = page['key']
         context.update(page_image=_media_url('leaf', key, page.get('digest')),
                        page_original=_media_url('leaf-original', key, page.get('digest')) + '#page=' + str(page['payload']['source']['page']))
+        if passage or review.get('review_line'):
+            from . import wf_directory
+            wf_directory.enrich(context, comparison=True)
+        if selected:
+            from . import research_links
+            research_links.attach(context, research_links.reviewed_cases(), selected['key'],
+                                  selected.get('text', ''))
     return context
 
 
@@ -332,7 +342,7 @@ def media(request, kind):
         key = request.GET.get('key', '')
         if not key or len(key) > 1024 or '\x00' in key:
             raise Http404('Ungültiger Belegschlüssel')
-        if kind in ('finding-file','finding-thumb') and 'revision' not in request.GET:
+        if kind in ('finding-file','finding-thumb','wf-directory') and 'revision' not in request.GET:
             raise Http404()
         if 'revision' in request.GET:
             parts = key.split(':', 2)
@@ -356,6 +366,9 @@ def media(request, kind):
 
 def _serve_media(request, kind, key):
     from .workbench_media import open_media
+    if kind == 'wf-directory':
+        from .wf_directory import scan
+        return scan(key, request.GET.get('page', ''))
     if kind == 'reading-page':
         from .reading_review import scan
         return scan(key, request.GET.get('region', ''))

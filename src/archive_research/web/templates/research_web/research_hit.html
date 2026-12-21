@@ -3,6 +3,8 @@
   <h3><a href="{{ hit.url }}">{{ hit.title }}{% if hit.page %} · Blatt {{ hit.page }}{% endif %}</a></h3>
   {% if hit.filename and hit.title != hit.filename and hit.kind != 'catalogue.objects' %}<small>{{ hit.filename }}</small>{% endif %}
   {% if hit.snippet %}<p>{{ hit.snippet }}</p>{% endif %}
+  {% include 'research_web/research_links.html' with links=hit.research_links photo=hit.citation_photo only %}
+  {% include 'research_web/wf_directory.html' with groups=hit.directory only %}
   {% if hit.reading %}<a href="{{ hit.reading }}">Lesungen vergleichen und korrigieren</a> · {% endif %}
   {% if hit.profile == 'photo' and hit.kind == 'catalogue.objects' and hit.payload.metadata.master_relative_path %}
     <a href="{% url 'intake' %}?item={{ hit.key|urlencode:'' }}">In der Werkbank öffnen</a> ·

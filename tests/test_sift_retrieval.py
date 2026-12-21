@@ -39,6 +39,63 @@ class SiftRetrievalTests(unittest.TestCase):
         hits = search.candidates(np.array([2., 0., 2., 0.]), self.rows, 20)
         self.assertEqual([r['key'] for r, _ in hits], ['0', '2'])
 
+    @unittest.skipUnless(search._sift_scan is not None, 'optional local SIFT scan')
+    def test_native_scan_is_bit_exact_across_workers_queries_and_galleries(self):
+        index = search.load_index(self.rows, self.index)
+        # Nonuniform views, a blank, repeated histograms, multiple rotations.
+        repeat = np.repeat(self.samples[0][:1], 160, axis=0)
+        queries = [self.samples[1], repeat, self.samples[2][::2]+1, self.samples[3][::7]]
+        mean, axes = search.fit(self.samples[2])
+        blocks = [self.samples[0], self.samples[1], repeat, self.samples[2]]
+        second = (mean, axes, np.r_[0, np.cumsum([len(x) for x in blocks])],
+                  search.signatures(np.concatenate(blocks), mean, axes))
+        with patch.object(search, '_sift_scan', None):
+            reference = search.rank_galleries([index, second], queries)
+        for workers in (1, 2, 3, 5):
+            actual = search.rank_galleries([index, second], queries, workers=workers)
+            for expected, scores in zip(reference, actual, strict=True):
+                self.assertEqual(expected.tobytes(), scores.tobytes())
+
+    @unittest.skipUnless(search._sift_scan is not None, 'optional local SIFT scan')
+    def test_native_distance_boundaries_and_weak_bit_probe(self):
+        # The first word differs by precisely the flipped bit. All seven
+        # other words differ by at least two bits, so none can supply a hit.
+        query = np.zeros((1, 8), dtype='<u2')
+        flip = np.ones_like(query)
+        codes = np.array([[1]+[31]*6+[63], [1]+[31]*6+[127], [0]*8], dtype='<u2')
+        data = search._sift_scan.matches(codes, query, flip, np.array([0,1,2,2,3], dtype='<i8'))
+        self.assertEqual(list(data), [38,0,0,1])
+
+    @unittest.skipUnless(search._sift_scan is not None, 'optional local SIFT scan')
+    def test_native_rejects_invalid_sizes_and_offsets(self):
+        scan = search._sift_scan.matches
+        for invalid in ([0], [1,2], [0,-1,2], [0,3,2], [0,1]):
+            with self.assertRaises(ValueError):
+                scan(bytes(32), bytes(16), bytes(16), np.array(invalid, dtype='<i8'))
+        for n, flip in ((0,0), (15,15), (16,32), (4097*16,4097*16)):
+            with self.assertRaises(ValueError):
+                scan(bytes(32), bytes(n), bytes(flip), np.array([0,2], dtype='<i8'))
+
+    def test_progress_callback_stays_on_reference_path(self):
+        index = search.load_index(self.rows, self.index)
+        events = []
+        with patch.object(search, '_scan_votes', side_effect=AssertionError):
+            search.rank(index, [self.samples[2]], progress=events.append)
+        self.assertEqual(events, list(range(1, search.BANDS+1)))
+
+    def test_loaded_signature_arrays_are_shared_read_only(self):
+        index = search.load_index(self.rows, self.index)
+        self.assertTrue(all(not values.flags.writeable for values in index))
+        with self.assertRaises(ValueError):
+            index[-1][0, 0] = 0
+
+    def test_large_batch_keeps_the_chunked_reference_path(self):
+        index = search.load_index(self.rows, self.index)
+        with patch.object(search, '_scan_votes', side_effect=AssertionError):
+            result = search.rank(index, [self.samples[3]] * 9, workers=2)
+        self.assertEqual(result.shape, (9, len(self.rows)))
+        self.assertTrue(np.all(result.argmax(axis=1) == 3))
+
     def test_edited_binding_invalidates_cache(self):
         for field in ('key', 'revision', 'count'):
             rows = [dict(self.rows[0], **{field: 10}), *self.rows[1:]]

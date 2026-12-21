@@ -1,7 +1,7 @@
 {% extends 'research_web/base.html' %}{% load l10n %}
 {% block language %}de{% endblock %}{% block title %}Quellenvergleich{% endblock %}
 {% block body_class %}wb-compare{% endblock %}
-{% block extra_head %}{% include 'research_web/workbench_compare_style.html' %}{% include 'research_web/reproduction_geometry_style.html' %}{% endblock %}
+{% block extra_head %}{% include 'research_web/workbench_compare_style.html' %}{% include 'research_web/reproduction_geometry_style.html' %}<style>{% include 'research_web/wf_directory_style.html' %}</style>{% endblock %}
 {% block content %}
 {% if offline %}<section class="wb-message"><h1>Suchindex nicht erreichbar</h1><p>Der Quellenvergleich steht wieder zur Verfügung, sobald PostgreSQL erreichbar ist.</p><a href="{% url 'intake' %}">Zur Fotorecherche</a></section>
 {% elif empty %}<section class="wb-message"><span class="wb-kicker">Prüfen</span><h1>Quellen vergleichen</h1><p>Wählen Sie eine Fotografie oder eine Zeitungsausgabe aus dem Bestand.</p><form action="{% url 'workbench_catalogue' %}"><label for="pick-photo">Titel oder Signatur</label><input id="pick-photo" type="search" name="q"><button>Bestand durchsuchen</button></form></section>
@@ -66,6 +66,9 @@
   <div class="wb-actions">{% if crop and page %}{% if show_crop %}<a class="wb-action" href="{{ full_page_url }}">Ganze Seite mit Markierung</a>{% else %}<a class="wb-action" href="{{ crop_url }}">Ausschnitt ansehen</a>{% endif %}{% endif %}{% if page %}<a class="wb-action" href="{{ page_original }}" target="_blank" rel="noopener">Ausgabe als PDF öffnen</a>{% endif %}</div></article>{% endif %}
   </div>
   {% if review_crop %}{% include 'research_web/workbench_caption_review.html' %}{% endif %}
+  {% include 'research_web/research_links.html' with links=research_links only %}
+  {% if directory_unavailable %}<p class="notice">Die WF-Verzeichnisse sind derzeit nicht verfügbar.</p>{% endif %}
+  {% include 'research_web/wf_directory.html' with groups=directory only %}
   {% if passage and not review_crop %}<section class="wb-sheet"><span class="wb-kicker">{{ text_origin }}</span><h2>Textstelle</h2>{% if human_reading %}<h3>Gespeicherte Lesung</h3><p>{{ human_reading }}</p><h3>Ursprünglicher Text</h3>{% endif %}{% if mark_note %}<p>{{ mark_note }}</p>{% endif %}<div class="wb-passage">{% for matched,part in parts %}{% if matched %}<mark>{{ part }}</mark>{% else %}{{ part }}{% endif %}{% empty %}{{ passage.text }}{% endfor %}</div>{% for item in passage_links %}<a class="wb-action" href="{{ item.url }}">Zeile am Bild prüfen{% if passage_links|length > 1 %} · {{ item.label }}{% endif %}</a>{% endfor %}</section>{% endif %}
   {% if photo %}<section class="wb-sheet"><span class="wb-kicker">TFA · Katalog</span><h2>Katalogeintrag</h2>{% if photo.payload.metadata.description %}<p>{{ photo.payload.metadata.description }}</p>{% endif %}<dl><dt>Signatur</dt><dd class="wb-mono">{{ photo.payload.metadata.inventory }}</dd>{% if photo.payload.metadata.date_text %}<dt>Datierung</dt><dd>{{ photo.payload.metadata.date_text }}</dd>{% endif %}{% if photo.payload.metadata.creator %}<dt>Urheber</dt><dd>{{ photo.payload.metadata.creator }}</dd>{% endif %}{% if photo.payload.metadata.rights %}<dt>Rechte</dt><dd>{{ photo.payload.metadata.rights }}</dd>{% endif %}</dl></section>{% endif %}
 </section>

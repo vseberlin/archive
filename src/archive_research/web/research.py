@@ -10,9 +10,9 @@ from django.views.decorators.http import require_GET
 
 from archive_research.unit_config import UNIT_FOLDERS
 from . import archive_search as search
-from . import archive_neighbors as neighbors
+from . import archive_neighbors as neighbors, visual_search
 from .baseline import READ_ERRORS
-from . import caption_review, workbench_search
+from . import caption_review, workbench_search, wf_directory, research_links
 from . import authored, description_leads, entities, entity_findings, reproduction_evidence, vocabulary
 from .workbench_reviews import ReviewError
 from .reproduction import trail
@@ -20,16 +20,29 @@ from .views import operator
 from .workbench import _url, shell_context
 
 
-def _visual(context, key, unit):
+def _visual(context, key, unit, method=''):
     spaces = neighbors.visual_spaces(key)
     if not spaces:
         raise Http404()
     selected = next((s for s in spaces if s['key'] == key), spaces[0])
+    batch = next((s for s in spaces if s['space'] == neighbors.BATCH_SPACE), None)
+    if method:
+        if not batch or method not in visual_search.METHODS:
+            raise Http404()
+        selected = batch
     start = neighbors.get_vector(selected['key'])
     if not start:
         raise Http404()
     context.update(seed=search.describe(start), selected=selected, spaces=spaces)
-    matches = neighbors.visual_neighbors(start['key'], unit=unit, revision=start.get('vector_revision'))
+    if batch and selected['space'] in (neighbors.BATCH_SPACE, neighbors.CLIP_SPACE):
+        context.update(batch=batch, methods=visual_search.METHODS,
+                       legacy_spaces=[s for s in spaces if s['space'] not in
+                                      (neighbors.BATCH_SPACE, neighbors.CLIP_SPACE)],
+                       method=method or ('CLIP' if selected['space'] == neighbors.CLIP_SPACE else 'DINOv3'))
+    if method:
+        matches, context['visual_warnings'] = visual_search.search(start, method, unit)
+    else:
+        matches = neighbors.visual_neighbors(start['key'], unit=unit, revision=start.get('vector_revision'))
     store = caption_review.configured_store()
     for row in matches:
         search.describe(row)
@@ -59,7 +72,7 @@ def _results(request, context):
     unit, query, item, image, after = (context[k] for k in ('unit', 'q', 'item', 'bild', 'after'))
     context['units'] = search.coverage(details=not any((image,item,query,unit)))
     if image:
-        _visual(context, image, unit)
+        _visual(context, image, unit, request.GET.get('method', ''))
     elif item:
         row = search.lookup(item)
         if not row:
@@ -129,6 +142,9 @@ def _results(request, context):
         context['description'] = description_leads.panel(source)
     if query and not context.get('word_part'):
         context['vocabulary'] = vocabulary.hints(query, unit, context['hits'])
+    if query or row:
+        wf_directory.enrich(context)
+        research_links.research(context)
 
 
 def evidence_prompt(context):
@@ -166,11 +182,15 @@ def research(request):
         raise Http404()
     context['example'] = settings.PROJECT.get('reproduction_example', {}).get('example')
     context['has_panel'] = bool(settings.PROJECT.get('reproduction_panel'))
+    context['has_directory'] = bool(settings.PROJECT.get('wf_directory'))
     try:
         with transaction.atomic(using='workbench'):
             with connections['workbench'].cursor() as cur:
                 cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-                cur.execute("SET LOCAL statement_timeout = '12s'")
+                if context['bild']:
+                    cur.execute("SET LOCAL statement_timeout = '60s'")
+                else:
+                    cur.execute("SET LOCAL statement_timeout = '12s'")
             _results(request, context)
     except DatabaseError:
         context = {'offline': True}

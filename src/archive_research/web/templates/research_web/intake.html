@@ -45,6 +45,7 @@
 .prepare progress{width:100%;accent-color:#347464}.prepare button:disabled{opacity:.55}
 
 @media(max-width:780px){.prepare .source,.prepare .gallery{grid-template-columns:1fr}}
+{% include 'research_web/wf_directory_style.html' %}
 </style>
 {% endblock %}
 {% block content %}
@@ -122,6 +123,7 @@
       <details class="drawer"><summary>Weitere Werkzeuge und Testfälle</summary>
         <nav class="tools" aria-label="Weitere Werkzeuge">
           <a href="{% url 'workbench_reading' %}">OCR und Handschrift</a>
+          {% if reviewed_enabled %}<a href="{% url 'reviewed_discovery' %}">Bewertete WF-Suchhinweise</a>{% endif %}
           {% if reproduction_enabled %}<a href="{% url 'reproduction_panel' %}">Abdrucksuche</a>{% endif %}
           <a href="{% url 'workbench_cases' %}">Testfälle</a>
           {% for slug, entry in incoming_cases.items %}<a href="{% url 'incoming' %}?case={{ slug|urlencode }}">{{ entry.title }}</a>{% endfor %}

@@ -40,6 +40,8 @@ DATE = re.compile(r'(?:^|[.;\n“"]\s*)(Foto,|Aufnahmedatum:|Aufnahme vom)\s*'
 ISSUE = re.compile(r' Nr\.? ?\d+(?:/\d+)?\b')
 PAGE = re.compile(r'\b(?:HF|WF)-Sender Nr\.? (\d{1,2}) (?:im |vom (?:\d{1,2}\. )?)'
                   r'[A-ZÄÖÜ][a-zäöüß]+ (19\d{2}) auf (?:S\.|Seite) (\d{1,2})\b')
+ISSUE_PAGE = re.compile(r'\b(?:HF|WF)-Sender[“”"»]?\s+Nr\.?\s*(\d{1,2})/(19\d{2})\b'
+                        r'(?:,\s*\d+\.?\s*[A-Za-zäöüÄÖÜ]+ausgabe)?,\s*(?:S\.|Seite)\s*(\d{1,2})\b', re.I)
 TITLE = re.compile(r"""\b([\w-]*bericht(?: Nr\.? ?\d+)?|Reihe|Serie|Findbucheintrag:)\s+[„"']([^“"'\n]{6,145})[“"']""", re.I)
 ORDER = re.compile(r'\bDie Fotobestellung kam aus (?:der|dem|des) '
                    r'((?:Abt\.|Abteilung|Bereich|Gerätelabor \d+|Labor|Werkstatt)\s+[^,;\n]{2,110})', re.I)
@@ -335,9 +337,10 @@ def metadata_candidates(metadata, terms, readings=(), *, rules=lead_rules.RULES,
 
 def _page(text):
     """Only try a fully cited issue and page. Printed and PDF numbering can differ."""
-    m = PAGE.search(text)
-    if not m or PAGE.search(text, m.end()):
+    matches = [*PAGE.finditer(text), *ISSUE_PAGE.finditer(text)]
+    if len(matches) != 1:
         return None
+    m = matches[0]
     issue, year, page = map(int, m.groups())
     stem = f'WFS-{year}-{issue:02d}'
     page_key = f'{stem}-p{page:03d}'
@@ -351,9 +354,19 @@ def _page(text):
         return None
     payload = row['payload']
     src = payload.get('source') or {}
-    if (payload.get('page_key') == page_key and src.get('page') == page
-            and src.get('path') == f'units/wf-sender/export/access/{stem}.pdf'):
-        return dict(phrase=m[0], key=target, url=_url('workbench_compare', passage=target))
+    if m.re is ISSUE_PAGE:
+        # A combined spread or cover can shift printed numbers. Only link
+        # this catalogue spelling when the printed header agrees as well.
+        header = ' '.join(row.get('text', '').split())[:110]
+        if not (re.search(rf'\bSeite\s+0*{page}\b(?!\s*[/–-])', header, re.I)
+                and re.search(rf'\bNr\.?\s*0*{issue}\s*/\s*(?:{year}|{year%100:02d})\b', header, re.I)):
+            return None
+    access = src.get('path') == f'units/wf-sender/export/access/{stem}.pdf'
+    master = (src.get('root') == 'holdings' and src.get('representation') == 'preservation_master_pdf'
+              and src.get('path') == f'units/wf-sender/masters/{stem}/{stem}.pdf')
+    if payload.get('page_key') == page_key and src.get('page') == page and (access or master):
+        return dict(phrase=m[0], key=target, url=_url('workbench_compare', passage=target),
+                    revision=row.get('revision_hash'))
 
 
 def panel(row):

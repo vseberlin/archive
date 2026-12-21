@@ -1,0 +1,82 @@
+{% load l10n %}
+{% if groups %}
+  <div class="wf-directory">
+    {% for group in groups %}
+      <details class="wf-directory-group"{% if group.expanded %} open{% endif %}>
+        <summary>
+          {% if group.external %}Namensspur im {% endif %}Archiv WF · {{ group.name }}{% if group.year %} · {{ group.origin|default:"WF-Sender" }} {{ group.year }}{% endif %}
+          {% with row=group.rows.0 %}
+            {% if row %}<span class="wf-directory-hint"> · {{ row.year }}{% if row.dept %}, {{ row.dept }}{% endif %}{% if row.building %}, Gebäude {{ row.building }}{% endif %}</span>{% endif %}
+          {% endwith %}
+        </summary>
+        <div class="wf-directory-body">
+          <p class="wf-directory-hint">{{ group.total }} Treffer aus historischen Verzeichnissen. {% if group.external %}Der Name stammt aus „{{ group.origin }}“. Ein Bezug zum WF ist offen. {% endif %}Die Identität und der Bezug zu abgebildeten Personen sind offen.</p>
+          {% if group.all_units %}<p>„{{ group.name }}“ suchen · <a href="{{ group.all_units }}">Alle Sammlungen</a>{% if group.external %} · <a href="{{ group.search }}">WF-Sender</a>{% endif %}</p>{% endif %}
+          {% if group.expanded %}<p><a href="{% url 'archive_research' %}?q={{ group.name|urlencode }}&amp;unit=wf-sender">„{{ group.name }}“ im WF-Sender suchen</a></p>{% endif %}
+          {% if group.year %}<p class="wf-directory-hint">Nach zeitlicher Nähe zur Zeitungsausgabe geordnet. Das Jahr bezeichnet die Quelle.</p>{% endif %}
+          {% for row in group.rows %}
+            <div class="wf-directory-row">
+              <p><strong>{{ row.year }} · {{ row.person }}</strong>{% if row.dept %} · {{ row.dept }}{% endif %}{% if row.unit and row.unit != row.dept %} · {{ row.unit }}{% endif %}{% if row.kst %} · Kst. {{ row.kst }}{% endif %}</p>
+              {% if row.building or row.floor or row.phone %}
+                <p>{% if row.building %}Gebäude {{ row.building }}{% endif %}{% if row.floor %}{% if row.building %} · {% endif %}Etage {{ row.floor }}{% endif %}{% if row.phone %}{% if row.building or row.floor %} · {% endif %}Tel. {{ row.phone }}{% endif %}</p>
+              {% endif %}
+              <p class="wf-directory-source">
+                {% if row.url %}<a href="{{ row.url }}">{{ row.title }} · {{ row.doc }} · PDF-Blatt {{ row.leaf }}</a>{% else %}{{ row.title }} · {{ row.doc }} · PDF-Blatt {{ row.leaf }}{% endif %}
+              </p>
+              {% if row.reason %}<p>{{ row.reason }}</p>{% endif %}
+              {% if row.checked or row.note %}
+                <p class="wf-directory-hint">{% if row.checked %}Scan durch Assistenz abgeglichen.{% endif %}{% if row.note %} {{ row.note }}{% endif %}</p>
+              {% endif %}
+              {% if row.scan or row.raw %}
+                <details class="wf-directory-evidence">
+                  <summary>{% if row.scan %}Verzeichnisscan{% if row.raw %} und OCR-Original{% endif %}{% else %}OCR-Original{% endif %}</summary>
+                  {% if row.scan %}
+                    <div class="wf-directory-view">
+                      <label class="wf-directory-zoom"><input type="checkbox"> Vergrößern</label>
+                      <div class="wf-directory-scroll" tabindex="0" role="region" aria-label="Verzeichnisscan, scrollbar bei Vergrößerung">
+                        <div class="wf-directory-figure">
+                          <img src="{{ row.scan }}" loading="lazy" alt="{{ row.title }}, PDF-Blatt {{ row.leaf }}, Verzeichniseintrag {{ row.person }}">
+                          {% if row.box %}<span class="wf-directory-region" style="left:{{ row.box.left|unlocalize }}%;top:{{ row.box.top|unlocalize }}%;width:{{ row.box.width|unlocalize }}%;height:{{ row.box.height|unlocalize }}%" aria-hidden="true"></span>{% endif %}
+                        </div>
+                      </div>
+                    </div>
+                  {% endif %}
+                  {% if row.raw %}<pre class="wf-directory-ocr">{{ row.raw }}</pre>{% endif %}
+                </details>
+              {% endif %}
+              {% if row.legend %}
+                {% with legend=row.legend %}
+                  <div class="wf-directory-legend">
+                    <p><strong>Gebäudelegende derselben Ausgabe</strong></p>
+                    {% if legend.text %}<p>{{ legend.text }}</p>{% endif %}
+                    {% if legend.note %}<p class="wf-directory-hint">{{ legend.note }}</p>{% endif %}
+                    <p class="wf-directory-source">
+                      {% if legend.url %}<a href="{{ legend.url }}">{{ legend.title }} · {{ legend.doc }} · PDF-Blatt {{ legend.leaf }}</a>{% else %}{{ legend.title }} · {{ legend.doc }} · PDF-Blatt {{ legend.leaf }}{% endif %}
+                    </p>
+                    {% if legend.scan %}
+                      <details class="wf-directory-evidence">
+                        <summary>Lageplan{% if legend.point %} · ungefähre Lage markiert{% endif %}</summary>
+                        <div class="wf-directory-view">
+                          <label class="wf-directory-zoom"><input type="checkbox"> Vergrößern</label>
+                          <div class="wf-directory-scroll" tabindex="0" role="region" aria-label="Historischer Lageplan, scrollbar bei Vergrößerung">
+                            <div class="wf-directory-figure">
+                              <img src="{{ legend.scan }}" loading="lazy" alt="{{ legend.title }}, PDF-Blatt {{ legend.leaf }}, Lageplan">
+                              {% if legend.point %}<span class="wf-directory-pin" style="left:{{ legend.point.left|unlocalize }}%;top:{{ legend.point.top|unlocalize }}%" aria-hidden="true"></span>{% endif %}
+                            </div>
+                          </div>
+                        </div>
+                      </details>
+                    {% endif %}
+                  </div>
+                {% endwith %}
+              {% elif row.building %}
+                <p class="wf-directory-hint">Gebäudelegende derselben Ausgabe offen.</p>
+              {% endif %}
+            </div>
+          {% endfor %}
+          {% if group.more %}<p><a href="{{ group.more }}">Alle {{ group.total }} Einträge anzeigen</a></p>{% endif %}
+        </div>
+      </details>
+    {% endfor %}
+  </div>
+{% endif %}

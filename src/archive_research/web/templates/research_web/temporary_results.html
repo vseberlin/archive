@@ -20,6 +20,8 @@
         <small>{% if reading.correction %}Korrigiert · Stand {{ reading.correction }}{% else %}{% firstof reading.payload.method reading.label %} · ungeprüft{% endif %}
         {% if reading.url %} · <a href="{{ reading.url }}">Fundstelle</a>{% endif %}</small>
         <div class="ocr-text">{{ reading.text|truncatechars:640 }}</div>
+        {% include 'research_web/research_links.html' with links=reading.research_links only %}
+        {% include 'research_web/wf_directory.html' with groups=reading.directory only %}
       {% endfor %}</details>
     {% else %}<p class="muted">Keine lesbare OCR verfügbar.</p>{% endif %}
   </div>
@@ -30,7 +32,7 @@
 {% if follow %}
 <section class="card follow" id="follow">
   <small>Einmalige Folgesuche · Zusammenhang offen</small>
-  <h2>{{ follow.origin.title }} → <a href="{{ follow.url }}">{{ follow.phrase }}</a></h2>
+  <h2>{{ follow.origin.title }} → <a href="{{ follow.url }}">{{ follow.anchor }} + {{ follow.phrase }}</a></h2>
   <a href="#origin">Zur Textstelle mit der Kennung ↓</a>
   {% include 'research_web/intake_hits.html' with group=follow %}
 </section>

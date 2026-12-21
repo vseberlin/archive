@@ -24,7 +24,7 @@
     <img src="{{ seed.thumb }}" alt="Ausgangspunkt · {{ seed.label }}">
     <div><small>Ausgangspunkt</small><h2>{{ seed.label }}</h2>{{ seed.title }}
     <p>DINOv3 und SIFT suchen unabhängig voneinander. Jedes Verfahren liefert bis zu zehn Vorschläge. Steht ein Bild auf beiden Listen, sehen Sie beide Ränge. Rang 1 ist jeweils der erste Treffer.</p>
-    <p>Ein Strich bedeutet, dass das Bild in der jeweiligen Trefferliste fehlt. Gespeicherte Geometrieprüfungen zeigen passende und geprüfte Bildpunkte. „Versuch“ kennzeichnet die Prüfung mit angepasstem Foto. Die Suche speichert keine Zuordnung.</p></div>
+    <p>Ein Strich bedeutet, dass das Bild in der jeweiligen Trefferliste fehlt. Bis zu fünf Paare ohne gespeicherte Prüfung werden live verglichen. „Versuch“ kennzeichnet die Prüfung mit angepasstem Foto. Die Suche speichert keine Zuordnung.</p></div>
   </article>
   {% if missing %}<p role="alert" class="notice">Keine verwertbaren Vorschläge von {{ missing|join:" und " }}. Möglicherweise fehlen passende Bildmerkmale oder der Index muss aktualisiert werden.</p>{% endif %}
   <h2>{{ hits|length }} Vorschläge aus {% if reverse %}dem TFA{% else %}dem WF-Sender{% endif %}</h2>

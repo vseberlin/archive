@@ -57,9 +57,11 @@ def shortlist(docs, fused_ids, bm25_ids):
     return list(selected.values())
 
 
-def previews(docs, ranked_ids, e5_scores):
+def previews(docs, ranked_ids, e5_scores, *, subject="newspaper"):
     """Return up to three excerpts, favoring a second excerpt from page one.
 
+    Photo research keeps one excerpt per distinct page. Newspaper
+    research can spend two slots on the same page.
     E5 scores are indexed by document position (a sequence or mapping). If
     scores for page one are unavailable, retain the original page excerpts.
     """
@@ -69,7 +71,9 @@ def previews(docs, ranked_ids, e5_scores):
         if len(pages) == 3:
             break
     original = list(pages.values())
-    if not original or e5_scores is None:
+    if subject not in {"photo", "newspaper"}:
+        raise ValueError("Unknown preview subject")
+    if subject == "photo" or not original or e5_scores is None:
         return original
 
     first_leaf = docs[original[0]]['leaf']

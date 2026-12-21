@@ -253,6 +253,7 @@
     for(const k of here()){
       const i=get(k);
       const d=details(i.title+' · '+i.caption,text(marked(i.text || 'Kein Text verfügbar.',i.ranges)));
+      researchLinks(d,i);
       if(i.originalText!==undefined)d.append(details('Ursprüngliche Lesung',text(i.originalText)));
       for(const o of i.ocr||[])if(!ignored(o))d.append(details(o.input==='title'?'Findmittel':o.input==='caption'?'Bildunterschrift':'OCR · ungeprüft',
         note('Nur Lesehilfe. Für die Antwort die Aufnahme selbst prüfen.'),text(o.text)));
@@ -568,6 +569,18 @@
     edit('Verbindung · '+i.title,note('Bezug zu '+get(root).title+' · „—“ entfernt eine Bedeutung. Abdruckentscheidungen verbleiben bei Prüfen.'),
       meanings,note('Notiz zur Verbindung'),memo,buttons);
   }
+  function researchLinks(container,item) {
+    if(item.context_url){
+      const link=node('a','',item.context_reason+' ↗');
+      link.href=item.context_url;link.target='_blank';link.rel='noopener';
+      container.append(row(link));
+    }
+    for (const ref of item.research_links||[]) {
+      const link=node('a','',ref.title+' ↗');
+      link.href=ref.url;link.target='_blank';link.rel='noopener';
+      container.append(row(link));
+    }
+  }
   function card(i) {
     const k=i.id, picked=selected.has(k), link=state().links[k], pinned=state().pins.includes(k);
     const tile=node('article','tile box'+(picked?' picked':''));
@@ -575,6 +588,7 @@
     img.append(thumb(i));img.setAttribute('aria-label',i.title+' vergrößern');
     tile.append(img,node('h3','',i.title),text(i.caption));
     if(i.reason)tile.append(note(i.reason));
+    researchLinks(tile,i);
     if(leadsFor([i]).length)tile.append(button('Spuren aus diesem Bild',()=>{
       const options=leadsFor([i]).map(l=>button(l.role+' · '+l.term+(l.uncertain?' · unsicher':''),()=>{modal.close();showLead(l);},'tiny'));
       edit(i.title,row(...options));
@@ -585,7 +599,8 @@
     if(i.geometry!==undefined){
       const g=i.geometry?.check;
       tile.append(note(g?(g.supported?'Geometrie bestätigt':'Geometrie offen')+' · '+g.method+
-        (g.matched>=12?' + RANSAC · '+g.inliers+'/'+g.matched:' · '+g.matched+' Punkte'):'Keine gespeicherte Geometrieprüfung'));
+        (g.matched>=12?' + RANSAC · '+g.inliers+'/'+g.matched:' · '+g.matched+' Punkte')+
+        (i.geometry.live?' · live':' · gespeichert'):'Keine Geometrieprüfung verfügbar'));
     }
     if(i.originalText!==undefined)tile.append(details('Ursprüngliche Lesung',node('p','clip',i.originalText)));
     if(i.snippet)tile.append(node('p','clip',marked(i.snippet,i.snippetRanges)));
@@ -675,7 +690,7 @@
     $('progress').textContent=method+' sucht …';
     $('more').hidden=true;
     $('local').disabled=true;
-    const controls=['term','scope','unit','clip','dino','print'];
+    const controls=['term','scope','unit','clip','dino','sift','combined','print'];
     for(const id of controls)$(id).disabled=!preparing;
     try {
       const res=await fetch(api({method,q,unit,offset}));
@@ -686,7 +701,7 @@
       for(const item of data.items){
         const prev=get(item.id);
         if(prev&&(prev.stale||prev.revision!==item.revision))throw new Error('Quelle geändert. Bitte neu laden.');
-        const merged={...prev,...item};
+        const merged={...prev,geometry:undefined,context_url:null,context_reason:null,...item};
         if(item.query){
           Object.assign(merged,{marks:undefined,markNote:'',loadMarks:undefined,
             query:item.query,snippet:item.snippet});
@@ -720,8 +735,10 @@
   }
   $('local').onclick=()=>discover('Lokal',$('purpose').value);
   $('allResults').onclick=()=>{filter='Suchergebnis';showGallery(true);};
-  $('dino').onclick=()=>discover('DINOv3');
-  $('clip').onclick=()=>discover('CLIP');
+  $('combined').onclick=()=>discover('Kombiniert','',$('unit').value);
+  $('sift').onclick=()=>discover('SIFT','',$('unit').value);
+  $('dino').onclick=()=>discover('DINOv3','',$('unit').value);
+  $('clip').onclick=()=>discover('CLIP','',$('unit').value);
   $('print').onclick=()=>discover('Abdruck');
   $('search').onsubmit=e=>{e.preventDefault();discover($('scope').value,$('term').value,$('unit').value);};
   function render() {

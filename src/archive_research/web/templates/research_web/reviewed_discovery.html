@@ -1,0 +1,121 @@
+{% extends 'research_web/base.html' %}
+{% load l10n %}
+{% block language %}de{% endblock %}
+{% block title %}Geprüfte WF-Sender-Recherche{% endblock %}
+{% block body_class %}workbench-page{% endblock %}
+{% block extra_head %}
+<style>
+{% include 'research_web/wf_directory_style.html' %}
+.reviewed {max-width:1260px;margin:auto}
+.reviewed-grid {display:grid;grid-template-columns:minmax(210px,1fr) minmax(0,3fr);gap:22px;align-items:start}
+.reviewed-nav {padding:14px;margin:0}
+.reviewed-nav h2 {margin-top:0}
+.reviewed-nav h3 {font-size:14px;margin:14px 0 7px}
+.reviewed-links {display:flex;flex-wrap:wrap;gap:6px}
+.reviewed-links a {display:block;padding:5px 8px;border:1px solid var(--line);border-radius:4px;text-decoration:none}
+.reviewed-links a[aria-current] {background:#183332;color:white}
+.reviewed-card {margin:0 0 16px;padding:17px}
+.reviewed-evidence {display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;align-items:start}
+.reviewed .wf-directory-scroll {max-height:70vh}
+.reviewed .wf-directory-region.candidate {border-color:#3063a1;background:#3063a11a}
+.reviewed .wf-directory-region.selected-candidate {border-width:3px;background:#3063a129}
+.reviewed .wf-directory-region.caption {border-color:#c2410c;background:#ffb13b26}
+.reviewed .wf-directory-region .figure-label {position:absolute;top:0;left:0;padding:0 4px;background:#3063a1;color:#fff;font-size:12px}
+.reviewed .scan-note {font-size:13px;margin:6px 0;color:var(--muted)}
+.reviewed .quote {white-space:pre-wrap;overflow-wrap:anywhere;border-left:3px solid #c2410c;padding:0 0 0 12px;margin:10px 0}
+.reviewed .query-list {display:flex;flex-wrap:wrap;gap:8px;list-style:none;padding:0;margin:6px 0}
+.reviewed .query-list a {display:block;background:#f3f5f4;border:1px solid var(--line);border-radius:4px;padding:5px 8px}
+.reviewed .card h2 {margin:0 0 8px}
+.reviewed .badge {margin-right:5px}
+.reviewed .scan-title {margin:0 0 6px;font-size:14px}
+@media (max-width:900px) {.reviewed-grid,.reviewed-evidence {grid-template-columns:1fr}}
+</style>
+{% endblock %}
+{% block content %}
+<div class="reviewed">
+  <p class="muted"><a href="{% url 'archive_research' %}">Recherche</a> / WF-Sender · Geprüfter Suchlauf vom 21.12.2026</p>
+  <h1>Geprüfte WF-Sender-Recherche</h1>
+  <p>{{ count }} Ausgangsfälle mit bisheriger Suche und menschlichen Bewertungen. Die Bewertungen beschreiben den damaligen Prüfbefund. Die Quellen bleiben für weitere Recherche verfügbar.</p>
+  <div class="reviewed-grid">
+    <aside class="card reviewed-nav" aria-label="Ausgangsfälle">
+      <h2>Fälle</h2>
+      {% for group in groups %}
+      <h3>{{ group.label }} ({{ group.cases|length }})</h3>
+      <div class="reviewed-links">
+        {% for item in group.cases %}
+        <a href="{% url 'reviewed_discovery' %}?case={{ item.case|urlencode }}" title="{{ item.page }}{% if item.subject %} · {{ item.subject }}{% endif %}"{% if item.case == case.case %} aria-current="page"{% endif %}>{{ item.case }}</a>
+        {% endfor %}
+      </div>
+      {% endfor %}
+    </aside>
+    <section aria-label="Ausgewählter Fall">
+      <article class="card reviewed-card">
+        <p class="muted">{{ case.case }} · {{ case.page }} · PDF-Blatt {{ case.leaf }}</p>
+        <h2>{{ case.subject|default:"Ausgangsbeleg" }}</h2>
+        <p><span class="badge">{{ case.status }}</span></p>
+        <div class="reviewed-evidence">
+          <div class="wf-directory">
+            <div class="wf-directory-view">
+              <label class="wf-directory-zoom"><input type="checkbox"> Vergrößern</label>
+              <div class="wf-directory-scroll" tabindex="0" role="region" aria-label="Ausgangsscan, scrollbar bei Vergrößerung">
+                <div class="wf-directory-figure">
+                  <img src="{{ case.scan }}" alt="{{ case.page }}, PDF-Blatt {{ case.leaf }}, Bildbereiche{% if case.region %} und Beschriftung{% endif %} markiert">
+                  {% for candidate in case.candidates %}
+                  <span class="wf-directory-region candidate{% if candidate.selected %} selected-candidate{% endif %}" style="left:{{ candidate.box.left|unlocalize }}%;top:{{ candidate.box.top|unlocalize }}%;width:{{ candidate.box.width|unlocalize }}%;height:{{ candidate.box.height|unlocalize }}%" aria-hidden="true"><span class="figure-label">{{ forloop.counter }}</span></span>
+                  {% endfor %}
+                  {% if case.region %}<span class="wf-directory-region caption" style="left:{{ case.region.left|unlocalize }}%;top:{{ case.region.top|unlocalize }}%;width:{{ case.region.width|unlocalize }}%;height:{{ case.region.height|unlocalize }}%" aria-hidden="true"></span>{% endif %}
+                </div>
+              </div>
+            </div>
+            <p class="scan-note">Blaue Rahmen zeigen Bildkandidaten{% if case.region %}, der orange Rahmen die verwendete Textstelle{% endif %}.</p>
+            <p class="scan-note"><a href="{{ case.page_url }}">Ganze Seite in der Werkbank prüfen</a></p>
+            <div class="reviewed-links">
+              {% for candidate in case.candidates %}<a href="{{ candidate.url }}">Bild {{ forloop.counter }}{% if candidate.selected %} · zugeordnet{% endif %}</a>{% endfor %}
+            </div>
+          </div>
+          <div>
+            {% if case.caption %}<h3>Lesung im Suchlauf</h3><p class="quote">{{ case.caption }}</p>{% endif %}
+            {% if case.reason %}<h3>Prüfbefund</h3><p>{{ case.reason }}</p>{% endif %}
+            {% if case.queries %}
+            <h3>Suchanfragen</h3>
+            <ul class="query-list">{% for query in case.queries %}<li><a href="{{ query.url }}">{{ query.text }}</a></li>{% endfor %}</ul>
+            <p class="scan-note">Suchanfragen erneut im aktuellen Gesamtbestand öffnen.</p>
+            {% endif %}
+            {% include 'research_web/wf_directory.html' with groups=case.directory only %}
+          </div>
+        </div>
+      </article>
+      <h2>Bewertete Hinweise ({{ case.offers|length }})</h2>
+      {% if case.directory_unavailable %}<p class="notice">Verzeichnishinweise sind zurzeit nicht verfügbar.</p>{% endif %}
+      {% for offer in case.offers %}
+      <article class="card reviewed-card">
+        <p class="muted">{{ offer.page }} · PDF-Blatt {{ offer.leaf }} · Textblock {{ offer.block }} · {{ offer.stage_label }}</p>
+        <h3>Menschliche Bewertung <span class="badge">{{ offer.judgment }}</span></h3>
+        <div class="reviewed-evidence">
+          <div class="wf-directory">
+            <div class="wf-directory-view">
+              <label class="wf-directory-zoom"><input type="checkbox"> Vergrößern</label>
+              <div class="wf-directory-scroll" tabindex="0" role="region" aria-label="Fundstellenscan, scrollbar bei Vergrößerung">
+                <div class="wf-directory-figure">
+                  <img loading="lazy" src="{{ offer.scan }}" alt="{{ offer.page }}, PDF-Blatt {{ offer.leaf }}, bewertete Textstelle markiert">
+                  <span class="wf-directory-region" style="left:{{ offer.box.left|unlocalize }}%;top:{{ offer.box.top|unlocalize }}%;width:{{ offer.box.width|unlocalize }}%;height:{{ offer.box.height|unlocalize }}%" aria-hidden="true"></span>
+                </div>
+              </div>
+            </div>
+            <p class="scan-note"><a href="{{ offer.url }}">Fundstelle in der Werkbank prüfen</a></p>
+          </div>
+          <div>
+            <h3>Bewerteter Textausschnitt</h3>
+            <p class="quote">{{ offer.text }}</p>
+            {% if offer.anchors %}<p><strong>Suchanker</strong> · {{ offer.anchors|join:", " }}</p>{% endif %}
+            {% include 'research_web/wf_directory.html' with groups=offer.directory only %}
+          </div>
+        </div>
+      </article>
+      {% empty %}
+      <p class="notice">{{ case.status }}.</p>
+      {% endfor %}
+    </section>
+  </div>
+</div>
+{% endblock %}

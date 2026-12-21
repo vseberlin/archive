@@ -11,6 +11,7 @@ from archive_research.workbench_inputs import CLIP_SPACE
 from archive_research.workbench_dinov3_batch import BATCH_SPACE
 
 from .vector_bindings import vector_is_current, vector_target_join
+from . import vector_index
 from .workbench_search import _rows
 
 
@@ -143,7 +144,8 @@ _INDEXED = f"""
         SELECT record_key AS key, vector_space AS space, embedding AS vector,
                {_SOURCE_ID} AS source_id, {_VIEW_ID} AS view_id
         FROM workbench.record {vector_target_join()}
-        WHERE unit = %s AND record_key = %s AND vector_space = %s AND {_VECTOR}
+        WHERE unit = %s AND record_key = %s AND vector_space = %s
+          AND kind='embedding' AND payload->>'compatibility'='compatible'
           AND content_sha256 = %s AND target_revision IS NOT DISTINCT FROM %s
           AND {vector_is_current()}
     )"""
@@ -154,24 +156,30 @@ _INCOMING = """
                ROW(''::text, '0'::text, ''::text) AS source_id, ''::text AS view_id
     )"""
 
-_RANKED = f"""
+_EXACT = """
     , distances AS (
-        SELECT record_key, unit, target_revision,
+        SELECT record_key, unit,
                CASE WHEN vector_dims(record.embedding) = vector_dims(seed.vector)
                     THEN record.embedding <=> seed.vector END AS distance
         FROM workbench.record AS record
         JOIN seed ON seed.space = record.vector_space AND seed.key <> record.record_key
-        {vector_target_join()}
-        WHERE {_VECTOR} AND {vector_is_current()} AND (%s = '' OR unit = %s)
+        WHERE kind='embedding' AND embedding IS NOT NULL AND (%s = '' OR unit = %s)
     ), shortlist AS MATERIALIZED (
         SELECT * FROM distances WHERE distance < 'Infinity'::double precision
         ORDER BY distance, unit, record_key LIMIT %s
-    ), candidates AS (
+    )"""
+
+_GRAPH = f""", shortlist AS MATERIALIZED ({vector_index.shortlist(BATCH_SPACE)})"""
+
+_CANDIDATES = f"""
+    , candidates AS (
         SELECT record_key, unit, target_revision, {_SOURCE_ID} AS source_id, {_VIEW_ID} AS view_id, distance
         FROM shortlist
         JOIN workbench.record AS record USING (unit, record_key)
         CROSS JOIN seed
-        WHERE kind = 'embedding' AND payload->>'compatibility' = 'compatible'
+        {vector_target_join()}
+        WHERE record.kind = 'embedding' AND payload->>'compatibility' = 'compatible' AND {vector_is_current()}
+          AND distance < 'Infinity'::double precision
           AND {_SOURCE_ID} <> seed.source_id AND {_VIEW_ID} <> seed.view_id
     ), distinct_sources AS (
         SELECT DISTINCT ON (source_id) unit, record_key, view_id, distance, target_revision
@@ -192,7 +200,7 @@ _RANKED = f"""
 """
 
 
-_NEIGHBORS = _INDEXED + _RANKED
+_NEIGHBORS = _INDEXED + _EXACT + _CANDIDATES
 
 
 def incoming_neighbors(vector, *, alias='workbench'):
@@ -201,7 +209,11 @@ def incoming_neighbors(vector, *, alias='workbench'):
             or not all(type(v) in (float, int) and -1 <= v <= 1 for v in vector)
             or not math.isclose(sum(v*v for v in vector), 1, abs_tol=0.0001)):
         raise ValueError('Invalid DINOv3 query')
-    matches = _rows(alias, _INCOMING + _RANKED, [BATCH_SPACE, json.dumps(vector), '', '', 48, 6])
+    args = [BATCH_SPACE, json.dumps(vector)]
+    matches = vector_index.ranked(alias, _INCOMING + _GRAPH + _CANDIDATES,
+                                  [*args, 48, 6], space=BATCH_SPACE)
+    if len(matches) < 6:
+        matches = _rows(alias, _INCOMING + _EXACT + _CANDIDATES, [*args, '', '', None, 6])
     return [_display(record) for record in matches]
 
 
@@ -210,6 +222,14 @@ def visual_neighbors(key, *, space='', unit='', limit=20, alias='workbench', rev
     if not _valid(space) or not _valid(unit) or type(limit) is not int or limit <= 0:
         return []
     _, kind = _key_parts(key)
+    if space == CLIP_SPACE and kind == 'embedding':
+        # A batch view can be the display handle for an extract.clip or figure.
+        seed = get_vector(key, alias=alias)
+        if seed and seed['space'] == BATCH_SPACE:
+            if revision is not None and revision != seed.get('vector_revision'):
+                return []
+            from .visual_search import clip
+            return clip(seed, unit, min(limit, 100), alias)
     if kind == 'embedding':
         query = get_vector(key, alias=alias)
         if not query or (space and query['space'] != space):
@@ -224,9 +244,16 @@ def visual_neighbors(key, *, space='', unit='', limit=20, alias='workbench', rev
     if revision is not None and revision != query.get('vector_revision'):
         return []
     limit = min(limit, 100)
+    if query['space'] == CLIP_SPACE:
+        from .visual_search import clip
+        return clip(query, unit, limit, alias)
     parameters = [query['unit'], query['key'], query['space'], query.get('vector_revision'),
                   query.get('target_revision'), unit, unit]
-    matches = _rows(alias, _NEIGHBORS, [*parameters, limit * 8, limit])
+    if query['space'] == BATCH_SPACE and not unit and limit <= 20:
+        matches = vector_index.ranked(alias, _INDEXED + _GRAPH + _CANDIDATES,
+                                      [*parameters[:5], limit * 8, limit], space=BATCH_SPACE)
+    else:
+        matches = _rows(alias, _NEIGHBORS, [*parameters, limit * 8, limit])
     if len(matches) < limit:
         # A dense group of duplicate views can consume the initial shortlist.
         matches = _rows(alias, _NEIGHBORS, [*parameters, None, limit])

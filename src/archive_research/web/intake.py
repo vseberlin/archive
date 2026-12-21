@@ -79,6 +79,8 @@ def _stream(item, data, note, purpose='compare'):
             cur.execute("SET LOCAL statement_timeout = '12s'")
             for message in case_preparation.prepare(case, item, upload, note, purpose):
                 yield _event(progress=message)
+            from . import research_links
+            research_links.temporary(case)
         yield _event(html=render_to_string('research_web/temporary_results.html', case))
     except (DatabaseError, OSError, ValueError, KeyError, TypeError):
         yield _event(error='Quelle oder Index nicht verfügbar. Bitte den Ausgangsbeleg erneut öffnen.')

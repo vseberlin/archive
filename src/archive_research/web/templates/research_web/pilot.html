@@ -126,8 +126,11 @@
 <section id="browse" class="stack" hidden>
  <div class="row">
   <div class="row" id="filters"></div><span class="grow"></span>
-  <button id="dino">DINOv3</button><button id="clip">CLIP</button><button id="print">Abdrucksuche · DINOv3, SIFT wo verfügbar</button>
+  <button id="combined" class="primary">Kombiniert</button>
+  <button id="dino">DINOv3</button><button id="clip">CLIP</button><button id="sift">SIFT + RANSAC</button>
+  <button id="print">Abdrucksuche · Zeitungen</button>
  </div>
+ <small>Die Bildsuche geht vom Ausgangsfoto aus. Kombiniert berücksichtigt auch gemeinsame Textspuren. SIFT und Kombiniert prüfen bis zu fünf Paare geometrisch. Ohne Prüfvermerk bleibt die Geometrie offen.</small>
  <div id="gallery" class="stack"></div>
  <div class="shelf row box"><strong id="summary"></strong><span class="grow"></span>
   <button id="clear">Auswahl leeren</button><button class="primary" id="compare">Zur Einzelrecherche</button>

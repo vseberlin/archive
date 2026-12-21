@@ -6,6 +6,8 @@
     {% if hit.reasons %}<small>{{ hit.reasons|join:" · " }}</small>{% endif %}
     {% if hit.also %}<small>Weitere Treffer im selben Beleg · {{ hit.also|join:", " }}</small>{% endif %}
     <p>{{ hit.before }}<mark>{{ hit.matched }}</mark>{{ hit.after }}</p>
+    {% include 'research_web/research_links.html' with links=hit.research_links only %}
+    {% include 'research_web/wf_directory.html' with groups=hit.directory only %}
     {% if hit.correction %}<details><summary>Ursprünglicher Indextext</summary><p>{{ hit.original_text|truncatechars:600 }}</p></details>{% endif %}
   </article>
 {% empty %}{% if not group.incomplete %}<p>Keine zusätzliche wörtliche Fundstelle in der Auswahl.</p>{% endif %}{% endfor %}

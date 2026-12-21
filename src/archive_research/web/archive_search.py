@@ -168,13 +168,22 @@ def _ranked_text_rows(term, unit, limit, *, prefix=False):
     if len(clauses) > 1:
         score = f'max({score})'
         group = 'GROUP BY unit, kind, record_key'
+    # A phrase like WF-Sender can make PostgreSQL recheck every newspaper
+    # page before filtering to a small photo collection. Bound the text first
+    # for these scoped phrase searches. Keep the shared index for broad searches.
+    scoped = unit in UNITS and UNITS[unit].lookups == ('photo',) and ('-' in term or ' ' in term)
+    records = ("(SELECT unit, kind, record_key, search_text FROM workbench.record "
+               "WHERE unit=%s AND search_text<>'' OFFSET 0) AS scoped" if scoped else 'workbench.record')
+    params = [value for clause in clauses for value in clause]
+    if scoped:
+        params.append(unit)
     return search._rows('workbench', f"""
         WITH term AS (
             SELECT {converter}('german', value) AS q, pattern
             FROM (VALUES {values}) AS clauses(value, pattern)
         ), ranked AS (
             SELECT unit, kind, record_key, {score} AS score
-            FROM workbench.record, term
+            FROM {records}, term
             WHERE (starts_with(kind,'extract.') OR kind IN ('passage','catalogue.objects'))
               AND (%s='' OR unit=%s) AND search_text <> '' AND querytree(q) <> 'T'
               AND to_tsvector('german',search_text) @@ q
@@ -189,7 +198,7 @@ def _ranked_text_rows(term, unit, limit, *, prefix=False):
         CROSS JOIN LATERAL (
           SELECT * FROM workbench.record WHERE (unit,kind,record_key)=(hit.unit,hit.kind,hit.record_key) LIMIT 1
         ) AS r ORDER BY hit.n, hit.score DESC, r.unit, r.record_key
-    """, [value for clause in clauses for value in clause] + [unit, unit, limit])
+    """, params + [unit, unit, limit])
 
 
 def _prefix_rows(query, unit, limit):
@@ -405,6 +414,7 @@ def _caption_evidence(store, photo, crop, key):
     saved = caption_review.current(state['transcription'])
     revision = '&revision=' + passage['digest']
     return dict(key=key, text=saved.get('text', passage['text']), original=passage['text'],
+                wf_source=passage['payload']['page_key'],
                 relationship=_revision(relation), transcription=_revision(saved) if saved else None,
                 comparison=_url('workbench_compare', photo=photo['key'], crop=crop['key'], line=key,
                                 photo_revision=photo.get('digest'), crop_revision=crop.get('digest')) + '#line-review',
@@ -497,6 +507,7 @@ def _caption_hits(query, cases, store):
         source = line['source']
         key = item['key']
         hits[key] = dict(**_revision(saved), title=item['page'], text=item['text'], original=line['raw_ocr'],
+                         wf_source=item['page'],
                          citation=f"{PurePosixPath(source['path']).name} · PDF-Blatt {source['page']}",
                          url=_url('workbench_compare', passage=key),
                          scan=_media_url('passage-page', key) + '&revision=' + item['digest'],
@@ -529,6 +540,7 @@ def _caption_hits(query, cases, store):
             continue
         role = review['caption']['role']
         hits[key] = dict(**_revision(saved or review), title=f"Testfall {case['id']} · {case['locator']}",
+                         wf_source=passage['payload']['page_key'] if role not in ('unrelated', 'unsure') else '',
                          text=initial['reading'], original=passage['text'], note=note,
                          citation=review['citation'] or case['locator'], relationship=caption_review.ROLES[role],
                          open=review['status'] != 'bearbeitet' or role == 'unsure',
@@ -558,6 +570,8 @@ def readings(request, query, unit, *, store=None):
             citation = page['filename'] + (f' · Blatt {leaf}' if leaf else '')
             digest = evidence['inputs'][0]['digest']
             hits.append(dict(**_revision(saved), title=page['filename'] + ' · Seitenlesung',
+                             reading_unit=evidence['unit'], reading_source=evidence['source']['path'],
+                             wf_source=evidence['source']['path'] if evidence['unit'] == 'wf-sender' else '',
                              text=saved['text'], original=evidence['original'], citation=citation,
                              scan=_media_url('reading-page', key) + '&revision=' + digest,
                              url=page_readings.reading_url(key)))
@@ -586,6 +600,7 @@ def readings(request, query, unit, *, store=None):
             continue
         verdict = dict(baseline.ExampleForm.base_fields['verdict'].choices)[comparison['verdict']]
         hits.append(dict(**_revision(current), verdict=verdict, origin=comparison['origin'],
+                         wf_source=evidence['source'] if evidence['source'].startswith('units/wf-sender/') else '',
                          title=f"Testfall {case['id']} · {case['title']}", text=reading,
                          original=comparison['original'], note=note, citation=current['citation'] or case['locator'],
                          open=current['status'] != 'bearbeitet' or comparison['verdict'] == 'unsure',

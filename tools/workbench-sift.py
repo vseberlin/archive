@@ -118,6 +118,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--build', action='store_true')
+    mode.add_argument('--build-archive', action='store_true', help='Index other collections and figures')
     mode.add_argument('--photo', help='Exact TFA catalogue object key')
     mode.add_argument('--crop', help='Exact WF-Sender region key, searches TFA')
     parser.add_argument('--reverse', action='store_true', help='Index TFA or query the panel from the crops')
@@ -129,6 +130,11 @@ def main():
         parser.error('--photo queries WF-Sender. Use --crop to search TFA')
     reverse = args.reverse or bool(args.crop)
     django.setup()
+    if args.build_archive:
+        if args.reverse:
+            parser.error('--build-archive includes all other units in both directions')
+        search.build(search.archive_gallery(), search.archive_cache_path(settings.PILOT_ROOT))
+        return
     cache = search.cache_path(settings.PILOT_ROOT, reverse)
     rows = search.photo_gallery() if reverse else search.gallery()
     if args.build:

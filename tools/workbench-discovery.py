@@ -30,7 +30,9 @@ R=runpy.run_path(str(TOOLS/'workbench-recursive-search.py'))
 P=R['P']
 B=R['B']
 ROOT=R['ROOT']
-RUN=os.environ.get('DISCOVERY_RUN','20261221')
+RUN=os.environ.get('DISCOVERY_RUN','20261221b')
+# Keep the original metric reproducible only for its immutable historical run.
+REVISED=RUN!='20261221'
 assert re.fullmatch(r'[\w-]{1,48}',RUN)
 PREFIX=ROOT/('search-discovery-'+RUN+'-')
 dump=R['dump']
@@ -94,6 +96,8 @@ def make_spans(text,query,limit=510):
     bits=words(query)
     regex=re.compile('|'.join(re.escape(w) for w in sorted(bits,key=len,reverse=True)),re.I) if bits else None
     positions=[m.start() for m in regex.finditer(text)][:160] if regex else []
+    if REVISED and is_identifier(query):
+        positions=[m.start() for m in code_pattern(query).finditer(text)][:160]+positions
     positions=[0]+positions
     choices={}
     for pos in positions:
@@ -109,6 +113,7 @@ def make_spans(text,query,limit=510):
         if len(part)<24:continue
         matched=set(m[0].casefold() for m in regex.finditer(part)) if regex else set()
         score=sum(min(15,len(w)) for w in sorted(matched))
+        if REVISED and is_identifier(query) and code_pattern(query).search(part):score+=100
         choices[lo]=dict(text=part,start=lo,score=score)
     result=[]
     for s in sorted(choices.values(),key=lambda s:(-s['score'],s['start'])):
@@ -163,6 +168,7 @@ class Retrieval:
         self.cur=cur
         self.store=store
         self.frequency={}
+        self.gates=[]
         self.cache={}
     def freq(self,t):
         if t not in self.frequency:
@@ -172,6 +178,25 @@ class Retrieval:
               LIMIT 501) s""",[t])
             self.frequency[t]=self.cur.fetchone()[0]
         return self.frequency[t]
+    def technical(self,term,unit):
+        """Bound both global and same-collection frequency. Never count failures as absence."""
+        began=time.monotonic()
+        result=dict(term=term,unit=unit,error=None,accepted=False)
+        try:
+            with transaction.atomic(using='workbench'):
+                total=self.freq(term)
+                self.cur.execute("""SELECT count(*) FROM (SELECT 1 FROM workbench.record
+                  WHERE unit=%s AND (starts_with(kind,'extract.') OR kind IN ('passage','catalogue.objects'))
+                  AND search_text<>'' AND to_tsvector('german',search_text) @@ plainto_tsquery('german',%s)
+                  LIMIT 101) s""",[unit,term])
+                local=self.cur.fetchone()[0]
+            result.update(global_capped=total,unit_capped=local,accepted=0<total<=100 or 0<local<=100)
+        except DatabaseError as ex:
+            result['error']=type(ex).__name__
+        result['seconds']=time.monotonic()-began
+        self.gates.append(result)
+        return result
+
     def search(self,topic,phrase,exclude=(),direct=False):
         start=time.monotonic()
         stats=collections.defaultdict(collections.Counter)
@@ -211,7 +236,7 @@ class Retrieval:
                         if doc['identity'] in banned or any(x['identity']==doc['identity'] for x in hits.values()):
                             stat['alternate_representation']+=1
                             continue
-                        h=sha(norm(doc['spans'][0]['text']))
+                        h=sha(doc['spans'][0]['text'] if REVISED else norm(doc['spans'][0]['text']))
                         if h in hashes:
                             stat['same_text']+=1
                             continue
@@ -221,7 +246,7 @@ class Retrieval:
                         if len(hits)>=40:break
             except DatabaseError as ex:
                 rec['error']=type(ex).__name__
-        fetch(phrase)
+        fetch(cp._forms(phrase,'Kennung')[0] if REVISED and not direct and is_identifier(phrase) else phrase)
         if direct and len(hits)<13:
             terms=[]
             for t in words(phrase):
@@ -239,6 +264,31 @@ class Retrieval:
                 fetch(terms[1])
         return dict(id=topic['id'],lookup=phrase,stats=stats,searches=searches,
                     hits=list(hits.values()),seconds=time.monotonic()-start)
+
+def reuse_direct():
+    """Import immutable baseline, common evidence and cached measurements only."""
+    assert REVISED
+    archive=ROOT/'search-discovery-20261221-evidence.zip'
+    assert R['sha'](archive.read_bytes())==B['fixtures']()['historical_bundle']
+    with zipfile.ZipFile(archive) as z:
+        frozen=json.loads(z.read('manifest.json'))['sha256']
+        inputs=['snapshot.json','direct.jsonl','topics.json','census.json','priors.json',
+                'models.jsonl','environment.json','identities.json']
+        inputs.extend('%s-%02d.txt'%(kind,n) for kind in ('direct','answers') for n in range(1,96,16))
+        for name in inputs:
+            blob=z.read(name)
+            assert R['sha'](blob)==frozen[name]
+            dest=path('frozen-identities.json' if name=='identities.json' else name)
+            if not dest.exists():
+                with dest.open('xb') as f:f.write(blob)
+            assert dest.read_bytes()==blob
+        if not path('retained.json').exists():
+            save('retained.json',dict(archive=R['sha'](archive.read_bytes()),inputs={k:frozen[k] for k in inputs},
+                                      cache_rows=len(lines('models.jsonl'))))
+    assert questions()==read('topics.json')
+    with snapshot():pass
+    packets()
+    print('Reused original direct results, answers, and matching model cache')
 
 def collect():
     topics=questions()
@@ -299,10 +349,12 @@ class Offline:
     def __init__(self):
         self.cache={}
         self.sent=set()
+        self.payloads=0
         self.process=None
         for row in lines('models.jsonl'):
             self.install(row)
     def install(self,r):
+        self.payloads+=len(r['texts'])
         self.sent.update(r['texts'])
         for key,val in zip(r['keys'],r['values'],strict=True):
             self.cache[key]=val
@@ -326,7 +378,7 @@ class Offline:
             keys,part=zip(*pending[s:s+12])
             assert max(map(len,part))<=640 and len(prompt)<=640
             hashes=list(map(sha,part+((prompt,) if prompt else ())))
-            if len(self.sent|set(hashes))>10000:raise ValueError('Approved text budget exhausted')
+            if self.payloads+len(hashes)>10000:raise ValueError('Approved text budget exhausted')
             self.open()
             msg=(dict(kind='rank',query=prompt,passages=part) if op=='rank'
                  else dict(kind='ner',texts=part,labels=R['LABELS'],relations=R['RELATIONS']))
@@ -366,6 +418,9 @@ def model_direct():
 
 if __name__=='__main__' and os.environ['PILOT_TASK']=='recursive_v2models':
     model_direct()
+if __name__=='__main__' and os.environ['PILOT_TASK']=='recursive_v2reuse':
+    reuse_direct()
+
 if __name__=='__main__' and os.environ['PILOT_TASK']=='recursive_v2packets':
     packets()
 
@@ -397,22 +452,73 @@ def quote_at(text,s,e):
     hi=min(hi,e+150)
     return lo,hi,text[lo:hi]
 
+def is_identifier(term):
+    m=cp._CODE.fullmatch(term)
+    return bool(m and m[1].isupper() and (len(m[1])>=2 or len(m[2])>=3))
+
+def code_pattern(term):
+    return cp._forms(term,'Kennung')[1]
+
+def full_code(text,item):
+    """Keep the original OCR offsets, including isolated variant letters."""
+    a,b=item['span']
+    if not is_identifier(item['term']) or cp._CODE.fullmatch(item['term'])[3]:
+        return item
+    suffix=re.match(r'[ \t]+[A-Z](?!\w)',text[b:])
+    if suffix:
+        b+=suffix.end()
+        return aligned(text,dict(start=a,end=b,text=text[a:b],original=item['raw']))
+    return item
+
 def linked(text,term):
     """Match the entire normalized phrase, never independent person-name tokens."""
+    if REVISED and is_identifier(term):
+        suffix=cp._CODE.fullmatch(term)[3]
+        return any(suffix or not re.match(r'[ \t]+[A-Z](?!\w)',text[m.end():])
+                   for m in code_pattern(term).finditer(text))
     return ' '+norm(term)+' ' in ' '+norm(text)+' '
 
 def candidate_spans(text,record):
     for obj in record['entities']:
         item=aligned(text,obj)
         if item and obj.get('score',0)>=0.5:
-            yield item,obj['label']
+            yield full_code(text,item) if REVISED else item,obj['label']
     for match in re.finditer(r'[„«"](?!\s)([A-ZÄÖÜ][^„"“”»\n]{3,48})[“"”»]',text):
         item=aligned(text,dict(start=match.start(1),end=match.end(1),text=match[1]))
         if item:yield item,'quoted'
     for m in R['dl'].CODE.finditer(text):
         if cp._eligible_code(m):
             item=aligned(text,dict(start=m.start(),end=m.end(),text=m[0]))
-            if item:yield item,'code'
+            if item:yield full_code(text,item) if REVISED else item,'code'
+
+WEAK=set('bei vom aus auf für zum zur von mit über die den dem des als bis und der durch sind oder nach arbeit werk abteilung genosse genossin kollege kollegin herr frau montiererin montierer worker mitarbeiterin volkspolizei volkspolizist leiter leiterin sekretär sekretärin unterwachtmeister kamerad arbeiterin arbeiter bild foto gruppe'.split())
+TITLES=set('dr prof gen koll kollege kollegin genosse genossin frau herr ing drs'.split())
+
+def grounded(term,label,anchor,quote,overlaps,relation,technical):
+    if technical:return True
+    if term.casefold() in {'verwaltung','direktion','belegschaft','abteilung','mitarbeiter','beschäftigte'}:return False
+    content=set(overlaps)-WEAK
+    parts=[w for w in tokens(term) if w not in TITLES]
+    if not parts:return False
+    # A two-part personal name in the question must travel together. A title
+    # before a different person's name does not license a first-name match.
+    names=[]
+    for a,b in re.findall(r'\b([A-ZÄÖÜ][a-zäöüß]{2,})\s+([A-ZÄÖÜ][a-zäöüß]{2,})\b',anchor):
+        if a.casefold() not in WEAK|TITLES|NOISE and b.casefold() not in WEAK|TITLES|NOISE:
+            names.append((a.casefold(),b.casefold()))
+    for a,b in names:
+        if a in content and not linked(quote,a+' '+b):content.discard(a)
+        if b in content and not linked(quote,a+' '+b):content.discard(b)
+    if not content:return False
+    if label=='person':
+        if len(parts)<2:return False
+        if any(a in parts and b not in parts for a,b in names):return False
+        if not relation:
+            return linked(anchor,' '.join(parts)) or (len(parts)==2 and len(parts[0])==1 and parts[1] in content)
+    if label in ('code','serial number','department','equipment type code') and not relation:
+        if not any(len(w)>=5 or any(c.isdigit() for c in w) for w in content):return False
+        if re.fullmatch(r'[A-Z]{2,6}-\d{5,}',term):return False
+    return True
 
 def options(query,h,s,record,parent=None):
     text=s['text']
@@ -440,7 +546,7 @@ def options(query,h,s,record,parent=None):
         term=item['term']
         key=R['compact'](term)
         parts=tokens(term)
-        if (key in used or not 4<=len(term)<=65 or not key or key.isdigit() or len(parts)>6 or
+        if (key in used or not (3 if REVISED and is_identifier(term) else 4)<=len(term)<=65 or not key or key.isdigit() or len(parts)>6 or
             not any(c.isalpha() for c in term) or not significant(term) and label!='code'):continue
         if '?' in term or len(parts)==1 and parts[0] in NOISE:continue
         is_code=bool(re.fullmatch(r'[A-Za-z]{1,6}\s*[-./]?\s*\d{1,6}[A-Za-z]?',term))
@@ -459,7 +565,8 @@ def options(query,h,s,record,parent=None):
         overlaps=anchors & set(tokens(quote))
         if parent and not linked(quote,anchor):continue
         if not technical and not relation and not overlaps:continue
-        if label=='person' and len(parts)==2 and len(set(parts)&anchors)==1 and not relation:continue
+        if REVISED and not grounded(term,label,anchor,quote,overlaps,relation,technical):continue
+        if not REVISED and label=='person' and len(parts)==2 and len(set(parts)&anchors)==1 and not relation:continue
         if not relation and not technical and len(overlaps)<1:continue
         if technical:hint='technical stem'
         elif is_code:hint='code'
@@ -473,6 +580,7 @@ def options(query,h,s,record,parent=None):
     return result
 
 def regression():
+    if REVISED:runpy.run_path(str(TOOLS/'workbench-discovery-checks.py'))['check'](globals())
     frozen,_=R['checked']('recursive')
     source,_=R['checked']('expansion')
     with zipfile.ZipFile(frozen) as z,zipfile.ZipFile(source) as z2:
@@ -527,12 +635,30 @@ def regression():
             joined=' '.join(d['text'] for d in sorted(docs,key=lambda d:d['fragment']) if d['leaf']==tiny['leaf'])
             assert case['context'] in joined and case['surname'] not in joined
         checks[inv]=dict(terms=terms,validated=True)
+        if REVISED:
+            def select(ids):
+                pairs=[(dict(docs[i],kind='passage',title='',url=''),dict(text=docs[i]['text'],start=0))
+                       for i in dict.fromkeys(ids)]
+                cache={sha(dump(['ner','',docs[i]['text']])):ner[i] for i in ids}
+                with snapshot() as (cur,store):
+                    db=Retrieval(cur,store)
+                    chosen=valid_leads(db,dict(query=r['query']),pairs,SimpleNamespace(cache=cache))
+                    assert all(not gate['error'] for gate in db.gates)
+                    return [c['term'] for c in chosen],[{k:v for k,v in x.items() if k!='seconds'} for x in db.gates]
+            selected,gates=select(r['baseline']['preview'])
+            checks[inv].update(selected=selected,frequency=gates)
+            if case['check'] in ('relation','stem'):
+                assert selected and selected[0]==term,(case['check'],selected)
+            else:
+                assert not selected,(case['check'],selected)
+                if case['check']=='fragment':
+                    visible=r['baseline']['order'][:3]
+                    assert linked(docs[visible[2]]['text'],case['person'])
+                    assert not select(r['baseline']['preview']+visible)[0]
     assert len(checks)==4
-    print('All four regressions passed, frozen direct output unchanged for 98 records')
+    print('All four regressions passed, original frozen baseline verified for 98 records')
     return checks
 
-if __name__=='__main__' and os.environ['PILOT_TASK']=='recursive_v2test':
-    regression()
 
 def valid_leads(db,topic,pairs,engine,parent=None):
     raw=[]
@@ -541,7 +667,7 @@ def valid_leads(db,topic,pairs,engine,parent=None):
         if key not in engine.cache:
             raise RuntimeError('Missing extraction')
         for lead in options(topic['query'],h,s,engine.cache[key],parent):
-            lead.update(title=h['title'],url=h['url'],order=order)
+            lead.update(title=h['title'],url=h['url'],order=order,unit=h['unit'])
             raw.append(lead)
     raw.sort(key=lambda d:(d['priority'],d['order'],d['normalized_span'][0]))
     seen=R['spent']([topic['query']]+([parent['term']] if parent else []))
@@ -551,7 +677,11 @@ def valid_leads(db,topic,pairs,engine,parent=None):
         key=R['compact'](term)
         if key in seen:continue
         seen.add(key)
-        if lead['hint']=='technical stem':
+        if lead['hint']=='technical stem' and REVISED:
+            gate=db.technical(term,lead['unit'])
+            if not gate['accepted']:continue
+            lead['frequency']=gate
+        elif lead['hint']=='technical stem':
             try:
                 with transaction.atomic(using='workbench'):
                     count=db.freq(term)
@@ -573,27 +703,35 @@ def near_copy(a,b):
     left,right=grams(a),grams(b)
     return bool(left and right and len(left&right)>=.78*min(len(left),len(right)))
 
-def candidates(db,t,direct,lead,visited,prior):
+def candidates(db,t,direct,lead,visited,prior,diagnostic=None):
     text=lead['term']
     found=db.search(t,text,exclude=visited)
     kept=[]
     rejected=collections.Counter()
-    for doc in found.pop('hits'):
+    documents=found.pop('hits')
+    if diagnostic is not None:
+        diagnostic.update({doc['leaf']:'branch limit' for doc in documents})
+    for doc in documents:
         # No model tag qualifies a location or proves who appears.
         if doc['kind'] in ('extract.prior_test_prediction','extract.specialist_evidence'):
             rejected['non_source']+=1
+            if diagnostic is not None:diagnostic[doc['leaf']]='non_source'
             continue
         match=next((s for s in doc['spans'] if linked(s['text'],text) and len(tokens(s['text']))>=8),None)
         if not match:
             rejected['phrase_or_context']+=1
+            if diagnostic is not None:diagnostic[doc['leaf']]='phrase_or_context'
             continue
         if any(near_copy(match['text'],v) for v in prior):
             rejected['copy']+=1
+            if diagnostic is not None:diagnostic[doc['leaf']]='copy'
             continue
         # A partial name, job, surname, first name or locality never resolves identity.
         if lead['label']=='person' and len(tokens(text))<2:
             rejected['name']+=1
+            if diagnostic is not None:diagnostic[doc['leaf']]='name'
             continue
+        if diagnostic is not None:diagnostic[doc['leaf']]='kept'
         doc['spans']=[match]
         kept.append(doc)
         visited.update((doc['leaf'],doc.get('identity',doc['leaf'])))
@@ -619,14 +757,17 @@ def find_first():
             continue
         with snapshot() as (cur,store):
             db=Retrieval(cur,store)
+            ids=read('frozen-identities.json') if REVISED and path('frozen-identities.json').exists() else {}
             for d in batch:
                 t=topics[len(done)]
                 assert d['id']==t['id']
                 visited={v for h in d['hits'][:10] for v in (h['leaf'],h.get('identity',h['leaf']))}
+                visited.update(ids[h['key']] for h in d['hits'][:10] if h['key'] in ids)
                 prior=[excerpt(h) for h in d['hits'][:10]]
+                db.gates.clear()
                 options=valid_leads(db,t,direct_spans(d),engine)
                 choices=[candidates(db,t,d,lead,visited,prior) for lead in options]
-                entry=dict(id=t['id'],paths=choices)
+                entry=dict(id=t['id'],paths=choices,gates=list(db.gates))
                 append('first.jsonl',entry)
                 done.append(entry)
                 print(t['id'],'leads',len(choices),'candidates',sum(len(a['kept']) for a in choices),flush=True)
@@ -668,6 +809,7 @@ def follow():
                 for branch in first[n]['paths']:
                     candidates1.extend(rank_path(engine,branch,'first'))
                 candidates1.sort(key=lambda c:-c['score'])
+                gates=[]
                 second=None
                 candidates2=[]
                 # Look for one new outgoing lead across the best surviving source per branch.
@@ -679,6 +821,9 @@ def follow():
                     engine.evaluate('ner',[excerpt(c['doc']) for c in chosen],stage='second')
                     visited={h['leaf'] for h in ds[n]['hits'][:10]}|{c['doc']['leaf'] for c in candidates1}
                     visited.update(h.get('identity',h['leaf']) for h in ds[n]['hits'][:10]+[c['doc'] for c in candidates1])
+                    if REVISED and path('frozen-identities.json').exists():
+                        ids=read('frozen-identities.json')
+                        visited.update(ids[h['key']] for h in ds[n]['hits'][:10])
                     prior=[excerpt(h) for h in ds[n]['hits'][:10]]+[excerpt(c['doc']) for c in candidates1]
                     used=R['spent']([t['query']]+[p['lead']['term'] for p in first[n]['paths']])
                     with snapshot() as (cur,store):
@@ -690,9 +835,10 @@ def follow():
                             new=dict(opts[0],previous=c['lead'])
                             second=candidates(db,t,ds[n],new,visited,prior)
                             break
+                    gates=list(db.gates)
                     if second:candidates2=rank_path(engine,second,'second')
                 ranked=sorted(candidates1+candidates2,key=lambda c:-c['score'])[:3]
-                record=dict(id=t['id'],ranked=ranked,second=second,
+                record=dict(id=t['id'],ranked=ranked,second=second,gates=gates,
                             first_scores=[(c['doc']['key'],c['score']) for c in candidates1],
                             second_scores=[(c['doc']['key'],c['score']) for c in candidates2])
                 append('follow.jsonl',record)
@@ -717,19 +863,51 @@ def answers(start):
     assert list(rows)==['Q%02d'%j for j in range(start,min(96,start+16))]
     return rows
 
+def source_id(h):
+    s=h['spans'][0]
+    return (h['key'],h['revision'],h.get('correction'),h['unit'],h['kind'],h['leaf'],s['start'],s['text'])
+
+def is_second(c):
+    return 'previous' in c.get('lead',{})
+
 def pool(t,d,f):
     """Hide origin, ranks and scores. Share exactly one judgment per source passage."""
     by_text={}
     for arm,choices in [('ordinary',[dict(doc=h) for h in d['hits'][10:13]]),('discovery',f['ranked'])]:
         for c in choices:
-            key=norm(excerpt(c['doc']))
+            key=(source_id(c['doc']),is_second(c)) if REVISED else norm(excerpt(c['doc']))
             match=by_text.setdefault(key,dict(doc=c['doc'],methods={}))
             match['methods'][arm]=c
     ordered=list(by_text.values())
-    random.Random(sha('v2-order-'+t['id'])).shuffle(ordered)
+    random.Random(sha(('v3-order-' if REVISED else 'v2-order-')+t['id'])).shuffle(ordered)
+    if REVISED:
+        # Keep each intermediate source out of the common packet.
+        ordered.sort(key=lambda x:any(is_second(c) for c in x['methods'].values()))
     return {chr(65+i):r for i,r in enumerate(ordered)}
 
-def stimulus(t,d,f,answer):
+def anchor_alias(d,lead):
+    root=lead.get('previous',lead)
+    for i,doc in enumerate(d['hits'][:3],1):
+        if (doc['key'],doc['revision'],doc['correction'])!=(root['source'],root['revision'],root['correction']):
+            continue
+        for j,s in enumerate(doc['spans']):
+            if (s['start'],s['text'])==(root['offset'],root['context']):
+                return 'D'+str(i)+(chr(96+j) if j else '')
+    raise ValueError('Missing direct anchor')
+
+def evidence_hint(d,t,p):
+    c=p['methods'].get('discovery')
+    if c:return anchor_alias(d,c['lead'])
+    # Suggest a direct passage for comparison on both sides. A prompt
+    # never substitutes for the evaluator's independent citation decision.
+    terms=significant(excerpt(p['doc']))
+    pool=[]
+    for i,h in enumerate(d['hits'][:3],1):
+        for j,s in enumerate(h['spans']):
+            pool.append((len(terms & significant(s['text'])), 'D'+str(i)+(chr(96+j) if j else '')))
+    return max(pool,key=lambda x:x[0])[1] if pool else '-'
+
+def stimulus(t,d,f,answer,isolated=False):
     # Subject and evidence text only. Source aliases are resolved to keys and revisions in the trace.
     opts=pool(t,d,f)
     out=[t['id']+' | '+t['query'],'Bisher: '+answer['text']]
@@ -741,6 +919,21 @@ def stimulus(t,d,f,answer):
     for k,h in enumerate(d['hits'][:3],1):
         for j,s in enumerate(h['spans'][1:]):
             context[f'D{k}{chr(97+j)}']=s['text']
+    if REVISED:
+        out.extend(k+' | '+single(s) for k,s in context.items())
+        shown=0
+        for k,p in opts.items():
+            c=p['methods'].get('discovery',{})
+            if is_second(c)!=isolated:continue
+            hint=evidence_hint(d,t,p)
+            if isolated:
+                out.append('X'+k+' | '+single(c['lead']['context']))
+                hint+=',X'+k
+            out.append(k+' ['+hint+'] | '+single(excerpt(p['doc'])))
+            shown+=1
+        if not shown and isolated:return ''
+        if not shown:out.append('EMPTY')
+        return '\n'.join(out)+'\n'
     for cand in f['ranked']:
         if 'previous' in cand['lead']:
             context.setdefault('P1',cand['lead']['context'])
@@ -760,12 +953,19 @@ def screen_packets():
         known=answers(start)
         for pos in range(start,end+1,4):
             text=''
+            extra=''
             for n in range(pos,min(pos+4,end+1)):
                 t,d,f=topics[n-1],ds[n-1],fs[n-1]
                 assert t['id']==d['id']==f['id']
                 answer=known[t['id']]
                 assert all(0<=idx<len(d['hits'][:10]) for idx in answer['refs'])
                 text+=stimulus(t,d,f,answer)
+                if REVISED:extra+=stimulus(t,d,f,answer,True)
+            if extra:
+                supplemental=path('extra-%02d.txt'%pos)
+                if not supplemental.exists():
+                    with supplemental.open('x') as out:out.write(extra)
+                assert supplemental.read_text()==extra
             name='blind-%02d.txt'%pos
             if not path(name).exists():
                 with path(name).open('x') as out:out.write(text)
@@ -874,6 +1074,15 @@ def screen(start):
             assert (ident,alias) not in detail
             detail[ident,alias]=dict(refs=[] if refs=='-' else refs.replace(' ','').split(','),quote=q,text=text)
     assert sorted(rows)==['Q%02d'%j for j in range(start,min(96,start+16))]
+    if REVISED and path('extra-screen.txt').exists():
+        for line in path('extra-screen.txt').read_text().splitlines():
+            if not line.strip():continue
+            ident,alias,label,refs,q,text=map(str.strip,line.split('|'))
+            if ident not in rows:continue
+            assert alias==chr(65+len(rows[ident])) and label in 'NKCDU?' and len(label)==1
+            rows[ident]+=label
+            if q!='-':
+                detail[ident,alias]=dict(refs=[] if refs=='-' else refs.replace(' ','').split(','),quote=q,text=text)
     return rows,detail
 
 def reference(h,s=None,q=None):
@@ -896,6 +1105,7 @@ def contexts(d,b,f):
         if k<=3:
             for j,s in enumerate(h['spans'][1:]):
                 refs[f'D{k}{chr(97+j)}']=reference(h,s)
+    if REVISED:return refs
     for c in f['ranked']:
         if 'previous' in c['lead']:
             hit=next(h for path in b['paths'] for h in path['kept'] if h['key']==c['lead']['source'])
@@ -915,6 +1125,47 @@ def known_pages():
 
 def page_ids(hits):
     return {p for h in hits for p in re.findall(r'WFS-\d{4}-\d+-p\d{3}',h['leaf'])}
+
+SCREEN_RULE=('Judge each offered addition on its own with the frozen answer and direct passages. '
+    'Check the suggested anchor and cite it when it supports the connection. '
+    'For a supplemental source cite both the direct anchor and the matching intermediate. '
+    'N=new detail with exact subject, role and date connection beyond the direct evidence. '
+    'K=independent corroboration, C=useful historical context, D=duplicate, U=unrelated, ?=uncertain. '
+    'Do not infer identity or photo matches. For N/K/C give an exact quote and a conservative German sentence.')
+
+def assessed_source(alias, offered, label, answer, d, b, common, ids):
+    """Check only the current method's evidence, even for an identical pooled passage."""
+    h=offered['doc']
+    direct={ids[v['key']] for v in d['hits'][:10]}
+    refs=dict(common)
+    required=[]
+    reasons=[]
+    lead=offered.get('lead')
+    if lead:
+        required.append(anchor_alias(d,lead))
+        if is_second(offered):
+            parent=next(x for branch in b['paths'] for x in branch['kept'] if x['key']==lead['source'])
+            if ids[parent['key']] in direct or ids[parent['key']]==ids[h['key']]:
+                reasons.append('repeated intermediate source')
+            if parent['revision']!=lead['revision'] or parent['correction']!=lead['correction'] or (
+                    excerpt(parent),parent['spans'][0]['start'])!=(lead['context'],lead['offset']):
+                raise ValueError('Intermediate span changed')
+            required.append('X'+alias)
+            refs['X'+alias]=reference(parent)
+    citation=cite(h,answer['quote']) if answer else None
+    if ids[h['key']] in direct:reasons.append('same underlying source')
+    if h['kind'] in UNTRUSTED:reasons.append('non-source')
+    if label in 'NKC' or answer:
+        if not citation:reasons.append('untraceable quote')
+        cited=answer['refs'] if answer else []
+        if any(k not in refs or refs[k]['kind'] in UNTRUSTED for k in cited):
+            reasons.append('unverified bridge')
+        if not set(required)<=set(cited):reasons.append('missing bridge')
+        if any(near_copy(excerpt(h),excerpt(dh)) for dh in d['hits'][:10]):
+            reasons.append('direct reprint')
+    return dict(assessed='?' if reasons else label,withheld=reasons,citation=citation,
+                required=required,links={k:refs[k] for k in (answer or {}).get('refs',[]) if k in refs},
+                proposal_id=sha(dump([source_id(h),lead])))
 
 def adjudicate(data,partial=False):
     priors=read('priors.json')['topics']
@@ -940,6 +1191,13 @@ def adjudicate(data,partial=False):
         for (alias,p),label in zip(choices.items(),labels[ident],strict=True):
             answer=detail.get((ident,alias))
             h=p['doc']
+            if REVISED:
+                for arm,own in p['methods'].items():
+                    verdict=assessed_source(alias,own,label,answer,d,b,refs,ids)
+                    if verdict['withheld']:print('Withheld',ident,alias,arm,label,verdict['withheld'])
+                    items.append(dict(alias=alias,doc=own['doc'],identity=ids[own['doc']['key']],
+                        methods={arm:own},label=label,proposal=answer,shared=len(p['methods'])>1,**verdict))
+                continue
             citation=cite(h,answer['quote']) if answer else None
             reasons=[]
             if ids[h['key']] in original:
@@ -981,6 +1239,11 @@ def adjudicate(data,partial=False):
             screening=dict(model=MODEL,prompt=PROMPT,block=start,stimulus_sha256=sha(stimulus(t,d,f,ans)),
                            labels=labels[ident],versions=read('environment.json')['versions']),
             snapshot=read('snapshot.json')['fingerprint']))
+        if REVISED:
+            records[-1]['screening']['isolated_sha256']=sha(stimulus(t,d,f,ans,True))
+            records[-1]['screening']['prompt']=SCREEN_RULE
+            for arm in ARMS:
+                outcome[arm]['context']=any(x['assessed']=='C' and arm in x['methods'] for x in items)
     print('Screened',len(records),collections.Counter(r['winner'] for r in records))
     return records
 
@@ -996,6 +1259,7 @@ def group(rows):
         side=[r['outcome'][arm] for r in rows]
         out[arm]=dict(wins=wins[arm],empty=sum(not s['offered'] for s in side),labels=dict(sorted(counts.items())),
                       **{k:sum(s[k] for s in side) for k in ('offered','new','corroborated','cross','second')})
+        if REVISED:out[arm]['context']=sum(s['context'] for s in side)
     return out
 
 def summary(data,rows):
@@ -1016,17 +1280,27 @@ def summary(data,rows):
                 reject.update(pathdata.get('rejected',{}))
                 for unit,counts in item['stats'].items():stats[unit].update(counts)
     m=lines('models.jsonl')
-    for item in m:times['CPX '+item['stage']+' '+item['kind']]+=item['wall']
+    extras={}
+    if REVISED:
+        reuse=read('retained.json')['cache_rows'] if path('retained.json').exists() else 0
+        fresh=m[reuse:]
+        gates=[gate for _,_,b,f in data for stage in (b,f) for gate in stage.get('gates',[])]
+        errors['frequency']=sum(bool(gate['error']) for gate in gates)
+        times['frequency']=sum(gate['seconds'] for gate in gates)
+        extras=dict(frequency_checks=len(gates),cached_calls=reuse,
+                    new_inputs=sum(len(r['texts']) for r in fresh),
+                    new_unique=len({s for r in fresh for s in r['texts']}-{s for r in m[:reuse] for s in r['texts']}))
+    for item in m[extras.get('cached_calls',0):]:times['CPX '+item['stage']+' '+item['kind']]+=item['wall']
     totals={k:dict(**v,streams=dict(stats[k])) for k,v in read('census.json').items()}
     recovered={}
     for name in ('review','independent'):
         recovered[name]={k:sum(len(r['recovery'][name][k]) for r in rows) for k in ('pages','direct',*ARMS)}
-    return dict(groups=groups,seconds={k:round(v,3) for k,v in times.items()},errors=errors,
+    return dict(**extras,groups=groups,seconds={k:round(v,3) for k,v in times.items()},errors=errors,
         units=totals,post_filter=reject,recovered=recovered,
         direct_fallback=sum(len(d['searches'])>1 for t,d,b,f in data),
         paths=sum(len(b['paths']) for t,d,b,f in data),second=sum(bool(f['second']) for t,d,b,f in data),
         second_offered=sum(any('previous' in c['lead'] for c in f['ranked']) for t,d,b,f in data),
-        shared=sum(len(x['methods'])==2 for r in rows for x in r['proposals']),
+        shared=sum(len({x['alias'] for x in r['proposals'] if x.get('shared',len(x['methods'])==2)}) for r in rows),
         withheld=[(r['topic']['id'],x['alias'],x['label'],x['withheld']) for r in rows for x in r['proposals'] if x['withheld']],
         payloads=sum(len(row['texts']) for row in m),peak_kib=max(row['peak_kib'] for row in m),
         truncated=sum(row.get('truncated',0) for row in m))
@@ -1040,7 +1314,7 @@ def candidate_card(r,arm):
         text=proposal['text']
         evidence=[x['citation']]
         for key in proposal['refs']:
-            evidence.append(r['contexts'][key])
+            evidence.append(x.get('links',r['contexts'])[key])
     else:
         text='Belegstelle zum Vergleich'
         h=x['doc']
@@ -1058,14 +1332,27 @@ def candidate_card(r,arm):
     return dict(text=text,evidence=evidence),x['alias']
 
 def audit(rows):
-    seed='discovery-v2-audit-20261221'
+    seed='discovery-audit-'+RUN if REVISED else 'discovery-v2-audit-20261221'
     rng=random.Random(seed)
     selected=[]
-    for groupname in ('discovery','ordinary','ties'):
-        pool=[r for r in rows if r['winner']==groupname or
-              (groupname=='ties' and r['winner'] in ('both','neither'))]
-        selected+=rng.sample(pool,min(4,len(pool)))
-    selected+=rng.sample([r for r in rows if r not in selected],12-len(selected))
+    if REVISED:
+        # Draw genuine pairs. Prefer subjects that did not appear in the prior audit.
+        with zipfile.ZipFile(ROOT/'search-discovery-20261221-evidence.zip') as z:
+            seen={c['topic'] for c in json.loads(z.read('audit-key.json'))['cards'].values()}
+        paired=[r for r in rows if all(r['outcome'][arm]['offered'] for arm in ARMS)]
+        rng.shuffle(paired)
+        paired.sort(key=lambda r:r['topic']['id'] in seen)
+        for groupname in ('discovery','ordinary','ties'):
+            pool=[r for r in paired if r['winner']==groupname or
+                  (groupname=='ties' and r['winner'] in ('both','neither'))]
+            selected+=pool[:4]
+        selected+=[r for r in paired if r not in selected][:12-len(selected)]
+    else:
+        for groupname in ('discovery','ordinary','ties'):
+            pool=[r for r in rows if r['winner']==groupname or
+                  (groupname=='ties' and r['winner'] in ('both','neither'))]
+            selected+=rng.sample(pool,min(4,len(pool)))
+        selected+=rng.sample([r for r in rows if r not in selected],12-len(selected))
     rng.shuffle(selected)
     assert len({r['topic']['kind'] for r in selected})==2
     cards=[]
@@ -1082,16 +1369,40 @@ def audit(rows):
         for side,arm in zip(('left','right'),sides):
             card[side],alias=candidate_card(r,arm)
             mapping[side]=dict(arm=arm,alias=alias,new=r['outcome'][arm]['new'])
+            if REVISED:
+                item=next((x for x in r['proposals'] if x['alias']==alias and arm in x['methods']),None)
+                mapping[side].update(label=item['assessed'] if item else '?',
+                                     proposal_id=item['proposal_id'] if item else None)
         cards.append(card)
         hidden[ident]=mapping
+    if REVISED:
+        return runpy.run_path(str(TOOLS/'workbench-discovery-cards.py'))['render_bound'](
+            cards,dict(seed=seed,cards=hidden),dict(run=RUN,snapshot=rows[0]['snapshot'],trace=sha(dump(rows))))
     assert any(v['group']=='neither' for v in hidden.values())
     html=runpy.run_path(str(TOOLS/'workbench-discovery-cards.py'))['render'](cards)
     assert html.count('<article data-id=')==12 and '<mark>' in html and 'discovery' not in html
     return html,dict(seed=seed,cards=hidden)
 
 def human_decisions(filename):
+    if REVISED:
+        score=runpy.run_path(str(TOOLS/'workbench-discovery-cards.py'))['score_bound']
+        key=read('audit-key.json')
+        if key['run']['run']!=RUN or key['run']['trace']!=sha(dump(lines('trace.jsonl'))):
+            raise ValueError('Audit run or evidence changed')
+        print(dump(score(key,json.loads(Path(filename).read_text()))))
+        return
     mapping=read('audit-key.json')['cards']
-    decisions=json.loads(Path(filename).read_text())['answers']
+    # Legacy exports carry no packet digest. Limit them to the frozen original
+    # mapping and keep archival usefulness separate from factual novelty.
+    old=ROOT/'search-discovery-20261221-evidence.zip'
+    if R['sha'](old.read_bytes())!=B['fixtures']()['historical_bundle']:
+        raise ValueError('Legacy archive changed')
+    with zipfile.ZipFile(old) as z:
+        if mapping!=json.loads(z.read('audit-key.json'))['cards']:
+            raise ValueError('Legacy assignment changed')
+    export=json.loads(Path(filename).read_text())
+    if set(export)!={'answers'}:raise ValueError('Expected original legacy export')
+    decisions=export['answers']
     used=set()
     counts=collections.Counter()
     for ans in decisions:
@@ -1111,8 +1422,8 @@ def human_decisions(filename):
                 assert not save
                 continue
             counts[expected['arm']+('_saved' if save else '_rejected')]+=1
-            counts['disagreements']+=save!=expected['new']
-    print(dump(dict(counts=counts,unreviewed=len(mapping)-len(used))))
+            counts['factual_judgments']+=0
+    print(dump(dict(legacy_unbound=True,counts=counts,unreviewed=len(mapping)-len(used))))
 
 if __name__=='__main__' and os.environ['PILOT_TASK']=='recursive_v2audit':
     human_decisions(os.environ['AUDIT_FILE'])
@@ -1224,6 +1535,11 @@ def outputs():
         for pos in range(start,end,4):
             expected=''.join(stimulus(t,d,f,ans[t['id']]) for t,d,b,f in data[pos-1:min(pos+4,end)-1])
             assert path('blind-%02d.txt'%pos).read_text()==expected
+            if REVISED:
+                isolated=''.join(stimulus(t,d,f,ans[t['id']],True) for t,d,b,f in data[pos-1:min(pos+4,end)-1])
+                packet=path('extra-%02d.txt'%pos)
+                assert packet.exists()==bool(isolated)
+                if isolated:assert packet.read_text()==isolated
     rows=adjudicate(data)
     html,key=audit(rows)
     results=summary(data,rows)
@@ -1240,8 +1556,14 @@ def outputs():
                 assert x['citation'] and x['citation']['quote'] in x['citation']['text']
                 assert x['identity'] not in r['direct_identities']
     results.update(validation=checks,regression=tests)
+    if REVISED:
+        analysis=runpy.run_path(str(TOOLS/'workbench-discovery-analysis.py'))
+        results.update(analysis['analyze'](globals(),data,rows,key))
+        narrative=analysis['report'](RUN,results,rows)
+    else:
+        narrative=report(results,rows,checks)
     return {'trace.jsonl':''.join(dump(r)+'\n' for r in rows),'audit.html':html,
-            'audit-key.json':dump(key),'summary.json':dump(results),'report.md':report(results,rows,checks)}
+            'audit-key.json':dump(key),'summary.json':dump(results),'report.md':narrative}
 
 def bundle(verify):
     artifacts=outputs()
@@ -1252,7 +1574,17 @@ def bundle(verify):
     files+=[name for name in ('audit-texts.txt','audit-wording.txt') if path(name).exists()]
     sources=['workbench-'+name for name in ['discovery.py','discovery.sh','discovery-cards.py','discovery-priors.py',
              'recursive-search.py','search-expansion.py','encoder-pilot.py','search-benchmark.py','extraction-probe.py']]
+    if REVISED:
+        files+=['retained.json','frozen-identities.json','fetches.json','comparison.json','extra-screen.txt']
+        files+=['extra-%02d.txt'%n for n in range(1,96,4) if path('extra-%02d.txt'%n).exists()]
+        files+=['rank-%02d.txt'%n for n in range(1,96,4)]
+        files+=['order-%02d.txt'%n for n in range(1,96,24)]
+        sources+=['workbench-discovery-checks.py','workbench-discovery-analysis.py','workbench-shortlist-comparison.py']
     members={name:path(name).read_bytes() for name in files}
+    if REVISED:
+        for name in ('src/archive_research/web/search_shortlist.py','tests/test_search_shortlist.py',
+                     'tests/test_discovery_cards.py'):
+            members[name]=(TOOLS.parent/name).read_bytes()
     members.update({'tools/'+name:(TOOLS/name).read_bytes() for name in sources})
     members.update({name:content.encode() for name,content in artifacts.items()})
     bundle=path('evidence.zip')
@@ -1265,7 +1597,7 @@ def bundle(verify):
                 with dest.open('x') as out:out.write(value)
         manifest=dict(sha256={name:R['sha'](content) for name,content in members.items()},
             fixture_sha256={k:R['sha']((ROOT/('search-'+k+'-20261221-evidence.zip')).read_bytes())
-                            for k in ('expansion','recursive','astra')},model=MODEL,prompt=PROMPT,
+                            for k in ('expansion','recursive','astra')},model=MODEL,prompt=SCREEN_RULE if REVISED else PROMPT,
             rubric='N new, K independent corroboration, C context, D duplicate, U unrelated, ? uncertain. Cite aliases with a continuous verbatim quote and cautious German sentence. No inferred identity, roles, dates or unseen image matches.',
             mapping='aliases in trace.jsonl bind to full revision, source and passage. Offsets count Unicode characters.')
         with zipfile.ZipFile(bundle,'x',compression=zipfile.ZIP_DEFLATED) as z:
@@ -1276,6 +1608,9 @@ def bundle(verify):
         # The original private bundle predates separating its subjects and study
         # notes from the scripts. Pin that exact archive, verify its old source
         # and narrative in place, and independently regenerate every data file.
+        if REVISED:
+            assert manifest['prompt']==SCREEN_RULE and manifest['model']==MODEL
+            assert set(manifest['sha256'])==set(members)
         if verify and RUN=='20261221':
             assert R['sha'](bundle.read_bytes())==B['fixtures']()['historical_bundle']
             for name in sources:
@@ -1295,3 +1630,36 @@ def bundle(verify):
 
 if __name__=='__main__' and os.environ['PILOT_TASK'] in ('recursive_v2publish','recursive_v2verify'):
     bundle(os.environ['PILOT_TASK']=='recursive_v2verify')
+
+if __name__=='__main__' and os.environ['PILOT_TASK']=='recursive_v2test':
+    regression()
+
+def replay_fetches(data):
+    """Measure raw hit coverage independently after the methods have frozen."""
+    cache={}
+    checks=[]
+    with snapshot() as (cur,store):
+        for t,d,b,f in data:
+            for branch in b['paths']+([f['second']] if f['second'] else []):
+                log=branch['lookup']
+                assert len(log['searches'])==1
+                rec=log['searches'][0]
+                query=rec['q']
+                if rec['error']:
+                    checks.append(dict(id=t['id'],query=query,error=rec['error'],hits=[]))
+                    continue
+                if query not in cache:
+                    with transaction.atomic(using='workbench'):
+                        hits=ar.text_hits(query,unit='',limit=40)
+                    cache[query]=[dict(key=h['key'],leaf=dump(cp._leaf(h))) for h in hits]
+                assert len(cache[query])==rec['raw'],(t['id'],query)
+                assert {h['key'] for h in branch['kept']}<= {h['key'] for h in cache[query]} or all(
+                    h['leaf'] in {v['leaf'] for v in cache[query]} for h in branch['kept'])
+                checks.append(dict(id=t['id'],query=query,error=None,hits=cache[query]))
+    with snapshot():pass
+    if not path('fetches.json').exists():save('fetches.json',checks)
+    assert checks==read('fetches.json')
+    print('Verified replay of raw hit counts and kept sources',len(checks))
+
+if __name__=='__main__' and os.environ['PILOT_TASK']=='recursive_v2fetches':
+    replay_fetches(load_run())

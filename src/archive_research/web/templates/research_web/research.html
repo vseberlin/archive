@@ -4,6 +4,7 @@
 {% block body_class %}workbench-page{% endblock %}
 {% block extra_head %}
 <style>
+{% include 'research_web/wf_directory_style.html' %}
 .rs{max-width:1180px;margin:auto;overflow-wrap:anywhere}
 .rs small{font-size:.87rem;color:#505964}.rs h2{margin:28px 0 12px}.rs h3{margin:6px 0}.rs p{margin:6px 0 12px}
 .rs-form{display:grid;grid-template-columns:2fr 1fr auto;align-items:end;gap:12px}
@@ -31,12 +32,14 @@
   <h1>Archivsuche</h1>
   <nav aria-label="Weitere Suchmöglichkeiten">
     <a href="{% url 'workbench_reading' %}">OCR und Handschrift</a>
+    {% if reviewed_enabled %}<a href="{% url 'reviewed_discovery' %}">Bewertete WF-Suchhinweise</a>{% endif %}
     {% if has_panel %}<a href="{% url 'reproduction_panel' %}">Abdrucksuche</a>{% endif %}
   </nav>
   {% if offline %}<p role="alert" class="notice">Die Suche konnte nicht abgeschlossen werden. Bitte versuchen Sie es mit einem genaueren Begriff erneut.</p>
   {% else %}
     <form class="rs-form" role="search">
-      {% if seed %}<label>Bildvergleich mit<select name="bild">{% for space in spaces %}<option value="{{ space.key }}"{% if space.key == selected.key %} selected{% endif %}>{{ space.label }}</option>{% endfor %}</select></label>
+      {% if batch %}<input type="hidden" name="bild" value="{{ batch.key }}"><label>Bildvergleich mit<select name="method">{% for m in methods %}<option value="{{ m }}"{% if m == method %} selected{% endif %}>{{ m }}{% if m == 'SIFT' %} + RANSAC{% endif %}</option>{% endfor %}</select></label>
+      {% elif seed %}<label>Bildvergleich mit<select name="bild">{% for space in spaces %}<option value="{{ space.key }}"{% if space.key == selected.key %} selected{% endif %}>{{ space.label }}</option>{% endfor %}</select></label>
       {% else %}<label>Name, Begriff oder Signatur<input type="search" name="q" value="{{ q }}" maxlength="160" placeholder="Titel, Person, Ort oder Bildnummer"></label>{% endif %}
       <label>Sammlung<select name="unit"><option value="">Alle Sammlungen ({{ units|length }})</option>
       {% for u in units %}<option value="{{ u.unit }}"{% if u.unit == unit %} selected{% endif %}>{{ u.label|default:u.unit }}</option>{% endfor %}</select></label>
@@ -44,6 +47,7 @@
     </form>
     {% if not q and not item and not seed and not unit %}
       <p>Durchsuchen Sie Katalogtexte, Findmittel, OCR und Handschriftentwürfe. Wählen Sie eine Sammlung für den Einstieg über ein Bild.</p>
+      {% if has_directory %}<p>Bei Namen im WF-Sender führt „Archiv WF“ zu Verzeichnissen und Gebäudeplänen. Für alle Jahrgänge suchen Sie den Nachnamen in der Sammlung Archiv WF.</p>{% endif %}
       {% if example %}<p><a href="?q=Filmtrommel">Beispiel öffnen · Filmtrommel im Fotoarchiv und im Forschungsbericht</a></p>{% endif %}
     {% endif %}
     {% if unresolved %}<p class="notice">Der gespeicherte Bildvergleich lässt sich nicht eindeutig mit den aktuellen Belegen verbinden. Die Zuordnung bleibt offen.</p>{% endif %}
@@ -51,6 +55,10 @@
     {% if equipment or building %}{% include 'research_web/research_entity.html' %}{% endif %}
     {% if trail %}{% include 'research_web/research_trail.html' %}{% endif %}
     {% if review_error %}<p class="notice">Gespeicherte Prüfungen konnten nicht vollständig geladen werden.</p>{% endif %}
+    {% if q and unit %}<p><a href="?q={{ q|urlencode }}{% if word_part %}&amp;wortteil=1{% endif %}">„{{ q }}“ in allen Sammlungen suchen</a></p>{% endif %}
+    {% include 'research_web/research_links.html' with links=research_links only %}
+    {% if directory_unavailable %}<p class="notice">Die WF-Verzeichnisse sind derzeit nicht verfügbar.</p>{% endif %}
+    {% include 'research_web/wf_directory.html' with groups=directory only %}
     {% if other_notes %}
       <h2>Gespeicherte Befunde</h2>
       {% for note in other_notes %}
@@ -76,6 +84,7 @@
         {% for line in pair.lines %}
           <small>Bildunterschrift zum Ausschnitt · {{ line.relationship.author }} · Stand {{ line.relationship.revision }}</small>
           <p>{{ line.text }}</p>
+          {% include 'research_web/wf_directory.html' with groups=line.directory only %}
           {% if line.transcription %}
             <details><summary>Ursprüngliche OCR · Lesung von {{ line.transcription.author }}, Stand {{ line.transcription.revision }}</summary><p>{{ line.original }}</p></details>
           {% endif %}
@@ -93,6 +102,7 @@
         {% if reading.verdict %}<p>{{ reading.origin }} · Bewertung des Vorschlags „{{ reading.verdict }}“</p>{% endif %}
         {% if reading.relationship %}<p>Bezug zum Foto · {{ reading.relationship }} · {{ reading.review.author }} · Stand {{ reading.review.revision }}</p>{% endif %}
         <p>{{ reading.text }}</p>{% if reading.note %}<p>{{ reading.note }}</p>{% endif %}
+        {% include 'research_web/wf_directory.html' with groups=reading.directory only %}
         <details><summary>Ursprüngliche Lesung oder Vorlage</summary><p>{{ reading.original }}</p></details>
         <p>{{ reading.citation }}<br><a href="{{ reading.scan }}">Scan öffnen</a>
         {% if reading.detail %} · <a href="{{ reading.detail }}">Gedruckte Zeile</a>{% endif %}
@@ -169,7 +179,12 @@
         </aside>
       {% endif %}
     {% endif %}
-    {% if seed %}<h2>Ähnliche Bilder</h2><p>Bis zu 20 Treffer im selben Bildmodell. Der Wert misst Bildähnlichkeit. Er belegt weder einen Abdruck noch die Identität einer Person.</p>
+    {% if seed %}<h2>Ähnliche Bilder{% if method %} · {{ method }}{% endif %}</h2>
+    {% for space in legacy_spaces %}<a href="?bild={{ space.key|urlencode:'' }}&amp;unit={{ unit|urlencode:'' }}">{{ space.label }}</a>{% endfor %}
+    {% for warning in visual_warnings %}<p role="status" class="notice">{{ warning }}</p>{% endfor %}
+    {% if method == 'Kombiniert' %}<p>DINOv3, CLIP und SIFT suchen getrennt vom selben Bild aus. Gemeinsame Begriffe oder Namen können einen Treffer höher einordnen.</p>{% endif %}
+    {% if method == 'SIFT' or method == 'Kombiniert' %}<p>Bis zu fünf Paare werden geometrisch geprüft. RANSAC zählt übereinstimmende Punkte. Treffer ohne Prüfvermerk sind ungeprüft.</p>{% endif %}
+    <p>Bis zu 20 Hinweise. Ähnlichkeit allein belegt weder einen Abdruck noch die Identität einer Person.</p>
     {% elif images and record %}<h2>Bilder zur Quelle</h2>
     {% elif unit and not q %}<h2>Bilder aus {{ unit }}</h2>{% endif %}
     {% if images %}<div class="rs-gallery">{% for hit in images %}{% include 'research_web/research_image.html' %}{% endfor %}</div>
