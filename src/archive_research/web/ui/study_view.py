@@ -24,8 +24,10 @@ def _assistant(data):
         rows = findings.history(authored.Journal('entities').read())
         if data['revision'] != len(rows):
             raise ReviewConflict('Changed study')
+        resolve = photo_study.current_evidence()
+        rows = findings.reopen(rows, resolve)
         state = rows[-1]['state'] if rows else findings.initial()
-        packet = research_assistant.packet(data, photo_study.current_evidence(), state)
+        packet = research_assistant.packet(data, resolve, state)
     result, status = research_assistant.suggest(packet)
     return JsonResponse(result, status=status, headers={'Cache-Control':'no-store'})
 
@@ -63,15 +65,17 @@ def study(request, *, photo_key=None, photo_only=False):
             if request.GET.get('method') == 'Lokal':
                 cur.execute("SET LOCAL statement_timeout = '12s'")
             if 'method' in request.GET or 'candidate' in request.GET:
-                rows = findings.history(journal, case)
+                resolve = photo_study.current_evidence(case)
+                rows = findings.reopen(findings.history(journal, case), resolve)
                 state = rows[-1]['state'] if rows else findings.initial()
                 if 'candidate' in request.GET:
                     # Reopen one excluded result on demand, even after a reload.
                     key = findings.clean(request.GET['candidate'],1024)
-                    prior = next((r['state']['ignored'][key] for r in reversed(rows)
-                                  if r['action']=='ignore' and r['key']==key), None)
-                    require(prior, 'Unknown exclusion')
-                    item = photo_study.current_evidence(case)(key)
+                    index = next((i for i in reversed(range(len(rows)))
+                                  if rows[i]['action']=='ignore' and rows[i]['key']==key), None)
+                    require(index is not None, 'Unknown exclusion')
+                    prior = findings.reopen(rows, resolve, index)[index]['state']['ignored'][key]
+                    item = resolve(key)
                     if item['revision'] != prior['revision']:
                         raise ReviewConflict('Changed candidate')
                     if prior.get('query'):

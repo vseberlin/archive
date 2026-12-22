@@ -1,0 +1,2093 @@
+{
+  "provenance": {
+    "commit": "4803990985ea3e6a734bc85d5dd3f1af5cbd8e09",
+    "writer": "study_findings.commit, photo_study.current_evidence, archive_search.photo_matches and ReviewStore from this commit. Synthetic TFA-1, probe-0 and line1. Each link and ignore started with an empty in-memory journal. Records decoded as JSON without recalculating revisions. For overflow, 20 earlier accepted probe-1 through probe-20 pairs preceded probe-0. Only the decisive final match is stored."
+  },
+  "studies": {
+    "accepted": {
+      "reviews": [
+        {
+          "author": "reviewer",
+          "created_at": "2026-12-22T17:25:33.367828+00:00",
+          "metadata_adopted": false,
+          "records": [
+            {
+              "binding": "9bc49ffb907ebf3abba5b6521f6cdfc4d142553e81b65c472dd30595a51c2619",
+              "evidence": {
+                "crop": {
+                  "box_pdf_pt_xyxy": [
+                    10,
+                    4,
+                    50,
+                    50
+                  ],
+                  "coordinate_space": "pdf CropBox points, top-left",
+                  "image": {
+                    "member": "views/probe-0.png",
+                    "member_sha256": "04d5bd5794b8fe39fcc1eafee0fe828602171710f008a0b2e66a7626ad24cfe7",
+                    "path": "wf-sender/crops.zip",
+                    "root": "research",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+                  "page_key": "wf-sender:page:[\"issue-p002\"]",
+                  "pdf_dimensions_pt": [
+                    100,
+                    100
+                  ],
+                  "result": {
+                    "member": "regions.json",
+                    "path": "wf-sender/crops.zip",
+                    "root": "research",
+                    "selector": "/rows/1",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "source": {
+                    "page": 2,
+                    "path": "units/wf-sender/masters/issue.pdf",
+                    "representation": "master",
+                    "root": "holdings",
+                    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                  }
+                },
+                "photo": {
+                  "display": {
+                    "path": "units/tfa/export/TFA-1.jpg",
+                    "root": "holdings",
+                    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  },
+                  "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+                  "source": {
+                    "path": "units/tfa/masters/TFA-1.tif",
+                    "root": "holdings",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              },
+              "keys": [
+                "tfa:catalogue.objects:[\"TFA-1\"]",
+                "wf-sender:region:[\"wf-figure\",\"probe-0\"]"
+              ],
+              "kind": "match",
+              "reason": "fixture",
+              "revision": 1,
+              "status": "accepted",
+              "supersedes": null
+            }
+          ],
+          "schema": 1
+        },
+        {
+          "author": "reviewer",
+          "created_at": "2026-12-22T17:25:33.370349+00:00",
+          "metadata_adopted": false,
+          "records": [
+            {
+              "binding": "822edc455adb7efed1a37112f9f93a20eb56db0b1653da40f1ae8fe65af0aae3",
+              "evidence": {
+                "association": {
+                  "path": "wf-sender/captions.json",
+                  "root": "research",
+                  "selector": "/pages/1/figures/1",
+                  "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                },
+                "crop": {
+                  "box_pdf_pt_xyxy": [
+                    10,
+                    4,
+                    50,
+                    50
+                  ],
+                  "coordinate_space": "pdf CropBox points, top-left",
+                  "image": {
+                    "member": "views/probe-0.png",
+                    "member_sha256": "04d5bd5794b8fe39fcc1eafee0fe828602171710f008a0b2e66a7626ad24cfe7",
+                    "path": "wf-sender/crops.zip",
+                    "root": "research",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+                  "page_key": "wf-sender:page:[\"issue-p002\"]",
+                  "pdf_dimensions_pt": [
+                    100,
+                    100
+                  ],
+                  "result": {
+                    "member": "regions.json",
+                    "path": "wf-sender/crops.zip",
+                    "root": "research",
+                    "selector": "/rows/1",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "source": {
+                    "page": 2,
+                    "path": "units/wf-sender/masters/issue.pdf",
+                    "representation": "master",
+                    "root": "holdings",
+                    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                  }
+                },
+                "line": {
+                  "box_pdf_pt_xyxy": [
+                    10,
+                    52,
+                    50,
+                    56
+                  ],
+                  "coordinate_space": "pdf CropBox points, top-left",
+                  "key": "wf-sender:passage:[\"caption\",\"issue-p002\",\"line1\"]",
+                  "page_key": "wf-sender:page:[\"issue-p002\"]",
+                  "pdf_dimensions_pt": [
+                    100,
+                    100
+                  ],
+                  "raw_ocr": "Abteilung: SRS 461. Röhrenaufbau Glimmerfertigung.",
+                  "result": {
+                    "path": "wf-sender/captions.json",
+                    "root": "research",
+                    "selector": "/pages/1/caption_candidates/0",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "source": {
+                    "page": 2,
+                    "path": "units/wf-sender/masters/issue.pdf",
+                    "representation": "master",
+                    "root": "holdings",
+                    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                  }
+                }
+              },
+              "keys": [
+                "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+                "wf-sender:passage:[\"caption\",\"issue-p002\",\"line1\"]"
+              ],
+              "kind": "relationship",
+              "revision": 1,
+              "role": "caption",
+              "supersedes": null
+            },
+            {
+              "binding": "a056e0ec21f9d364b00be9ed78c07a18a66fea301ae306373cd29d1764c5153d",
+              "evidence": {
+                "line": {
+                  "box_pdf_pt_xyxy": [
+                    10,
+                    52,
+                    50,
+                    56
+                  ],
+                  "coordinate_space": "pdf CropBox points, top-left",
+                  "key": "wf-sender:passage:[\"caption\",\"issue-p002\",\"line1\"]",
+                  "page_key": "wf-sender:page:[\"issue-p002\"]",
+                  "pdf_dimensions_pt": [
+                    100,
+                    100
+                  ],
+                  "raw_ocr": "Abteilung: SRS 461. Röhrenaufbau Glimmerfertigung.",
+                  "result": {
+                    "path": "wf-sender/captions.json",
+                    "root": "research",
+                    "selector": "/pages/1/caption_candidates/0",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "source": {
+                    "page": 2,
+                    "path": "units/wf-sender/masters/issue.pdf",
+                    "representation": "master",
+                    "root": "holdings",
+                    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                  }
+                }
+              },
+              "keys": [
+                "wf-sender:passage:[\"caption\",\"issue-p002\",\"line1\"]"
+              ],
+              "kind": "transcription",
+              "revision": 1,
+              "supersedes": null,
+              "text": "Abteilung: TT 9"
+            }
+          ],
+          "schema": 1
+        }
+      ],
+      "link": {
+        "action": "link",
+        "author": "reviewer",
+        "created_at": "2026-12-22T17:25:33.480136+00:00",
+        "entity": "tfa:catalogue.objects:[\"TFA-1\"]",
+        "fields": {
+          "description": "issue-p002 — Vergleichsmaterial.",
+          "tags": "",
+          "title": "Elektronenröhre"
+        },
+        "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+        "kind": "study",
+        "label": "Verbindung · issue-p002",
+        "metadata_adopted": false,
+        "plan": "3aae0fd625de23363b1d14df911553d6bed64ceb10aeb150b91eed272b7779d3",
+        "revision": 1,
+        "source": {
+          "label": "Elektronenröhre",
+          "photo_study": true,
+          "photos": [
+            {
+              "group": "Ausgangsfoto",
+              "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          ],
+          "questions": [
+            {
+              "answer": "Elektronenröhre",
+              "group": "Gerät",
+              "id": "subject",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Was zeigt die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "order",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Wer gab das Foto in Auftrag?"
+            },
+            {
+              "answer": "",
+              "group": "Abteilung",
+              "id": "department",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Welche Abteilung nennt der Katalog?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "people",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wer ist abgebildet und in welcher Funktion?"
+            },
+            {
+              "answer": "",
+              "group": "Datierung",
+              "hint": "",
+              "id": "date",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wann entstand die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Verwendung",
+              "id": "use",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wofür wurde das Motiv verwendet?"
+            },
+            {
+              "answer": "",
+              "group": "Veröffentlichung",
+              "hint": "",
+              "id": "print",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche Veröffentlichung ist belegt?"
+            },
+            {
+              "answer": "",
+              "group": "Zusammenhang",
+              "id": "series",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche weiteren Aufnahmen gehören dazu?"
+            }
+          ]
+        },
+        "state": {
+          "answers": {},
+          "custom": {},
+          "goals": [
+            "Gerät",
+            "Verwendung"
+          ],
+          "ignored": {},
+          "links": {
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "label": "issue-p002",
+              "meanings": {
+                "Vergleichsmaterial": "supported"
+              },
+              "note": "",
+              "origin": 1
+            }
+          },
+          "manual": {},
+          "pins": [],
+          "roles": [],
+          "sources": {
+            "tfa:catalogue.objects:[\"TFA-1\"]": {
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222",
+              "title": "TFA-1"
+            },
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "revision": "c13fd37d8c418e55f1913d54c55faff840cfcce90e7754978e75dac1d0578a49",
+              "title": "issue-p002"
+            }
+          }
+        }
+      },
+      "unlink": {
+        "action": "unlink",
+        "author": "reviewer",
+        "created_at": "2026-12-22T17:25:33.482455+00:00",
+        "entity": "tfa:catalogue.objects:[\"TFA-1\"]",
+        "fields": {
+          "description": "",
+          "tags": "",
+          "title": "Elektronenröhre"
+        },
+        "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+        "kind": "study",
+        "label": "Verbindung entfernt · issue-p002",
+        "metadata_adopted": false,
+        "plan": "3aae0fd625de23363b1d14df911553d6bed64ceb10aeb150b91eed272b7779d3",
+        "revision": 2,
+        "state": {
+          "answers": {},
+          "custom": {},
+          "goals": [
+            "Gerät",
+            "Verwendung"
+          ],
+          "ignored": {},
+          "links": {},
+          "manual": {},
+          "pins": [],
+          "roles": [],
+          "sources": {
+            "tfa:catalogue.objects:[\"TFA-1\"]": {
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222",
+              "title": "TFA-1"
+            }
+          }
+        }
+      },
+      "ignore": {
+        "action": "ignore",
+        "author": "reviewer",
+        "created_at": "2026-12-22T17:25:33.484555+00:00",
+        "entity": "tfa:catalogue.objects:[\"TFA-1\"]",
+        "fields": {
+          "description": "",
+          "tags": "",
+          "title": "Elektronenröhre"
+        },
+        "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+        "kind": "study",
+        "label": "Ohne Bezug · issue-p002",
+        "metadata_adopted": false,
+        "plan": "3aae0fd625de23363b1d14df911553d6bed64ceb10aeb150b91eed272b7779d3",
+        "revision": 1,
+        "source": {
+          "label": "Elektronenröhre",
+          "photo_study": true,
+          "photos": [
+            {
+              "group": "Ausgangsfoto",
+              "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          ],
+          "questions": [
+            {
+              "answer": "Elektronenröhre",
+              "group": "Gerät",
+              "id": "subject",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Was zeigt die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "order",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Wer gab das Foto in Auftrag?"
+            },
+            {
+              "answer": "",
+              "group": "Abteilung",
+              "id": "department",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Welche Abteilung nennt der Katalog?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "people",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wer ist abgebildet und in welcher Funktion?"
+            },
+            {
+              "answer": "",
+              "group": "Datierung",
+              "hint": "",
+              "id": "date",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wann entstand die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Verwendung",
+              "id": "use",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wofür wurde das Motiv verwendet?"
+            },
+            {
+              "answer": "",
+              "group": "Veröffentlichung",
+              "hint": "",
+              "id": "print",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche Veröffentlichung ist belegt?"
+            },
+            {
+              "answer": "",
+              "group": "Zusammenhang",
+              "id": "series",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche weiteren Aufnahmen gehören dazu?"
+            }
+          ]
+        },
+        "state": {
+          "answers": {},
+          "custom": {},
+          "goals": [
+            "Gerät",
+            "Verwendung"
+          ],
+          "ignored": {
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "caption": "Ausschnitt",
+              "origin": 1,
+              "revision": "c13fd37d8c418e55f1913d54c55faff840cfcce90e7754978e75dac1d0578a49",
+              "title": "issue-p002"
+            }
+          },
+          "links": {},
+          "manual": {},
+          "pins": [],
+          "roles": [],
+          "sources": {
+            "tfa:catalogue.objects:[\"TFA-1\"]": {
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222",
+              "title": "TFA-1"
+            }
+          }
+        }
+      }
+    },
+    "unsure": {
+      "reviews": [
+        {
+          "author": "reviewer",
+          "created_at": "2026-12-22T17:25:33.493708+00:00",
+          "metadata_adopted": false,
+          "records": [
+            {
+              "binding": "9bc49ffb907ebf3abba5b6521f6cdfc4d142553e81b65c472dd30595a51c2619",
+              "evidence": {
+                "crop": {
+                  "box_pdf_pt_xyxy": [
+                    10,
+                    4,
+                    50,
+                    50
+                  ],
+                  "coordinate_space": "pdf CropBox points, top-left",
+                  "image": {
+                    "member": "views/probe-0.png",
+                    "member_sha256": "04d5bd5794b8fe39fcc1eafee0fe828602171710f008a0b2e66a7626ad24cfe7",
+                    "path": "wf-sender/crops.zip",
+                    "root": "research",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+                  "page_key": "wf-sender:page:[\"issue-p002\"]",
+                  "pdf_dimensions_pt": [
+                    100,
+                    100
+                  ],
+                  "result": {
+                    "member": "regions.json",
+                    "path": "wf-sender/crops.zip",
+                    "root": "research",
+                    "selector": "/rows/1",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "source": {
+                    "page": 2,
+                    "path": "units/wf-sender/masters/issue.pdf",
+                    "representation": "master",
+                    "root": "holdings",
+                    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                  }
+                },
+                "photo": {
+                  "display": {
+                    "path": "units/tfa/export/TFA-1.jpg",
+                    "root": "holdings",
+                    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  },
+                  "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+                  "source": {
+                    "path": "units/tfa/masters/TFA-1.tif",
+                    "root": "holdings",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              },
+              "keys": [
+                "tfa:catalogue.objects:[\"TFA-1\"]",
+                "wf-sender:region:[\"wf-figure\",\"probe-0\"]"
+              ],
+              "kind": "match",
+              "reason": "fixture",
+              "revision": 1,
+              "status": "unsure",
+              "supersedes": null
+            }
+          ],
+          "schema": 1
+        },
+        {
+          "author": "reviewer",
+          "created_at": "2026-12-22T17:25:33.495823+00:00",
+          "metadata_adopted": false,
+          "records": [
+            {
+              "binding": "822edc455adb7efed1a37112f9f93a20eb56db0b1653da40f1ae8fe65af0aae3",
+              "evidence": {
+                "association": {
+                  "path": "wf-sender/captions.json",
+                  "root": "research",
+                  "selector": "/pages/1/figures/1",
+                  "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                },
+                "crop": {
+                  "box_pdf_pt_xyxy": [
+                    10,
+                    4,
+                    50,
+                    50
+                  ],
+                  "coordinate_space": "pdf CropBox points, top-left",
+                  "image": {
+                    "member": "views/probe-0.png",
+                    "member_sha256": "04d5bd5794b8fe39fcc1eafee0fe828602171710f008a0b2e66a7626ad24cfe7",
+                    "path": "wf-sender/crops.zip",
+                    "root": "research",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+                  "page_key": "wf-sender:page:[\"issue-p002\"]",
+                  "pdf_dimensions_pt": [
+                    100,
+                    100
+                  ],
+                  "result": {
+                    "member": "regions.json",
+                    "path": "wf-sender/crops.zip",
+                    "root": "research",
+                    "selector": "/rows/1",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "source": {
+                    "page": 2,
+                    "path": "units/wf-sender/masters/issue.pdf",
+                    "representation": "master",
+                    "root": "holdings",
+                    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                  }
+                },
+                "line": {
+                  "box_pdf_pt_xyxy": [
+                    10,
+                    52,
+                    50,
+                    56
+                  ],
+                  "coordinate_space": "pdf CropBox points, top-left",
+                  "key": "wf-sender:passage:[\"caption\",\"issue-p002\",\"line1\"]",
+                  "page_key": "wf-sender:page:[\"issue-p002\"]",
+                  "pdf_dimensions_pt": [
+                    100,
+                    100
+                  ],
+                  "raw_ocr": "Abteilung: SRS 461. Röhrenaufbau Glimmerfertigung.",
+                  "result": {
+                    "path": "wf-sender/captions.json",
+                    "root": "research",
+                    "selector": "/pages/1/caption_candidates/0",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "source": {
+                    "page": 2,
+                    "path": "units/wf-sender/masters/issue.pdf",
+                    "representation": "master",
+                    "root": "holdings",
+                    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                  }
+                }
+              },
+              "keys": [
+                "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+                "wf-sender:passage:[\"caption\",\"issue-p002\",\"line1\"]"
+              ],
+              "kind": "relationship",
+              "revision": 1,
+              "role": "caption",
+              "supersedes": null
+            },
+            {
+              "binding": "a056e0ec21f9d364b00be9ed78c07a18a66fea301ae306373cd29d1764c5153d",
+              "evidence": {
+                "line": {
+                  "box_pdf_pt_xyxy": [
+                    10,
+                    52,
+                    50,
+                    56
+                  ],
+                  "coordinate_space": "pdf CropBox points, top-left",
+                  "key": "wf-sender:passage:[\"caption\",\"issue-p002\",\"line1\"]",
+                  "page_key": "wf-sender:page:[\"issue-p002\"]",
+                  "pdf_dimensions_pt": [
+                    100,
+                    100
+                  ],
+                  "raw_ocr": "Abteilung: SRS 461. Röhrenaufbau Glimmerfertigung.",
+                  "result": {
+                    "path": "wf-sender/captions.json",
+                    "root": "research",
+                    "selector": "/pages/1/caption_candidates/0",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "source": {
+                    "page": 2,
+                    "path": "units/wf-sender/masters/issue.pdf",
+                    "representation": "master",
+                    "root": "holdings",
+                    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                  }
+                }
+              },
+              "keys": [
+                "wf-sender:passage:[\"caption\",\"issue-p002\",\"line1\"]"
+              ],
+              "kind": "transcription",
+              "revision": 1,
+              "supersedes": null,
+              "text": "Abteilung: TT 9"
+            }
+          ],
+          "schema": 1
+        }
+      ],
+      "link": {
+        "action": "link",
+        "author": "reviewer",
+        "created_at": "2026-12-22T17:25:33.502994+00:00",
+        "entity": "tfa:catalogue.objects:[\"TFA-1\"]",
+        "fields": {
+          "description": "",
+          "tags": "",
+          "title": "Elektronenröhre"
+        },
+        "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+        "kind": "study",
+        "label": "Verbindung · issue-p002",
+        "metadata_adopted": false,
+        "plan": "3aae0fd625de23363b1d14df911553d6bed64ceb10aeb150b91eed272b7779d3",
+        "revision": 1,
+        "source": {
+          "label": "Elektronenröhre",
+          "photo_study": true,
+          "photos": [
+            {
+              "group": "Ausgangsfoto",
+              "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          ],
+          "questions": [
+            {
+              "answer": "Elektronenröhre",
+              "group": "Gerät",
+              "id": "subject",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Was zeigt die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "order",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Wer gab das Foto in Auftrag?"
+            },
+            {
+              "answer": "",
+              "group": "Abteilung",
+              "id": "department",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Welche Abteilung nennt der Katalog?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "people",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wer ist abgebildet und in welcher Funktion?"
+            },
+            {
+              "answer": "",
+              "group": "Datierung",
+              "hint": "",
+              "id": "date",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wann entstand die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Verwendung",
+              "id": "use",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wofür wurde das Motiv verwendet?"
+            },
+            {
+              "answer": "",
+              "group": "Veröffentlichung",
+              "hint": "",
+              "id": "print",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche Veröffentlichung ist belegt?"
+            },
+            {
+              "answer": "",
+              "group": "Zusammenhang",
+              "id": "series",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche weiteren Aufnahmen gehören dazu?"
+            }
+          ]
+        },
+        "state": {
+          "answers": {},
+          "custom": {},
+          "goals": [
+            "Gerät",
+            "Verwendung"
+          ],
+          "ignored": {},
+          "links": {
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "label": "issue-p002",
+              "meanings": {
+                "Vergleichsmaterial": "open"
+              },
+              "note": "",
+              "origin": 1
+            }
+          },
+          "manual": {},
+          "pins": [],
+          "roles": [],
+          "sources": {
+            "tfa:catalogue.objects:[\"TFA-1\"]": {
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222",
+              "title": "TFA-1"
+            },
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "revision": "1570d8249be4ddbcb382b5bc3f3351cef26791e74c2a53ab8ae79f9f90d8c672",
+              "title": "issue-p002"
+            }
+          }
+        }
+      },
+      "ignore": {
+        "action": "ignore",
+        "author": "reviewer",
+        "created_at": "2026-12-22T17:25:33.505217+00:00",
+        "entity": "tfa:catalogue.objects:[\"TFA-1\"]",
+        "fields": {
+          "description": "",
+          "tags": "",
+          "title": "Elektronenröhre"
+        },
+        "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+        "kind": "study",
+        "label": "Ohne Bezug · issue-p002",
+        "metadata_adopted": false,
+        "plan": "3aae0fd625de23363b1d14df911553d6bed64ceb10aeb150b91eed272b7779d3",
+        "revision": 1,
+        "source": {
+          "label": "Elektronenröhre",
+          "photo_study": true,
+          "photos": [
+            {
+              "group": "Ausgangsfoto",
+              "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          ],
+          "questions": [
+            {
+              "answer": "Elektronenröhre",
+              "group": "Gerät",
+              "id": "subject",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Was zeigt die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "order",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Wer gab das Foto in Auftrag?"
+            },
+            {
+              "answer": "",
+              "group": "Abteilung",
+              "id": "department",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Welche Abteilung nennt der Katalog?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "people",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wer ist abgebildet und in welcher Funktion?"
+            },
+            {
+              "answer": "",
+              "group": "Datierung",
+              "hint": "",
+              "id": "date",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wann entstand die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Verwendung",
+              "id": "use",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wofür wurde das Motiv verwendet?"
+            },
+            {
+              "answer": "",
+              "group": "Veröffentlichung",
+              "hint": "",
+              "id": "print",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche Veröffentlichung ist belegt?"
+            },
+            {
+              "answer": "",
+              "group": "Zusammenhang",
+              "id": "series",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche weiteren Aufnahmen gehören dazu?"
+            }
+          ]
+        },
+        "state": {
+          "answers": {},
+          "custom": {},
+          "goals": [
+            "Gerät",
+            "Verwendung"
+          ],
+          "ignored": {
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "caption": "Ausschnitt",
+              "origin": 1,
+              "revision": "1570d8249be4ddbcb382b5bc3f3351cef26791e74c2a53ab8ae79f9f90d8c672",
+              "title": "issue-p002"
+            }
+          },
+          "links": {},
+          "manual": {},
+          "pins": [],
+          "roles": [],
+          "sources": {
+            "tfa:catalogue.objects:[\"TFA-1\"]": {
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222",
+              "title": "TFA-1"
+            }
+          }
+        }
+      }
+    },
+    "unreviewed": {
+      "reviews": [],
+      "link": {
+        "action": "link",
+        "author": "reviewer",
+        "created_at": "2026-12-22T17:25:33.524017+00:00",
+        "entity": "tfa:catalogue.objects:[\"TFA-1\"]",
+        "fields": {
+          "description": "issue-p002 — Vergleichsmaterial.",
+          "tags": "",
+          "title": "Elektronenröhre"
+        },
+        "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+        "kind": "study",
+        "label": "Verbindung · issue-p002",
+        "metadata_adopted": false,
+        "plan": "3aae0fd625de23363b1d14df911553d6bed64ceb10aeb150b91eed272b7779d3",
+        "revision": 1,
+        "source": {
+          "label": "Elektronenröhre",
+          "photo_study": true,
+          "photos": [
+            {
+              "group": "Ausgangsfoto",
+              "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          ],
+          "questions": [
+            {
+              "answer": "Elektronenröhre",
+              "group": "Gerät",
+              "id": "subject",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Was zeigt die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "order",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Wer gab das Foto in Auftrag?"
+            },
+            {
+              "answer": "",
+              "group": "Abteilung",
+              "id": "department",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Welche Abteilung nennt der Katalog?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "people",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wer ist abgebildet und in welcher Funktion?"
+            },
+            {
+              "answer": "",
+              "group": "Datierung",
+              "hint": "",
+              "id": "date",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wann entstand die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Verwendung",
+              "id": "use",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wofür wurde das Motiv verwendet?"
+            },
+            {
+              "answer": "",
+              "group": "Veröffentlichung",
+              "hint": "",
+              "id": "print",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche Veröffentlichung ist belegt?"
+            },
+            {
+              "answer": "",
+              "group": "Zusammenhang",
+              "id": "series",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche weiteren Aufnahmen gehören dazu?"
+            }
+          ]
+        },
+        "state": {
+          "answers": {},
+          "custom": {},
+          "goals": [
+            "Gerät",
+            "Verwendung"
+          ],
+          "ignored": {},
+          "links": {
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "label": "issue-p002",
+              "meanings": {
+                "Vergleichsmaterial": "supported"
+              },
+              "note": "",
+              "origin": 1
+            }
+          },
+          "manual": {},
+          "pins": [],
+          "roles": [],
+          "sources": {
+            "tfa:catalogue.objects:[\"TFA-1\"]": {
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222",
+              "title": "TFA-1"
+            },
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "revision": "a6b353b2fc84ce57fe833b82f239aea9dd3567a291b1f1d0db26b8bfa6918171",
+              "title": "issue-p002"
+            }
+          }
+        }
+      },
+      "ignore": {
+        "action": "ignore",
+        "author": "reviewer",
+        "created_at": "2026-12-22T17:25:33.524950+00:00",
+        "entity": "tfa:catalogue.objects:[\"TFA-1\"]",
+        "fields": {
+          "description": "",
+          "tags": "",
+          "title": "Elektronenröhre"
+        },
+        "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+        "kind": "study",
+        "label": "Ohne Bezug · issue-p002",
+        "metadata_adopted": false,
+        "plan": "3aae0fd625de23363b1d14df911553d6bed64ceb10aeb150b91eed272b7779d3",
+        "revision": 1,
+        "source": {
+          "label": "Elektronenröhre",
+          "photo_study": true,
+          "photos": [
+            {
+              "group": "Ausgangsfoto",
+              "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          ],
+          "questions": [
+            {
+              "answer": "Elektronenröhre",
+              "group": "Gerät",
+              "id": "subject",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Was zeigt die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "order",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Wer gab das Foto in Auftrag?"
+            },
+            {
+              "answer": "",
+              "group": "Abteilung",
+              "id": "department",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Welche Abteilung nennt der Katalog?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "people",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wer ist abgebildet und in welcher Funktion?"
+            },
+            {
+              "answer": "",
+              "group": "Datierung",
+              "hint": "",
+              "id": "date",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wann entstand die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Verwendung",
+              "id": "use",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wofür wurde das Motiv verwendet?"
+            },
+            {
+              "answer": "",
+              "group": "Veröffentlichung",
+              "hint": "",
+              "id": "print",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche Veröffentlichung ist belegt?"
+            },
+            {
+              "answer": "",
+              "group": "Zusammenhang",
+              "id": "series",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche weiteren Aufnahmen gehören dazu?"
+            }
+          ]
+        },
+        "state": {
+          "answers": {},
+          "custom": {},
+          "goals": [
+            "Gerät",
+            "Verwendung"
+          ],
+          "ignored": {
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "caption": "Ausschnitt",
+              "origin": 1,
+              "revision": "a6b353b2fc84ce57fe833b82f239aea9dd3567a291b1f1d0db26b8bfa6918171",
+              "title": "issue-p002"
+            }
+          },
+          "links": {},
+          "manual": {},
+          "pins": [],
+          "roles": [],
+          "sources": {
+            "tfa:catalogue.objects:[\"TFA-1\"]": {
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222",
+              "title": "TFA-1"
+            }
+          }
+        }
+      }
+    },
+    "rejected": {
+      "reviews": [
+        {
+          "author": "reviewer",
+          "created_at": "2026-12-22T17:25:33.534447+00:00",
+          "metadata_adopted": false,
+          "records": [
+            {
+              "binding": "9bc49ffb907ebf3abba5b6521f6cdfc4d142553e81b65c472dd30595a51c2619",
+              "evidence": {
+                "crop": {
+                  "box_pdf_pt_xyxy": [
+                    10,
+                    4,
+                    50,
+                    50
+                  ],
+                  "coordinate_space": "pdf CropBox points, top-left",
+                  "image": {
+                    "member": "views/probe-0.png",
+                    "member_sha256": "04d5bd5794b8fe39fcc1eafee0fe828602171710f008a0b2e66a7626ad24cfe7",
+                    "path": "wf-sender/crops.zip",
+                    "root": "research",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+                  "page_key": "wf-sender:page:[\"issue-p002\"]",
+                  "pdf_dimensions_pt": [
+                    100,
+                    100
+                  ],
+                  "result": {
+                    "member": "regions.json",
+                    "path": "wf-sender/crops.zip",
+                    "root": "research",
+                    "selector": "/rows/1",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "source": {
+                    "page": 2,
+                    "path": "units/wf-sender/masters/issue.pdf",
+                    "representation": "master",
+                    "root": "holdings",
+                    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                  }
+                },
+                "photo": {
+                  "display": {
+                    "path": "units/tfa/export/TFA-1.jpg",
+                    "root": "holdings",
+                    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  },
+                  "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+                  "source": {
+                    "path": "units/tfa/masters/TFA-1.tif",
+                    "root": "holdings",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              },
+              "keys": [
+                "tfa:catalogue.objects:[\"TFA-1\"]",
+                "wf-sender:region:[\"wf-figure\",\"probe-0\"]"
+              ],
+              "kind": "match",
+              "reason": "fixture",
+              "revision": 1,
+              "status": "rejected",
+              "supersedes": null
+            }
+          ],
+          "schema": 1
+        }
+      ],
+      "link": {
+        "action": "link",
+        "author": "reviewer",
+        "created_at": "2026-12-22T17:25:33.538809+00:00",
+        "entity": "tfa:catalogue.objects:[\"TFA-1\"]",
+        "fields": {
+          "description": "issue-p002 — Vergleichsmaterial.",
+          "tags": "",
+          "title": "Elektronenröhre"
+        },
+        "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+        "kind": "study",
+        "label": "Verbindung · issue-p002",
+        "metadata_adopted": false,
+        "plan": "3aae0fd625de23363b1d14df911553d6bed64ceb10aeb150b91eed272b7779d3",
+        "revision": 1,
+        "source": {
+          "label": "Elektronenröhre",
+          "photo_study": true,
+          "photos": [
+            {
+              "group": "Ausgangsfoto",
+              "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          ],
+          "questions": [
+            {
+              "answer": "Elektronenröhre",
+              "group": "Gerät",
+              "id": "subject",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Was zeigt die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "order",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Wer gab das Foto in Auftrag?"
+            },
+            {
+              "answer": "",
+              "group": "Abteilung",
+              "id": "department",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Welche Abteilung nennt der Katalog?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "people",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wer ist abgebildet und in welcher Funktion?"
+            },
+            {
+              "answer": "",
+              "group": "Datierung",
+              "hint": "",
+              "id": "date",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wann entstand die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Verwendung",
+              "id": "use",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wofür wurde das Motiv verwendet?"
+            },
+            {
+              "answer": "",
+              "group": "Veröffentlichung",
+              "hint": "",
+              "id": "print",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche Veröffentlichung ist belegt?"
+            },
+            {
+              "answer": "",
+              "group": "Zusammenhang",
+              "id": "series",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche weiteren Aufnahmen gehören dazu?"
+            }
+          ]
+        },
+        "state": {
+          "answers": {},
+          "custom": {},
+          "goals": [
+            "Gerät",
+            "Verwendung"
+          ],
+          "ignored": {},
+          "links": {
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "label": "issue-p002",
+              "meanings": {
+                "Vergleichsmaterial": "supported"
+              },
+              "note": "",
+              "origin": 1
+            }
+          },
+          "manual": {},
+          "pins": [],
+          "roles": [],
+          "sources": {
+            "tfa:catalogue.objects:[\"TFA-1\"]": {
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222",
+              "title": "TFA-1"
+            },
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "revision": "a6b353b2fc84ce57fe833b82f239aea9dd3567a291b1f1d0db26b8bfa6918171",
+              "title": "issue-p002"
+            }
+          }
+        }
+      },
+      "ignore": {
+        "action": "ignore",
+        "author": "reviewer",
+        "created_at": "2026-12-22T17:25:33.539783+00:00",
+        "entity": "tfa:catalogue.objects:[\"TFA-1\"]",
+        "fields": {
+          "description": "",
+          "tags": "",
+          "title": "Elektronenröhre"
+        },
+        "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+        "kind": "study",
+        "label": "Ohne Bezug · issue-p002",
+        "metadata_adopted": false,
+        "plan": "3aae0fd625de23363b1d14df911553d6bed64ceb10aeb150b91eed272b7779d3",
+        "revision": 1,
+        "source": {
+          "label": "Elektronenröhre",
+          "photo_study": true,
+          "photos": [
+            {
+              "group": "Ausgangsfoto",
+              "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          ],
+          "questions": [
+            {
+              "answer": "Elektronenröhre",
+              "group": "Gerät",
+              "id": "subject",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Was zeigt die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "order",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Wer gab das Foto in Auftrag?"
+            },
+            {
+              "answer": "",
+              "group": "Abteilung",
+              "id": "department",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Welche Abteilung nennt der Katalog?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "people",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wer ist abgebildet und in welcher Funktion?"
+            },
+            {
+              "answer": "",
+              "group": "Datierung",
+              "hint": "",
+              "id": "date",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wann entstand die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Verwendung",
+              "id": "use",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wofür wurde das Motiv verwendet?"
+            },
+            {
+              "answer": "",
+              "group": "Veröffentlichung",
+              "hint": "",
+              "id": "print",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche Veröffentlichung ist belegt?"
+            },
+            {
+              "answer": "",
+              "group": "Zusammenhang",
+              "id": "series",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche weiteren Aufnahmen gehören dazu?"
+            }
+          ]
+        },
+        "state": {
+          "answers": {},
+          "custom": {},
+          "goals": [
+            "Gerät",
+            "Verwendung"
+          ],
+          "ignored": {
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "caption": "Ausschnitt",
+              "origin": 1,
+              "revision": "a6b353b2fc84ce57fe833b82f239aea9dd3567a291b1f1d0db26b8bfa6918171",
+              "title": "issue-p002"
+            }
+          },
+          "links": {},
+          "manual": {},
+          "pins": [],
+          "roles": [],
+          "sources": {
+            "tfa:catalogue.objects:[\"TFA-1\"]": {
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222",
+              "title": "TFA-1"
+            }
+          }
+        }
+      }
+    },
+    "overflow": {
+      "reviews": [
+        {
+          "author": "reviewer",
+          "created_at": "2026-12-22T17:25:33.624583+00:00",
+          "metadata_adopted": false,
+          "records": [
+            {
+              "binding": "9bc49ffb907ebf3abba5b6521f6cdfc4d142553e81b65c472dd30595a51c2619",
+              "evidence": {
+                "crop": {
+                  "box_pdf_pt_xyxy": [
+                    10,
+                    4,
+                    50,
+                    50
+                  ],
+                  "coordinate_space": "pdf CropBox points, top-left",
+                  "image": {
+                    "member": "views/probe-0.png",
+                    "member_sha256": "04d5bd5794b8fe39fcc1eafee0fe828602171710f008a0b2e66a7626ad24cfe7",
+                    "path": "wf-sender/crops.zip",
+                    "root": "research",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+                  "page_key": "wf-sender:page:[\"issue-p002\"]",
+                  "pdf_dimensions_pt": [
+                    100,
+                    100
+                  ],
+                  "result": {
+                    "member": "regions.json",
+                    "path": "wf-sender/crops.zip",
+                    "root": "research",
+                    "selector": "/rows/1",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                  },
+                  "source": {
+                    "page": 2,
+                    "path": "units/wf-sender/masters/issue.pdf",
+                    "representation": "master",
+                    "root": "holdings",
+                    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                  }
+                },
+                "photo": {
+                  "display": {
+                    "path": "units/tfa/export/TFA-1.jpg",
+                    "root": "holdings",
+                    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  },
+                  "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+                  "source": {
+                    "path": "units/tfa/masters/TFA-1.tif",
+                    "root": "holdings",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              },
+              "keys": [
+                "tfa:catalogue.objects:[\"TFA-1\"]",
+                "wf-sender:region:[\"wf-figure\",\"probe-0\"]"
+              ],
+              "kind": "match",
+              "reason": "fixture",
+              "revision": 1,
+              "status": "accepted",
+              "supersedes": null
+            }
+          ],
+          "schema": 1
+        }
+      ],
+      "link": {
+        "action": "link",
+        "author": "reviewer",
+        "created_at": "2026-12-22T17:25:33.652665+00:00",
+        "entity": "tfa:catalogue.objects:[\"TFA-1\"]",
+        "fields": {
+          "description": "issue-p002 — Vergleichsmaterial.",
+          "tags": "",
+          "title": "Elektronenröhre"
+        },
+        "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+        "kind": "study",
+        "label": "Verbindung · issue-p002",
+        "metadata_adopted": false,
+        "plan": "3aae0fd625de23363b1d14df911553d6bed64ceb10aeb150b91eed272b7779d3",
+        "revision": 1,
+        "source": {
+          "label": "Elektronenröhre",
+          "photo_study": true,
+          "photos": [
+            {
+              "group": "Ausgangsfoto",
+              "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          ],
+          "questions": [
+            {
+              "answer": "Elektronenröhre",
+              "group": "Gerät",
+              "id": "subject",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Was zeigt die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "order",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Wer gab das Foto in Auftrag?"
+            },
+            {
+              "answer": "",
+              "group": "Abteilung",
+              "id": "department",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Welche Abteilung nennt der Katalog?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "people",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wer ist abgebildet und in welcher Funktion?"
+            },
+            {
+              "answer": "",
+              "group": "Datierung",
+              "hint": "",
+              "id": "date",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wann entstand die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Verwendung",
+              "id": "use",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wofür wurde das Motiv verwendet?"
+            },
+            {
+              "answer": "",
+              "group": "Veröffentlichung",
+              "hint": "",
+              "id": "print",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche Veröffentlichung ist belegt?"
+            },
+            {
+              "answer": "",
+              "group": "Zusammenhang",
+              "id": "series",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche weiteren Aufnahmen gehören dazu?"
+            }
+          ]
+        },
+        "state": {
+          "answers": {},
+          "custom": {},
+          "goals": [
+            "Gerät",
+            "Verwendung"
+          ],
+          "ignored": {},
+          "links": {
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "label": "issue-p002",
+              "meanings": {
+                "Vergleichsmaterial": "supported"
+              },
+              "note": "",
+              "origin": 1
+            }
+          },
+          "manual": {},
+          "pins": [],
+          "roles": [],
+          "sources": {
+            "tfa:catalogue.objects:[\"TFA-1\"]": {
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222",
+              "title": "TFA-1"
+            },
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "revision": "a6b353b2fc84ce57fe833b82f239aea9dd3567a291b1f1d0db26b8bfa6918171",
+              "title": "issue-p002"
+            }
+          }
+        }
+      },
+      "ignore": {
+        "action": "ignore",
+        "author": "reviewer",
+        "created_at": "2026-12-22T17:25:33.664468+00:00",
+        "entity": "tfa:catalogue.objects:[\"TFA-1\"]",
+        "fields": {
+          "description": "",
+          "tags": "",
+          "title": "Elektronenröhre"
+        },
+        "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+        "kind": "study",
+        "label": "Ohne Bezug · issue-p002",
+        "metadata_adopted": false,
+        "plan": "3aae0fd625de23363b1d14df911553d6bed64ceb10aeb150b91eed272b7779d3",
+        "revision": 1,
+        "source": {
+          "label": "Elektronenröhre",
+          "photo_study": true,
+          "photos": [
+            {
+              "group": "Ausgangsfoto",
+              "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          ],
+          "questions": [
+            {
+              "answer": "Elektronenröhre",
+              "group": "Gerät",
+              "id": "subject",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Was zeigt die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "order",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Wer gab das Foto in Auftrag?"
+            },
+            {
+              "answer": "",
+              "group": "Abteilung",
+              "id": "department",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "tags": [],
+              "title": "Welche Abteilung nennt der Katalog?"
+            },
+            {
+              "answer": "",
+              "group": "Personen",
+              "id": "people",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wer ist abgebildet und in welcher Funktion?"
+            },
+            {
+              "answer": "",
+              "group": "Datierung",
+              "hint": "",
+              "id": "date",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wann entstand die Aufnahme?"
+            },
+            {
+              "answer": "",
+              "group": "Verwendung",
+              "id": "use",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Wofür wurde das Motiv verwendet?"
+            },
+            {
+              "answer": "",
+              "group": "Veröffentlichung",
+              "hint": "",
+              "id": "print",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche Veröffentlichung ist belegt?"
+            },
+            {
+              "answer": "",
+              "group": "Zusammenhang",
+              "id": "series",
+              "refs": [
+                "tfa:catalogue.objects:[\"TFA-1\"]"
+              ],
+              "title": "Welche weiteren Aufnahmen gehören dazu?"
+            }
+          ]
+        },
+        "state": {
+          "answers": {},
+          "custom": {},
+          "goals": [
+            "Gerät",
+            "Verwendung"
+          ],
+          "ignored": {
+            "wf-sender:region:[\"wf-figure\",\"probe-0\"]": {
+              "caption": "Ausschnitt",
+              "origin": 1,
+              "revision": "a6b353b2fc84ce57fe833b82f239aea9dd3567a291b1f1d0db26b8bfa6918171",
+              "title": "issue-p002"
+            }
+          },
+          "links": {},
+          "manual": {},
+          "pins": [],
+          "roles": [],
+          "sources": {
+            "tfa:catalogue.objects:[\"TFA-1\"]": {
+              "revision": "2222222222222222222222222222222222222222222222222222222222222222",
+              "title": "TFA-1"
+            }
+          }
+        }
+      }
+    }
+  },
+  "photo": {
+    "key": "tfa:catalogue.objects:[\"TFA-1\"]",
+    "payload": {
+      "metadata": {
+        "master_relative_path": "masters/TFA-1.tif",
+        "master_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "access_relative_path": "export/TFA-1.jpg",
+        "access_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "inventory": "TFA-1",
+        "title": "Elektronenröhre",
+        "description": "Röhrenaufbau Glimmerfertigung",
+        "record_key": "TFA-1"
+      }
+    },
+    "digest": "2222222222222222222222222222222222222222222222222222222222222222"
+  },
+  "crop": {
+    "key": "wf-sender:region:[\"wf-figure\",\"probe-0\"]",
+    "page": {
+      "key": "wf-sender:page:[\"issue-p002\"]",
+      "payload": {
+        "source": {
+          "root": "holdings",
+          "path": "units/wf-sender/masters/issue.pdf",
+          "page": 2,
+          "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "representation": "master"
+        },
+        "coordinate_space": "pdf CropBox points, top-left",
+        "pdf_dimensions_pt": [
+          100,
+          100
+        ]
+      },
+      "digest": "4444444444444444444444444444444444444444444444444444444444444444"
+    },
+    "captions": [
+      {
+        "key": "wf-sender:passage:[\"caption\",\"issue-p002\",\"line1\"]",
+        "page": {
+          "key": "wf-sender:page:[\"issue-p002\"]",
+          "payload": {
+            "source": {
+              "root": "holdings",
+              "path": "units/wf-sender/masters/issue.pdf",
+              "page": 2,
+              "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "representation": "master"
+            },
+            "coordinate_space": "pdf CropBox points, top-left",
+            "pdf_dimensions_pt": [
+              100,
+              100
+            ]
+          },
+          "digest": "4444444444444444444444444444444444444444444444444444444444444444"
+        },
+        "text": "Abteilung: SRS 461. Röhrenaufbau Glimmerfertigung.",
+        "payload": {
+          "source": {
+            "root": "holdings",
+            "path": "units/wf-sender/masters/issue.pdf",
+            "page": 2,
+            "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "representation": "master"
+          },
+          "coordinate_space": "pdf CropBox points, top-left",
+          "method": "caption",
+          "caption_id": "line1",
+          "page_key": "issue-p002",
+          "box_pdf_pt_xyxy": [
+            10,
+            52,
+            50,
+            56
+          ],
+          "result": {
+            "root": "research",
+            "path": "wf-sender/captions.json",
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "selector": "/pages/1/caption_candidates/0"
+          }
+        },
+        "digest": "3333333333333333333333333333333333333333333333333333333333333333"
+      }
+    ],
+    "payload": {
+      "source": {
+        "root": "holdings",
+        "path": "units/wf-sender/masters/issue.pdf",
+        "page": 2,
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "representation": "master"
+      },
+      "coordinate_space": "pdf CropBox points, top-left",
+      "method": "wf-figure",
+      "crop_key": "probe-0",
+      "page_key": "issue-p002",
+      "box_pdf_pt_xyxy": [
+        10,
+        4,
+        50,
+        50
+      ],
+      "result": {
+        "root": "research",
+        "path": "wf-sender/crops.zip",
+        "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "member": "regions.json",
+        "selector": "/rows/1"
+      },
+      "crop": {
+        "root": "research",
+        "path": "wf-sender/crops.zip",
+        "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "member": "views/probe-0.png",
+        "member_sha256": "04d5bd5794b8fe39fcc1eafee0fe828602171710f008a0b2e66a7626ad24cfe7"
+      },
+      "caption_result": {
+        "root": "research",
+        "path": "wf-sender/captions.json",
+        "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "selector": "/pages/1/figures/1"
+      },
+      "caption_candidates": [
+        "line1"
+      ]
+    },
+    "digest": "04d5bd5794b8fe39fcc1eafee0fe828602171710f008a0b2e66a7626ad24cfe7"
+  }
+}

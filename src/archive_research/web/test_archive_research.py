@@ -1,5 +1,5 @@
 """Safety boundaries and evidence rules for cross-collection research."""
-from contextlib import closing
+from contextlib import closing, nullcontext
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +21,38 @@ from .search import reproduction_search
 
 
 class ResearchTests(SimpleTestCase):
+    def test_partial_hits_are_labelled_and_never_fill_a_later_page(self):
+        body = 'Montage am Empfänger. ' + 'Ein weiterer Satz. ' * 19 + 'Ende der Bildunterschrift.'
+        row = dict(key='caption', kind='passage', unit='wf-sender', payload={'method': 'caption'}, text=body)
+        hit = archive_search.describe(row, 'Montage')
+        self.assertNotIn('Ende der Bildunterschrift', hit['snippet'])
+        self.assertEqual(hit['display_snippet'], body)
+        query = 'Montage am Empfänger in Berlin'
+        with (patch.object(archive_search, 'coverage', return_value=[]),
+              patch.object(archive_search, 'result_page', return_value=[]) as normal,
+              patch.object(research.caption_review, 'configured_store', return_value=None),
+              patch.object(archive_search, 'photo_matches', return_value=[]),
+              patch.object(research.vocabulary, 'hints', return_value={}),
+              patch.object(research.research_links, 'research'),
+              patch.object(research.wf_directory, 'enrich'),
+              patch.object(research.transaction, 'atomic', return_value=nullcontext()),
+              patch.object(research.question_search, 'related_hits', return_value=[hit]) as retry):
+            def results(page):
+                context = dict(q=query, unit='wf-sender', item='', bild='', after='')
+                research._results(self.request(page=page), context)
+                return context
+            context = results(1)
+            self.assertEqual(context['hits'], [])
+            self.assertEqual(context['question_hits'], [hit])
+            self.assertIn('from_q=', hit['url'])
+            html = render_to_string('research_web/research.html', context)
+            self.assertIn('Ähnliche Fundstellen', html)
+            self.assertIn('Ende der Bildunterschrift', html)
+            self.assertNotIn('question_hits', results(2))
+            normal.return_value = [dict(hit)]
+            self.assertNotIn('question_hits', results(1))
+            retry.assert_called_once_with(query, 'wf-sender')
+
     def test_path_fanout_does_not_hide_the_end_of_the_second_page(self):
         def ranked(term, unit, limit, **kwargs):
             return [dict(unit='aeb', kind='extract.catalogue_paths', key=f'path{i}', text='Probe',
@@ -61,7 +93,8 @@ class ResearchTests(SimpleTestCase):
             archive_search._word_part_rows('Brigadebuch', '', 40)
         for call in rows.call_args_list:
             sql = call.args[1]
-            self.assertIn("kind IN ('extract.catalogue_paths','extract.catalogue_record')", sql)
+            self.assertIn(archive_search.historical.TEXT_SQL, sql)
+            self.assertNotIn("extract.catalogue_paths", sql)
             self.assertIn("payload->'content'->>'record_key'", sql)
             self.assertIn("SELECT DISTINCT ON (unit,identity)", sql)
             self.assertLess(sql.index('SELECT DISTINCT ON'), sql.index('LIMIT %s'))
@@ -526,9 +559,9 @@ class FindingFileTests(SimpleTestCase):
                dict(unit='wf-sender',paths=200,catalogue=20,payload={'page':54}),
                dict(unit='aeb',paths=0,catalogue=0,views=5,payload={})]
         with patch.object(archive_search,'coverage',return_value=units), \
-             patch.object(archive_search,'finding_counts',return_value={'archiv-wf':55}) as counts:
+             patch.object(archive_search,'finding_counts',return_value={'archiv-wf':55,'wf-sender':20}) as counts:
             archive,issues,search=wc._units(overview=True)
-        counts.assert_called_once_with(['archiv-wf'])
+        counts.assert_called_once_with(['archiv-wf','wf-sender'])
         self.assertEqual(archive['summary'],'55 Einträge')
         self.assertEqual(issues['summary'],'20 Ausgaben · 54 Seiten')
         self.assertIn('Bild- und Textsuche',search['summary'])

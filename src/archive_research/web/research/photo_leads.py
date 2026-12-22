@@ -49,7 +49,7 @@ def _context(row, item):
     """Only keep text bound to the same image or page by the shared resolver."""
     for hit in archive_search.image_context(row):
         kind = hit['kind']
-        if kind not in (*page_readings.KINDS,'extract.catalogue_paths','extract.caption_candidate'):
+        if kind not in (*page_readings.KINDS,'extract.catalogue_record','extract.caption_candidate'):
             continue
         bound = archive_search.lookup(hit['key'])
         if not bound:
@@ -67,7 +67,7 @@ def _context(row, item):
                 item['page'] = _media_url('reading-page',bound['key'],bound['revision_hash'])
         if not bound['text']:
             continue
-        field = {'extract.catalogue_paths':'title','extract.caption_candidate':'caption'}.get(kind,'ocr')
+        field = {'extract.catalogue_record':'title','extract.caption_candidate':'caption'}.get(kind,'ocr')
         yield dict(id=bound['key'],revision=bound['revision_hash'],input=field,text=bound['text'][:4000])
 
 

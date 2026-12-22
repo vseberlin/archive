@@ -78,7 +78,7 @@ def research(context):
     for hit in (*context.get('hits', ()), *context.get('related', ()), context.get('record')):
         if hit and hit.get('snippet'):
             attach(hit, cases, hit['key'], hit['snippet'])
-            if hit.get('kind') == 'extract.catalogue_paths' and hit.get('research_links'):
+            if hit.get('kind') == 'extract.catalogue_record' and hit.get('research_links'):
                 cited.append(hit)
     if cited:
         from ..search import archive_search

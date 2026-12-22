@@ -105,6 +105,84 @@ class PostgresImportRecoveryTest(unittest.TestCase):
                 self.assertEqual(json.loads(cursor.fetchone()[0]), {'catalogue.objects': 1, 'embedding': 6})
             transaction.set_rollback(True, using=self.alias)
 
+    def test_historical_discovery_filters_before_ranking_grouping_and_exact_lookup(self):
+        from unittest.mock import patch
+        from django.db import transaction
+        from archive_research.workbench_inputs import ProjectionRow, _key
+        from archive_research.web.ingest.postgres_projection import refresh
+        from archive_research.web.search import archive_search as search, workbench_records
+        from archive_research.web.research import question_search
+
+        master = dict(root='holdings', path='units/bibliothek/masters/book.pdf', sha256='a'*64)
+        content = dict(role='preservation_master', unit_key='bibliothek', record_key='book',
+                       inventory='B-123', source_path=master['path'], sha256=master['sha256'])
+        title = 'Industriekultur'
+        def read(unit, **roots):
+            def row(kind, key, payload, text=title):
+                return ProjectionRow(unit, kind, _key(unit, kind, key), payload, text)
+
+            if unit == 'tfa':
+                for state in ('held', 'approved'):
+                    owner = _key(unit, 'catalogue.objects', state)
+                    path = 'masters/'+state+'.tif'
+                    yield row('catalogue.objects', state, dict(metadata=dict(
+                        master_relative_path=path, master_sha256='sha256:'+'c'*64,
+                        accession_hold_reason='duplicate' if state == 'held' else '')), state)
+                    yield row('passage', state, dict(object_key=owner, source=dict(
+                        root='holdings', path='units/tfa/'+path, sha256='c'*64)), 'Fotolesung')
+                return
+            yield row('extract.artifact', 'packet', {}, 'Digitalisierung')
+            yield row('extract.inventory', 'index', {}, 'Digitalisierung')
+            for index in range(2):
+                yield row('extract.catalogue_record', str(index), dict(content=content, source=master))
+            yield row('extract.catalogue_paths', 'master', dict(content=content), 'book.pdf')
+            for name, role in [('md-request.json', 'reconciliation_evidence'),
+                               ('md-export.json', 'object_metadata'),
+                               ('master-confirmation-receipt.json', 'evidence'),
+                               ('Digitalisierungsprojekt.pdf', 'project_document'),
+                               ('Vertrag.pdf', 'restricted_contract_package')]:
+                yield row('extract.catalogue_paths', name, dict(content=dict(content,
+                    role=role, source_path='units/bibliothek/metadata/'+name)), name)
+            yield row('extract.ocr', 'service', dict(source=dict(master, representation='project_document')),
+                      'Industriekultur Industriekultur Digitalisierung')
+            yield row('extract.native_text', 'foreign', dict(source=dict(master,
+                      path='units/feb/masters/book.pdf')), 'Digitalisierung')
+            yield row('extract.technical_inspection', 'inspect', dict(source=master), 'Digitalisierung')
+            yield row('extract.ocr', 'approved', dict(source=master), 'Buchlesung')
+            yield row('extract.ocr', 'caption', dict(source=master), 'Die Modell¬ bahnausstellung in Friedrichshain.')
+
+        rows = workbench_records._rows
+        def redirect(alias, sql, params):
+            self.assertEqual(alias, 'workbench')
+            return rows(self.alias, sql, params)
+
+        with transaction.atomic(using=self.alias), patch.object(workbench_records, '_rows', redirect):
+            refresh(['bibliothek'], Path('/fixture'), Path('/fixture'), alias=self.alias, reader=read, extracts=True)
+            refresh(['tfa'], Path('/fixture'), Path('/fixture'), alias=self.alias, reader=read)
+            self.assertEqual(search.finding_counts(['bibliothek', 'tfa']), {'bibliothek': 1, 'tfa': 1})
+            for text in ['md-request.json', 'md-export.json', 'master-confirmation-receipt.json',
+                         'Digitalisierungsprojekt', 'Vertrag', 'Digitalisierung']:
+                self.assertEqual(search.catalogue_hits(text), [])
+                self.assertEqual(search.text_hits(text), [])
+            self.assertEqual(search.text_hits('Digitalisierung', word_part=True), [])
+            self.assertIsNone(search.lookup(_key('bibliothek', 'extract.ocr', 'service')))
+            self.assertIsNone(search.lookup(_key('tfa', 'catalogue.objects', 'held')))
+            self.assertEqual([r['key'] for r in search.text_hits('Fotolesung')],
+                             [_key('tfa', 'passage', 'approved')])
+            self.assertEqual([r['kind'] for r in search.text_hits('Buchlesung')], ['extract.ocr'])
+            query = 'Modellbahnausstellung in Friedrichshain für Besucher'
+            self.assertFalse(search.text_hits(query))
+            with patch.object(question_search.wf_directory, 'snapshot', return_value=None):
+                hits = question_search.related_hits(query, 'bibliothek')
+                self.assertEqual([r['display_snippet'] for r in hits], ['Die Modell¬ bahnausstellung in Friedrichshain.'])
+            self.assertEqual([r['kind'] for r in search.text_hits(title, limit=1)], ['extract.catalogue_record'])
+            results = search.catalogue_hits('B-123')
+            self.assertEqual(len(results), 1)
+            self.assertEqual(search.catalogue_hits('B-123', offset=1), [])
+            search.finding_files(results)
+            self.assertEqual([f['payload'] for f in results[0]['files']], [content])
+            transaction.set_rollback(True, using=self.alias)
+
     def test_visual_search_uses_configured_space_and_shortlist_size(self):
         from django.db import transaction
         from django.test import override_settings
@@ -114,18 +192,22 @@ class PostgresImportRecoveryTest(unittest.TestCase):
 
         clip = [1., 0.] + [0.] * 510
         photo = {'object_key': 'photo', 'image_role': 'photo', 'compatibility': 'compatible',
-                 'source': {'sha256': 'a' * 64}}
+                 'source': {'root': 'holdings', 'path': 'units/tfa/masters/photo.tif', 'sha256': 'a' * 64}}
 
         def read(unit, **roots):
             yield ProjectionRow(unit, 'catalogue.objects', 'photo' if unit == 'tfa' else 'issue',
-                                {'metadata': {'master_sha256': 'sha256:' + 'a' * 64}})
+                                {'metadata': {'master_relative_path': 'masters/photo.tif', 'master_sha256': 'sha256:' + 'a' * 64}})
             if unit == 'tfa':
                 yield ProjectionRow(unit, 'embedding', 'dino-view', photo, '', [1., 0.], 'dinov3:test')
                 yield ProjectionRow(unit, 'embedding', 'clip-view', photo, '', clip, CLIP_SPACE)
             else:
-                for key, vector in [('closest', clip), ('second', [0., 1.] + [0.] * 510)]:
-                    evidence = {'source': {'sha256': 'b' * 64, 'page': 1},
+                for key, vector in [('admin', clip), ('closest', clip), ('second', [0., 1.] + [0.] * 510)]:
+                    evidence = {'source': {'root': 'holdings', 'path': 'units/wf-sender/masters/issue.pdf',
+                                           'sha256': 'b' * 64, 'page': 1},
                                 'crop': {'member_sha256': 'c' * 64}}
+                    if key == 'admin':
+                        # Even an otherwise current crop with a perfect score must stay out.
+                        evidence['source']['representation'] = 'project_document'
                     yield ProjectionRow(unit, 'region', key,
                                         {**evidence, 'method': 'wf-figure', 'page_key': 'page'})
                     yield ProjectionRow(unit, 'embedding', key, {
@@ -185,7 +267,8 @@ class PostgresImportRecoveryTest(unittest.TestCase):
             if unit == 'tfa':
                 payload = {
                     **common, 'object_key': photo, 'image_role': 'photo',
-                    'source': {'sha256': photo_metadata['master_sha256'].removeprefix('sha256:')},
+                    'source': {'root': 'holdings', 'path': 'units/tfa/masters/photo.tif',
+                               'sha256': photo_metadata['master_sha256'].removeprefix('sha256:')},
                     'input': {'sha256': photo_metadata['access_sha256'].removeprefix('sha256:')},
                 }
                 yield ProjectionRow(unit, 'embedding', photo_embedding, payload, '', [1., 0.] + [0.] * 382,
@@ -220,6 +303,14 @@ class PostgresImportRecoveryTest(unittest.TestCase):
             self.assertEqual(general(photo), crop_embeddings[:1])
             self.assertEqual(dino(photo), crops)
             self.assertEqual(dino(crops[0], reverse=True), [photo])
+
+            photo_metadata['accession_hold_reason'] = 'duplicate'
+            load(['tfa'], core)
+            self.assertFalse(comparison())
+            self.assertFalse(general(crops[0]))
+            self.assertFalse(dino(photo))
+            del photo_metadata['accession_hold_reason']
+            load(['tfa'], core)
 
             members[0] = '3' * 64
             load(['wf-sender'], core)

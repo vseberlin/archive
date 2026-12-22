@@ -17,6 +17,7 @@ from archive_research.unit_config import UNIT_FOLDERS
 from archive_research.workbench_inputs import _stat_stamp
 
 from ..search import workbench_records as search
+from ..search import historical
 
 
 MAX_CROP_BYTES = 16 * 1024 * 1024
@@ -232,7 +233,7 @@ def _archive_image(key, original, alias, holdings_root, research_root):
 
 def finding_format(unit, meta):
     """Only indexed access images, access PDFs and preservation PDFs are readable here."""
-    if unit not in UNIT_FOLDERS or meta.get('unit_key') != unit:
+    if not historical.file_allowed(unit, meta):
         return None
     name = meta.get('source_path') or ''
     try:
@@ -240,26 +241,26 @@ def finding_format(unit, meta):
         expected_sha256(meta.get('sha256'))
     except (ValueError,TypeError):
         return None
-    prefix = 'units/' + UNIT_FOLDERS[unit]
-    if meta.get('role') == 'access_derivative' and name.startswith(prefix+'/export/access/'):
-        if name.lower().endswith(('.jpg','.jpeg')):
-            return 'image'
-        if name.lower().endswith('.pdf'):
-            return 'pdf'
-    if (meta.get('role') == 'preservation_master' and name.startswith(prefix+'/masters/')
-            and name.lower().endswith('.pdf')):
+    if meta['role'] in historical.ACCESS and name.lower().endswith(('.jpg', '.jpeg')):
+        return 'image'
+    if name.lower().endswith('.pdf') and meta['role'] in historical.ACCESS + historical.MASTERS + historical.BOOKS:
         return 'pdf'
 
 
 def _finding(key, thumb, root, alias):
+    from ..search.legacy_files import FILE_CANDIDATE_SQL, bind_finding_files
+
     unit, kind, _ = key.split(':',2)
     require(unit in UNIT_FOLDERS and kind=='extract.catalogue_paths', 'Unknown finding aid')
-    rows = search._rows(alias, """
+    rows = search._rows(alias, f"""
         SELECT (payload->'content')::text AS payload FROM workbench.record
         WHERE (unit,kind,record_key)=(%s,%s,%s)
+          AND ({FILE_CANDIDATE_SQL})
     """, [unit,kind,key])
     require(len(rows)==1, 'Missing finding aid')
-    meta = rows[0]['payload']
+    files = bind_finding_files([dict(rows[0], unit=unit)], holdings_root=root)
+    require(len(files)==1, 'Missing finding aid binding')
+    meta = files[0]['payload']
     fmt = finding_format(unit,meta)
     require(fmt and (not thumb or fmt=='image'), 'Unsupported finding aid')
     name, expected = meta['source_path'],meta['sha256']

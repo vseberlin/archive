@@ -14,7 +14,7 @@ from ..search import visual_search
 from .baseline import READ_ERRORS
 from ..history import caption_review
 from ..search import workbench_records
-from ..research import wf_directory, research_links
+from ..research import question_search, wf_directory, research_links
 from ..history import authored, entity_findings
 from ..research import description_leads, entities, reproduction_evidence
 from ..search import vocabulary
@@ -159,12 +159,21 @@ def _results(request, context):
         context['description'] = description_leads.panel(source)
     if query and not context.get('word_part'):
         context['vocabulary'] = vocabulary.hints(query, unit, context['hits'])
+        if not offset and not context['hits']:
+            # Keep partial matches separate from exact results, research
+            # links and saved assertions. A slow retry cannot erase reviews.
+            try:
+                with transaction.atomic(using='workbench'):
+                    context['question_hits'] = question_search.related_hits(query, unit)
+            except READ_ERRORS:
+                context['retry_error'] = True
     if query or row:
         wf_directory.enrich(context)
         research_links.research(context)
     if query or item:
         origin = dict(options, page=page) if query else search_origin(request.GET)
         hits = [row] if item else context['hits'] + (context.get('vocabulary') or {}).get('hits', [])
+        hits += context.get('question_hits', [])
         for hit in hits:
             for field in ('url', 'original', 'excerpt'):
                 if hit.get(field):

@@ -7,13 +7,11 @@ from django.db import connections
 
 from archive_research.workbench_inputs import _key
 
+from . import historical
 from .vector_bindings import vector_is_current, vector_target_join
 
 
-PHOTO_FILTER = """
-    unit = 'tfa' AND kind = 'catalogue.objects'
-    AND payload->'metadata'->>'master_relative_path' <> ''
-"""
+PHOTO_FILTER = f"unit = 'tfa' AND {historical.OBJECT_SQL}"
 
 
 def _rows(alias, sql, parameters):
@@ -50,7 +48,7 @@ def photo_ocr_batch(photos, *, alias='workbench'):
                        'units/tfa/' + meta['master_relative_path']))
     results = {}
     if wanted:
-        for row in _rows(alias, """
+        for row in _rows(alias, f"""
             SELECT want.photo_key, hit.*
             FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], %s::text[])
               AS want(photo_key, lo, hi, digest, path)
@@ -60,7 +58,8 @@ def photo_ocr_batch(photos, *, alias='workbench'):
                 FROM workbench.record
                 WHERE unit='tfa' AND kind='passage' AND record_key >= want.lo AND record_key < want.hi
                   AND payload->>'object_key'=want.photo_key
-                  AND payload#>>'{source,sha256}'=want.digest AND payload#>>'{source,path}'=want.path
+                  AND payload#>>'{{source,sha256}}'=want.digest AND payload#>>'{{source,path}}'=want.path
+                  AND {historical.TEXT_SQL}
                 ORDER BY record_key LIMIT 8
             ) AS hit ORDER BY want.photo_key, hit.key
         """, [list(column) for column in zip(*wanted)]):
@@ -122,9 +121,10 @@ def visual_neighbors(photo_key, *, alias='workbench'):
 def _wf_record(kind, key, alias):
     if not key:
         return None
-    matches = _rows(alias, """
+    matches = _rows(alias, f"""
         SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
         FROM workbench.record WHERE unit = 'wf-sender' AND kind = %s AND record_key = %s
+          AND {historical.visual_sql('record')}
     """, [kind, key])
     return next(iter(matches), None)
 
@@ -175,10 +175,10 @@ def get_crop(region_key, *, alias='workbench'):
             for caption_id in payload.get('caption_candidates', [])]
     captions = {}
     if keys:
-        captions = {record['key']: record for record in _rows(alias, """
+        captions = {record['key']: record for record in _rows(alias, f"""
             SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
             FROM workbench.record WHERE unit = 'wf-sender' AND kind = 'passage'
-              AND record_key = ANY(%s) AND payload->>'method' = 'caption'
+              AND record_key = ANY(%s) AND payload->>'method' = 'caption' AND {historical.TEXT_SQL}
         """, [keys]) if record['payload']['source'] == payload['source']}
     crop['captions'] = [captions[key] for key in keys if key in captions]
     return _with_page(crop, alias)

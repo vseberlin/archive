@@ -11,6 +11,7 @@ from archive_research.unit_config import UNIT_FOLDERS
 from ..access import operator
 from ..links import _url, search_origin, with_origin
 from ..research.page_readings import KINDS, excerpt_scan, reading_url
+from ..search import historical
 from .workbench import archive_query, shell_context
 
 
@@ -36,12 +37,13 @@ def workbench_extracts(request):
             kind = key.split(':', 2)[1]
             if not (kind.startswith('extract.') or kind == 'passage'):
                 raise Http404()
-            cursor.execute("""
+            cursor.execute(f"""
                 SELECT search_text, COALESCE(payload->'result'->>'path', payload->'source'->>'path'),
                        payload->'source'->>'path', payload->'result'->>'sha256',
                        payload->'content'->'assessment'->'lines',
                        CASE WHEN kind='extract.ocr_excerpt' THEN payload::text END
                 FROM workbench.record WHERE (unit,kind,record_key)=(%s,%s,%s)
+                  AND ({historical.TEXT_SQL})
             """, [unit, kind, key])
             row = cursor.fetchone()
             if not row:

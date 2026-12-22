@@ -97,5 +97,7 @@ tools/archive-preservation/copyhash
 
 # Invented, versioned fixture data required by the installed application.
 !/src/archive_research/web/fixture.json
+# Frozen synthetic study journals for the 4803990 upgrade regression.
+!/src/archive_research/web/legacy_studies_4803990.json
 # Invented record-contract examples; never live identity or research data.
 !/tests/research-contract-4b1.json

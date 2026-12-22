@@ -174,6 +174,38 @@ def spans(text, query):
     return [match.span() for match in re.finditer(pattern, text, re.I)][:100]
 
 
+EXCERPT_LIMIT = 640
+
+
+def excerpt_span(text, focus):
+    """Return original offsets. Keep short records intact, including caption credits.
+
+    On long pages prefer complete sentences around the evidence. A display
+    boundary must never cut into the smaller span used to verify a match.
+    """
+    if len(text) <= EXCERPT_LIMIT:
+        return 0, len(text)
+    begin, end = focus
+    spare = max(0, EXCERPT_LIMIT - (end - begin))
+    left = max(0, min(begin - spare // 2, len(text) - EXCERPT_LIMIT))
+    right = min(len(text), max(end, left + EXCERPT_LIMIT))
+    # Keep nearby sentences for context. Prefer whitespace over a split word
+    # if the scan has no reliable sentence breaks within the outer margins.
+    if left:
+        margin = text[left:min(begin, left + 140)]
+        boundary = re.search(r'(?<!\d)[.!?][“”»"]?\s+|\n+', margin) or re.search(r'\s+', margin)
+        if boundary:
+            left += boundary.end()
+    if right < len(text):
+        margin = text[max(end, right - 140):right]
+        stops = list(re.finditer(r'(?<!\d)[.!?][“”»"]?(?=\s)|\n', margin))
+        if stops:
+            right -= len(margin) - stops[-1].end()
+        elif ' ' in margin:
+            right -= len(margin) - margin.rindex(' ')
+    return left, right
+
+
 def marked_text(text, query):
     matches = spans(text, query)
     # Browser offsets count UTF-16 code units.

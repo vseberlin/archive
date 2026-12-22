@@ -8,7 +8,7 @@ import unicodedata
 from archive_research.common import require
 from archive_research.unit_config import UNIT_FOLDERS
 from archive_research.workbench_inputs import _key
-from ..search import workbench_records as search
+from ..search import historical, workbench_records as search
 from ..links import _media_url, _url
 
 KINDS = {
@@ -38,7 +38,7 @@ def key_parts(key):
 def record(key):
     unit, kind = key_parts(key)
     rows = search._rows('workbench', f"""
-        SELECT {FIELDS} FROM workbench.record WHERE (unit,kind,record_key)=(%s,%s,%s)
+        SELECT {FIELDS} FROM workbench.record WHERE {historical.TEXT_SQL} AND (unit,kind,record_key)=(%s,%s,%s)
     """, [unit, kind, key])
     require(len(rows) == 1, 'Missing reading')
     return rows[0]
@@ -48,9 +48,9 @@ def excerpt_scan(unit, excerpt):
     """Use the original scan only on the exact same source, representation and leaf."""
     key = excerpt['prior_record']
     if key.startswith(unit + ':extract.trial_ocr:'):
-        rows = search._rows('workbench', """
+        rows = search._rows('workbench', f"""
             SELECT payload::text FROM workbench.record
-            WHERE unit=%s AND kind='extract.trial_ocr' AND record_key=%s
+            WHERE {historical.TEXT_SQL} AND unit=%s AND kind='extract.trial_ocr' AND record_key=%s
         """, [unit, key])
         if len(rows) != 1 or rows[0]['payload']['source'] != excerpt['source']:
             return ''
@@ -100,7 +100,7 @@ def siblings(seed):
         rows = [record(f'{unit}:{k}:{identity}') for k in ('extract.ocr', 'extract.paddle')]
     elif unit in ('feb', 'aeb'):
         rows = search._rows('workbench', f"""
-            SELECT {FIELDS} FROM workbench.record WHERE unit=%s AND kind=ANY(%s)
+            SELECT {FIELDS} FROM workbench.record WHERE {historical.TEXT_SQL} AND unit=%s AND kind=ANY(%s)
               AND payload->'source'->>'path'=%s AND payload->'source'->>'sha256'=%s
               AND (payload->'source'->>'page') IS NOT DISTINCT FROM %s::text ORDER BY record_key LIMIT 9
         """, [unit, list(KINDS), src['path'], src['sha256'], str(src['page']) if 'page' in src else None])
@@ -109,7 +109,7 @@ def siblings(seed):
         # primary keys first, then compare the complete physical locator.
         prefix = _key(unit, seed['kind'], src['path'], src['page'])[:-1] + ','
         rows = search._rows('workbench', f"""
-            SELECT {FIELDS} FROM workbench.record WHERE unit=%s AND kind=%s
+            SELECT {FIELDS} FROM workbench.record WHERE {historical.TEXT_SQL} AND unit=%s AND kind=%s
               AND starts_with(record_key,%s) ORDER BY record_key LIMIT 9
         """, [unit, seed['kind'], prefix])
     else:
@@ -299,10 +299,10 @@ def comparison(key):
 def browse(unit, kind, after):
     require(unit in UNIT_FOLDERS and kind in KINDS and (not after or key_parts(after) == [unit, kind]),
             'Invalid reading selection')
-    rows = search._rows('workbench', """
+    rows = search._rows('workbench', f"""
         SELECT record_key AS key, left(search_text, 160) AS snippet,
                (payload->'source')::text AS payload
-        FROM workbench.record WHERE unit=%s AND kind=%s AND record_key>%s
+        FROM workbench.record WHERE {historical.TEXT_SQL} AND unit=%s AND kind=%s AND record_key>%s
         ORDER BY record_key LIMIT 26
     """, [unit, kind, after])
     for row in rows:

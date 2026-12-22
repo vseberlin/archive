@@ -1,7 +1,12 @@
 """Presentation of source-bound newspaper lines and the corresponding operator decisions."""
+from datetime import datetime
+from hashlib import sha256
+from urllib.parse import urlencode
+
 from django.conf import settings
 from django.http import Http404
 
+from archive_research.contracts import encoded
 from archive_research.workbench_inputs import _key
 from ..search import workbench_records as search
 from ..research.case_caption import newspaper_reading, prior_review
@@ -94,6 +99,71 @@ def resolve_crop(store, photo, crop):
     # Only retain that revision when no applicable review exists.
     reviewed = versions or pair.get('revision') or pair.get('stale')
     return pair, lines, binding if reviewed else {}
+
+
+def _unchanged(state, acquired):
+    # A reading edited away and back can reproduce the old display string.
+    # Require each event to predate the original citation, including carried rows.
+    return not state.get('stale') and all(
+        datetime.fromisoformat(event['created_at']) < acquired for event in state['history'])
+
+
+def legacy_status(store, photo, crop, saved, acquired):
+    """Prove equivalence for one persisted 4803990 revision. Never accept a client token."""
+    if not store or not photo or not crop or not crop.get('page'):
+        return 'missing'
+    pair = store.match(photo, crop)
+    status = current(pair).get('status')
+    if status == 'rejected' or not _unchanged(pair, acquired):
+        return 'changed'
+    if status not in ('accepted', 'unsure'):
+        return 'ambiguous'
+    candidates = crop['captions']
+    payload = crop['payload']
+    expected = [_key('wf-sender', 'passage', 'caption', payload['page_key'], caption_id)
+                for caption_id in payload.get('caption_candidates', [])]
+    if [line['key'] for line in candidates] != expected:
+        return 'missing'
+    by_key = {line['key']:line for line in candidates}
+    order = store.reviewed_lines(crop['key'])
+    if len(by_key) != len(candidates) or any(k not in by_key for k in order):
+        return 'ambiguous'
+    captions = {}
+    for line in candidates:
+        state = store.line(crop, line)
+        role, reading = state['relationship'], state['transcription']
+        if not _unchanged(role, acquired):
+            return 'changed'
+        if current(role).get('role') not in (None, 'caption'):
+            continue
+        if not _unchanged(reading, acquired):
+            return 'changed'
+        if current(role).get('role') == 'caption':
+            captions[line['key']] = current(reading).get('text', line['text'])
+        elif current(reading):
+            # The old display did not record corrections to tentative associations.
+            return 'ambiguous'
+
+    # Freeze the old serialization here. No live URL reversal, translations,
+    # search ordering or display limits participate in this proof.
+    keys = [k for k in order if k in captions]
+    params = dict(photo=photo['key'], crop=crop['key'])
+    if keys:
+        params['line'] = keys[0]
+    params.update(photo_revision=photo['digest'], crop_revision=crop['digest'])
+    label = {'accepted':'Abdruck bestätigt', 'unsure':'Unklar'}[status]
+    display = dict(group='Prüfen · '+label, review=label, pairRevision=pair['revision'],
+                   reviewed=' · '.join(captions[k] for k in keys),
+                   compare='/pruefen/?'+urlencode(params)+('#line-review' if keys else ''))
+    raw = [crop['digest'], crop['page']['digest'], *(c['digest'] for c in candidates)]
+
+    def revision(review):
+        return sha256((encoded([*raw, review])+'\n').encode()).hexdigest()
+
+    if revision(display) == saved:
+        return 'compatible'
+    # Overflow and rejection were indistinguishable from no decision.
+    return 'ambiguous' if revision({}) == saved else 'changed'
 
 
 def enrichment_hits(query, store, *, exclude=None):

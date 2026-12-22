@@ -155,7 +155,16 @@
         </ul></details>{% endif %}
       </aside>
       {% endif %}
-      {% for hit in hits %}{% include 'research_web/research_hit.html' %}{% empty %}<p>Keine Fundstellen im importierten Text.</p>{% endfor %}
+      {% for hit in hits %}{% include 'research_web/research_hit.html' %}{% empty %}
+        {% if question_hits %}
+          <h3>Ähnliche Fundstellen</h3>
+          <p>Die vollständige Suche blieb ohne Treffer. Diese Auszüge passen zu Teilen der Anfrage. Bitte am Beleg prüfen.</p>
+          {% for hit in question_hits %}{% include 'research_web/research_hit.html' %}{% endfor %}
+        {% else %}
+          <p>Keine Fundstellen im importierten Text.</p>
+          {% if retry_error %}<p>Die Suche nach ähnlichen Fundstellen ist derzeit nicht verfügbar.</p>{% endif %}
+        {% endif %}
+      {% endfor %}
       {% if prev_url or next_url or narrow_search %}
         <nav aria-label="Trefferseiten">
           {% if prev_url %}<a href="{{ prev_url }}">← Zurück</a>{% endif %}

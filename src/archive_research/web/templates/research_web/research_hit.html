@@ -5,7 +5,7 @@
   {% if hit.photo_thumb %}
     <a href="{% url 'intake' %}?item={{ hit.key|urlencode:'' }}"><img loading="lazy" src="{{ hit.photo_thumb }}" alt="{{ hit.title }} in der Werkbank öffnen" style="max-width:100%;max-height:160px"></a>
   {% endif %}
-  {% if hit.snippet %}<p>{{ hit.snippet }}</p>{% endif %}
+  {% if hit.display_snippet %}<p>{{ hit.display_snippet }}</p>{% elif hit.snippet %}<p>{{ hit.snippet }}</p>{% endif %}
   {% if hit.excerpt %}<a href="{{ hit.excerpt }}">Unsichere OCR · Bildlesung prüfen</a> · {% endif %}
   {% include 'research_web/research_links.html' with links=hit.research_links photo=hit.citation_photo only %}
   {% include 'research_web/wf_directory.html' with groups=hit.directory only %}

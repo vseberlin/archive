@@ -422,7 +422,7 @@ def prepare(case, item, upload=None, note='', purpose='compare'):
             case['matches'] = search.photo_matches('', '', store, record_key=row['key'])
         elif source:
             readings = [current for hit in search.image_context(source)
-                        if hit['kind'] in (*page_readings.KINDS, 'passage', 'extract.catalogue_paths')
+                        if hit['kind'] in (*page_readings.KINDS, 'passage', 'extract.catalogue_record')
                         and (current := _current(hit, store))]
         else:
             raise ValueError('Select a photograph')

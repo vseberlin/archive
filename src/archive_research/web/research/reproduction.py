@@ -36,7 +36,7 @@ def applicable(proof, query, row):
     if row['unit'] == 'tfa':
         return row['payload'].get('object_key') in keys
     return row['unit'] == 'feb' and (source_of(row) == visual['source'] or
-                                    (row['kind'] == 'extract.catalogue_paths' and row['title'] == document))
+                                    (row['kind'] == 'extract.catalogue_record' and row['title'] == document))
 
 
 def _number_reading(text, number):

@@ -95,6 +95,10 @@ def _crop_decisions(store, photo, crop):
         fields.update(group='Geprüft · '+label, review=label, pairRevision=pair.get('revision'),
                       compare=_url('workbench_compare', photo=photo['key'], crop=crop['key'],
                                    photo_revision=photo['digest'], crop_revision=crop['digest']))
+    if photo and not store:
+        # A missing review journal cannot prove that a legacy empty pair was never reviewed.
+        binding = ['reviews unavailable']
+        fields.update(reviewStale=True, captionLines=[], reviewed='')
     return fields, binding
 
 
@@ -463,11 +467,18 @@ def current_evidence(case=None, *, store=None):
                 store = caption_review.configured_store()
             if profile == 'issue' and kind == 'region' and photo is None:
                 root = (case or findings.plan())['photos'][0]
-                photo = search.get_photo(root['key'])
-                if not photo or photo['key'] != root['key'] or photo['digest'] != root.get('revision', photo['digest']):
+                fetched = search.get_photo(root['key'])
+                require(fetched, 'Missing photograph')
+                if fetched['key'] != root['key'] or fetched['digest'] != root.get('revision', fetched['digest']):
                     raise ReviewConflict('Changed photograph')
+                photo = fetched
             return evidence(key, photo=photo, store=store)
         return evidence(key)
+    def legacy(key, saved, acquired):
+        # get(key) has already pinned the exact starting photo and review snapshot.
+        return caption_review.legacy_status(store, photo, search.get_crop(key), saved, acquired)
+
+    get.legacy = legacy
     return get
 
 
@@ -476,10 +487,11 @@ def workspace(case=None, journal=None):
     require(all(rule['group'] in findings.GOALS for rule in lead_rules.RULES)
             and set(lead_rules.IMAGE_SEARCH)<=set(findings.GOALS), 'Unknown research direction')
     rows = findings.history(authored.Journal('entities').read() if journal is None else journal, case)
+    resolve, reviews = resolver(case)
+    rows = findings.reopen(rows, resolve)
     snap = findings.snapshot(case, rows)
     state = snap['state']
     root = case['photos'][0]['key']
-    resolve, reviews = resolver(case)
     sources = findings.load_sources(case, state, resolve)
     for k,saved in state['sources'].items():
         if saved.get('query') and not sources[k].get('stale'):

@@ -126,7 +126,7 @@ def _additional(words, query, unit, original):
     term = ' OR '.join(f'"{word}"' for word in words)
     for row in archive_search.text_hits(term, unit, limit=20):
         # Unlocated extraction bundles can mix several unrelated documents.
-        if row['kind'].startswith('extract.') and not row.get('path') and row['kind'] != 'extract.catalogue_paths':
+        if row['kind'].startswith('extract.') and not row.get('path'):
             continue
         if row['key'] in seen or _leaf(row) in leaves or primary.search(row['text']):
             continue

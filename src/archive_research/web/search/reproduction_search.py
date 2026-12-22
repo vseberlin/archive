@@ -11,6 +11,7 @@ from archive_research.common import plain_file
 from archive_research.contracts import require
 from archive_research.workbench_dinov3_batch import BATCH_SPACE
 from archive_research.workbench_inputs import _stat_stamp
+from . import historical
 from .vector_bindings import vector_is_current, vector_target_join
 from ..research import reproduction_evidence
 from ..links import _media_url, _url
@@ -107,17 +108,21 @@ def _merge(dino, local, reverse):
 
 def _bound_views(keys):
     with connections['workbench'].cursor() as cur:
-        cur.execute("""
-            SELECT record_key, content_sha256, payload#>>'{metadata,master_sha256}',
-                   payload#>>'{crop,member_sha256}', payload#>>'{metadata,inventory}',
-                   payload#>>'{metadata,title}', payload->>'page_key', payload#>>'{metadata,access_sha256}'
+        cur.execute(f"""
+            SELECT record_key, content_sha256, payload#>>'{{metadata,master_sha256}}',
+                   payload#>>'{{crop,member_sha256}}', payload#>>'{{metadata,inventory}}',
+                   payload#>>'{{metadata,title}}', payload->>'page_key', payload#>>'{{metadata,access_sha256}}',
+                   {historical.OBJECT_SQL} OR (unit='wf-sender' AND {historical.visual_sql('record')})
             FROM workbench.record
             WHERE (unit,kind) IN (('tfa','catalogue.objects'),('wf-sender','region'))
               AND record_key=ANY(%s)
         """, [keys])
         rows = cur.fetchall()
     result = {}
-    for key, rev, master, raster, inventory, title, page, access in rows:
+    for key, rev, master, raster, inventory, title, page, access, eligible in rows:
+        if not eligible:
+            result[key] = None
+            continue
         photo = key.startswith('tfa:')
         digest = master if photo else raster
         require(digest, 'Missing source revision')
@@ -183,7 +188,10 @@ def _results(key, reverse):
         missing.append('DINOv3')
         dino = []
     views = _bound_views(list(dict.fromkeys(k for k, _ in dino + local)))
-    dino = [(k, _dino_digest(views.get(k), digest)) for k, digest in dino]
+    # A denied candidate is skipped. A missing or changed binding still fails closed.
+    denied = {k for k, view in views.items() if view is None}
+    local = [(k, digest) for k, digest in local if k not in denied]
+    dino = [(k, _dino_digest(views.get(k), digest)) for k, digest in dino if k not in denied]
     hits = _merge(dino, local, reverse)
     pairs = reproduction_evidence.saved_pairs()
     for hit in hits:

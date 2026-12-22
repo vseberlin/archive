@@ -148,6 +148,52 @@ def initial():
                 roles=[], manual={}, sources={}, ignored={})
 
 
+def binding_status(rows, index, field, key, resolve):
+    """Compare persisted evidence only. A matching current revision always wins."""
+    saved = rows[index]['state'][field][key]['revision']
+    try:
+        item = resolve(key)
+        revision = item['revision']
+        if revision == saved:
+            return 'current', revision
+        if record_type(key) != ('issue', 'region') or not hasattr(resolve, 'legacy'):
+            return 'changed', saved
+        # A later edit or undo may carry an earlier binding forward unchanged.
+        origin = next(row for row in rows
+                      if row['state'].get(field, {}).get(key, {}).get('revision') == saved)
+        acquired = datetime.fromisoformat(origin['created_at'])
+        if acquired.utcoffset() is None:
+            return 'ambiguous', saved
+        status = resolve.legacy(key, saved, acquired)
+        return status, revision if status == 'compatible' else saved
+    except ReviewConflict:
+        return 'changed', saved
+    except (ValueError, KeyError, TypeError, OSError):
+        return 'missing', saved
+
+
+def reopen(rows, resolve, index=-1):
+    """Adapt only a copy of the requested snapshot. Never edit the journal in place."""
+    if not rows:
+        return rows
+    state = rows[index]['state']
+    updated = None
+    for field in ('sources', 'ignored'):
+        for key in state.get(field, {}):
+            if record_type(key) != ('issue', 'region'):
+                continue
+            status, revision = binding_status(rows, index, field, key, resolve)
+            if status == 'compatible':
+                if updated is None:
+                    updated = deepcopy(state)
+                updated[field][key]['revision'] = revision
+    if updated is None:
+        return rows
+    result = list(rows)
+    result[index] = dict(rows[index], state=updated)
+    return result
+
+
 def ignored(state, key, revision):
     """A negative judgment applies only to the exact evidence the operator saw."""
     saved = state.get('ignored', {}).get(key)
@@ -399,6 +445,9 @@ def commit(cmd, author, resolve, *, case=None):
         rows = history(before, case)
         if cmd.get('plan') != digest or type(cmd.get('revision')) is not int or cmd['revision'] != len(rows):
             raise ReviewConflict('Newer study')
+        rows = reopen(rows, resolve)
+        if cmd['action'] == 'undo' and len(rows) > 1:
+            rows = reopen(rows, resolve, -2)
         state = rows[-1]['state'] if rows else initial()
         expected = cmd['bindings']
         require(isinstance(expected, dict) and len(expected) <= 16, 'Invalid citations')
@@ -451,7 +500,7 @@ def matches(data, query, record, resolve=None, *, resolver_for=None):
             continue
         _validate_history(rows, entity, digest)
         current = resolver_for(rows[0]['source']) if resolver_for else resolve
-        result.extend(_matches(rows, entity, query, record, current))
+        result.extend(_matches(reopen(rows, current), entity, query, record, current))
     return result
 
 

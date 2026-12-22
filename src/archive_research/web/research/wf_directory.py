@@ -14,7 +14,7 @@ from archive_research.evidence_files import open_evidence, verify_evidence
 from archive_research.workbench_inputs import _stat_stamp
 from archive_research.unit_config import label
 from ..ui import workbench_media as media
-from ..search import workbench_records as search
+from ..search import historical, workbench_records as search
 from ..links import _media_url, _url
 
 
@@ -40,7 +40,7 @@ NON_NAMES = {'werk'}
 CREDIT = re.compile(r'(?i:©|\b(?:Fotos?|Aufnahme|Bildnachweis|Bild)\s*(?:[:–-]|von\b)|'
                     r'\bFotograf(?:in)?\b\s*[:–-]?)'
                     r'\s*(?:von\s+)?(?:[A-ZÄÖÜ][\w.-]*\s+)?[A-ZÄÖÜ][\w-]*')
-EXTERNAL_TEXT = {'catalogue.objects', 'passage', 'extract.catalogue_paths', 'extract.caption',
+EXTERNAL_TEXT = {'catalogue.objects', 'passage', 'extract.catalogue_record', 'extract.caption',
                  'extract.native_text', 'extract.ocr', 'extract.paddle', 'extract.prior_ocr',
                  'extract.draft_transcript', 'extract.caption_candidate', 'extract.printed_caption'}
 
@@ -95,9 +95,9 @@ def snapshot():
 def bindings(packet):
     """Match both parts of split books independently, even with one inventory number."""
     books = packet['books']
-    records = search._rows('workbench', """
+    records = search._rows('workbench', f"""
         SELECT record_key AS key, content_sha256 AS digest, (payload->'content')::text AS payload
-        FROM workbench.record WHERE unit='archiv-wf' AND kind='extract.catalogue_paths'
+        FROM workbench.record WHERE unit='archiv-wf' AND {historical.FILE_SQL}
             AND payload->'content'->>'source_path' = ANY(%s)
     """, [[b['source'] for b in books.values()]])
     bound = {}

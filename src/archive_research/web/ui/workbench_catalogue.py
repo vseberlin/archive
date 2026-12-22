@@ -13,7 +13,7 @@ from archive_research.identity import valid_uid
 from archive_research.unit_config import catalogue, label
 from archive_research.workbench_inputs import _key
 
-from ..search import archive_search
+from ..search import archive_search, historical
 from . import workbench_media
 from ..access import operator
 from .workbench import archive_query, shell_context
@@ -26,14 +26,14 @@ MAX_PAGE = 1000
 
 def _units(*, overview=False):
     rows = archive_search.coverage(details=False)
-    finding_units = [r['unit'] for r in rows if (r['paths'] or r.get('catalogue_records')) and not r['catalogue']]
+    finding_units = [r['unit'] for r in rows if r['catalogue'] or r['paths'] or r.get('catalogue_records')]
     totals = archive_search.finding_counts(finding_units) if overview else {}
     entries = []
     for row in rows:
         unit = row['unit']
         entry = dict(key=unit,label=label(unit))
         if overview:
-            count = row['catalogue'] or totals.get(unit)
+            count = totals.get(unit)
             if count:
                 noun = {'issue':'Ausgaben','photo':'Fotoeinträge'}.get(catalogue(unit),'Einträge')
                 info = [f'{count} {noun}']
@@ -61,6 +61,8 @@ def _references(row):
     previews, documents, access_pdfs, filenames = [], [], [], []
     for file in row['files']:
         meta = file['payload']
+        if not historical.file_allowed(row['unit'], meta):
+            continue
         filename = PurePosixPath(meta.get('source_path') or '').name
         if filename:
             filenames.append(filename)
@@ -104,12 +106,13 @@ def _objects(unit, query, offset):
 
 
 def _tfa_details(cursor, key):
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT payload->'metadata'->>'inventory', payload->'metadata'->>'title',
                payload->'metadata'->>'object_type', payload->'metadata'->>'date_text', payload->>'uid',
                COALESCE(payload->'metadata'->>'master_relative_path', '') <> ''
         FROM workbench.record
         WHERE unit = 'tfa' AND kind = 'catalogue.objects' AND record_key = %s
+          AND ({historical.OBJECT_SQL})
     """, [key])
     row = cursor.fetchone()
     if row:
@@ -121,18 +124,20 @@ def _tfa_details(cursor, key):
 
 
 def _issue_pages(cursor, issue_key, offset):
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT payload->'metadata'->>'inventory', payload->'metadata'->>'title'
         FROM workbench.record
         WHERE unit = 'wf-sender' AND kind = 'catalogue.objects' AND record_key = %s
+          AND ({historical.OBJECT_SQL})
     """, [issue_key])
     issue = cursor.fetchone()
     if issue is None:
         return None, []
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT record_key, (payload->'source'->>'page')::int, payload->>'page_key'
         FROM workbench.record
         WHERE unit = 'wf-sender' AND kind = 'page' AND payload->>'object_key' = %s
+          AND {historical.visual_sql('record')}
         ORDER BY (payload->'source'->>'page')::int, record_key
         LIMIT %s OFFSET %s
     """, [issue_key, PAGE_SIZE + 1, offset])
@@ -140,9 +145,9 @@ def _issue_pages(cursor, issue_key, offset):
         {'key': key, 'leaf': leaf, 'passage': _key('wf-sender', 'passage', 'native', page_key)}
         for key, leaf, page_key in cursor.fetchall()
     ]
-    cursor.execute("""
+    cursor.execute(f"""
         SELECT record_key FROM workbench.record
-        WHERE unit = 'wf-sender' AND kind = 'passage' AND record_key = ANY(%s)
+        WHERE unit = 'wf-sender' AND kind = 'passage' AND record_key = ANY(%s) AND {historical.TEXT_SQL}
     """, [[page['passage'] for page in pages]])
     passages = {key for key, in cursor.fetchall()}
     for page in pages:

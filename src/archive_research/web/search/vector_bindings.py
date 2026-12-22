@@ -1,6 +1,8 @@
 """Match retained TFA photo and WF crop embeddings to the current catalogue."""
 from archive_research.workbench_dinov3_batch import BATCH_PROJECTION
 
+from . import historical
+
 
 def _digest(expression):
     return f"NULLIF(lower(regexp_replace({expression}, '^sha256:', '')), '')"
@@ -34,7 +36,7 @@ def vector_target_join(record='record'):
               AND current_target.record_key = CASE WHEN {photo} THEN {payload}->>'object_key'
                                                    WHEN {crop} THEN {payload}->>'region_key' END
               AND CASE current_target.kind
-                WHEN 'catalogue.objects' THEN CASE
+                WHEN 'catalogue.objects' THEN {historical.object_sql('current_target.')} AND CASE
                     WHEN {payload}->>'projection' = '{BATCH_PROJECTION}'
                         THEN {source} = {master} AND {image_input} = {access}
                     WHEN {payload}->>'method' = 'dinov3' THEN {source} IN ({master}, {access})
@@ -51,5 +53,5 @@ def vector_target_join(record='record'):
 
 def vector_is_current(record='record'):
     """Require a current target for the two catalogue-bound image roles."""
-    return f"""(target_revision IS NOT NULL OR ({record}.unit, COALESCE({_role(record)}, ''))
-                NOT IN (('tfa', 'photo'), ('wf-sender', 'newspaper-crop')))"""
+    return f"""({historical.visual_sql(record)} AND (target_revision IS NOT NULL OR ({record}.unit, COALESCE({_role(record)}, ''))
+                NOT IN (('tfa', 'photo'), ('wf-sender', 'newspaper-crop'))))"""

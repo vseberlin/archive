@@ -62,7 +62,7 @@ def verify_target(conn, root, name):
 
 
 @contextmanager
-def isolated():
+def isolated(*, directory='/tmp'):
     """Private, non-networked child process. Exit before removing its exclusive temporary tree."""
     check(os.geteuid() != 0 and '/issarchive.slice/' in Path('/proc/self/cgroup').read_text(),
           'Launch as the operator via the archive guard')
@@ -70,7 +70,7 @@ def isolated():
     def terminate(signum, frame):
         raise SystemExit(128 + signum)
 
-    temp = tempfile.TemporaryDirectory(prefix='iss-m2-', dir='/tmp', delete=False)
+    temp = tempfile.TemporaryDirectory(prefix='iss-m2-', dir=directory, delete=False)
     tmp = temp.name
     server = None
     previous = signal.signal(signal.SIGTERM, terminate)
