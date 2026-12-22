@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
 from django.core.exceptions import PermissionDenied
@@ -12,13 +13,96 @@ from django.http import Http404
 from django.template.loader import render_to_string
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
+from .links import _url, search_origin, with_origin
 from .search import archive_search
 from .research import reproduction, reproduction_evidence
-from .ui import reproduction_view, archive_view as research, workbench_media
+from .ui import reproduction_view, archive_view as research, workbench_catalogue, workbench_media
 from .search import reproduction_search
 
 
 class ResearchTests(SimpleTestCase):
+    def test_path_fanout_does_not_hide_the_end_of_the_second_page(self):
+        def ranked(term, unit, limit, **kwargs):
+            return [dict(unit='aeb', kind='extract.catalogue_paths', key=f'path{i}', text='Probe',
+                         payload=dict(content=dict(record_key=f'r{i // 3}'))) for i in range(min(limit, 150))]
+        with (patch.object(archive_search, '_ranked_text_rows', side_effect=ranked),
+              patch.object(archive_search, '_compound_rows', return_value=[])):
+            first = archive_search.result_page('Probe')
+            second = archive_search.result_page('Probe', offset=40)
+        self.assertEqual((len(first), len(second)), (41, 10))
+        self.assertEqual(first[-1]['key'], second[0]['key'])
+        self.assertEqual([r['key'] for r in first[:40] + second], [f'path{i}' for i in range(0, 150, 3)])
+
+    def test_seed_and_verified_copies_are_removed_before_both_page_limits(self):
+        key = 'tfa:catalogue.objects:seed'
+        seed = dict(key=key, unit='tfa', kind='catalogue.objects', text='Röhrenaufbau',
+                    payload=dict(metadata=dict(master_relative_path='a.tif', master_sha256='a'*64)))
+        rows = [seed, dict(seed, key='copy', unit='feb', kind='extract.ocr',
+                          payload=dict(source=dict(sha256='sha256:' + 'a'*64))),
+                dict(seed, key='reading', payload=dict(object_key=key))]
+        rows += [dict(seed, key=f'other{i}', payload=dict(metadata=dict(title=seed['text']))) for i in range(5)]
+
+        def fetch(q, unit, limit, offset=0, **kwargs):
+            return rows[offset:offset+limit]
+
+        with (patch.object(archive_search.search, 'get_photo', return_value=seed),
+              patch.object(archive_search, 'catalogue_hits', side_effect=fetch),
+              patch.object(archive_search, '_ranked_text_rows', side_effect=fetch),
+              patch.object(archive_search, '_compound_rows', return_value=[])):
+            for catalogue in (False, True):
+                options = dict(size=2, catalogue_only=catalogue)
+                self.assertEqual(archive_search.result_page('Probe', **options)[0]['key'], key)
+                first = archive_search.result_page('Probe', exclude_photo=key, **options)
+                next_rows = archive_search.result_page('Probe', offset=2, exclude_photo=key, **options)
+                self.assertEqual([r['key'] for r in first], ['other0', 'other1', 'other2'])
+                self.assertEqual([r['key'] for r in next_rows], ['other2', 'other3', 'other4'])
+
+    def test_collection_entry_uses_text_or_catalogue_when_there_are_no_images(self):
+        row = dict(unit='aeb', label='AEB', views=0, paths=0, catalogue=0, catalogue_records=0, payload={})
+        with (patch.object(archive_search, 'coverage', return_value=[row]),
+              patch.object(archive_search, 'gallery') as gallery,
+              patch.object(archive_search, 'finding_counts', side_effect=lambda units: {u: 7 for u in units})):
+            self.assertEqual(workbench_catalogue._units(overview=True)[0]['summary'], 'Textsuche')
+            context = dict(unit='aeb', q='', item='', bild='', after='')
+            research._results(self.request(), context)
+            gallery.assert_not_called()
+            self.assertEqual(context['text_only'], 'AEB')
+            row['catalogue_records'] = 7
+            entry, = workbench_catalogue._units(overview=True)
+            self.assertEqual(entry['summary'], '7 Einträge')
+            self.assertEqual(entry['url'], '/bestand/?unit=aeb')
+
+    def test_evidence_keeps_archive_scope_separate_from_its_own_collection(self):
+        for unit in ('', 'aeb'):
+            origin = dict(q='Röhre & Glas', unit=unit, page=2, wortteil='1', scope='')
+            link = with_origin(_url('workbench_extracts', unit='aeb', key='aeb:extract.ocr:a'), origin)
+            params = self.request(**{k: v[0] for k, v in parse_qs(urlsplit(link).query).items()}).GET
+            self.assertEqual(params['unit'], 'aeb')
+            self.assertEqual(search_origin(params), origin)
+        self.assertEqual(search_origin(dict(from_q='x', from_unit='https://invalid.example/')), {})
+
+    def test_live_actions_use_bound_keys_and_do_not_need_a_saved_panel(self):
+        photo = 'tfa:catalogue.objects:example'
+        crop = 'wf-sender:region:example'
+        no_master = dict(unit='tfa', key=photo, kind='catalogue.objects', payload=dict(metadata={}), text='')
+        html = render_to_string('research_web/research_hit.html', {'hit': archive_search.describe(no_master)})
+        self.assertIn('keine Bilddatei', html)
+        self.assertNotIn('In der Werkbank öffnen', html)
+        self.assertNotIn('quelle=', html)
+        eligible = dict(no_master, payload=dict(metadata=dict(master_relative_path='image.tif')))
+        region = dict(unit='wf-sender', key='vector', kind='embedding', payload=dict(region_key=crop), text='')
+        for row, key, reverse in [(eligible, photo, False), (region, crop, True)]:
+            link = archive_search.describe(row)['reproduction_url']
+            self.assertEqual(parse_qs(urlsplit(link).query), dict(quelle=[key]))
+            for panel in ({}, {'reproduction_panel': dict(report='saved')}):
+                with (override_settings(PROJECT=panel),
+                      patch.object(reproduction_view, 'shell_context', return_value=dict(workbench_enabled=True)),
+                      patch.object(reproduction_search, '_results', return_value=dict(reverse=reverse)) as run):
+                    response = reproduction_view.search(self.request(quelle=key))
+                    run.assert_called_once_with(key, reverse)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual('gespeicherter Test' in response.content.decode(), bool(panel))
+
     def test_partial_reading_keeps_raw_only_hits_and_groups_shared_matches(self):
         raw = dict(unit='paragon', kind='extract.ocr', key='old', text='Rohtext',
                    payload={'result': {'path': 'paragon/evidence/' + archive_search.RETURN_NAME}})
@@ -179,7 +263,7 @@ class ResearchTests(SimpleTestCase):
     def test_exact_inventory_projections_have_matching_revision_columns(self):
         with patch.object(archive_search.search, '_rows', return_value=[]) as rows:
             archive_search.text_hits('TFA-1234567')
-        sql = rows.call_args.args[1]
+        sql, = [call.args[1] for call in rows.call_args_list if 'UNION ALL' in call.args[1]]
         left, right = sql.split('UNION ALL')
         for branch in (left, right):
             self.assertIn(f'SELECT {archive_search.FIELDS}, content_sha256 AS revision_hash', branch)
@@ -246,7 +330,7 @@ class ResearchTests(SimpleTestCase):
             hit, = archive_search.text_hits('Röhre', 'aeb', word_part=True)
             self.assertEqual(hit['snippet'], 'Bildröhrenfertigung')
             self.assertIn('search_text ILIKE %s', rows.call_args.args[1])
-            self.assertEqual(rows.call_args.args[2], ['aeb', 'aeb', '%Röhre%', 80])
+            self.assertEqual(rows.call_args.args[2], ['aeb', 'aeb', '%Röhre%', 80, '%Röhre%', 'aeb', 'aeb', 80])
             self.assertFalse(archive_search.text_hits('Röhre%', word_part=True))
             rows.assert_called_once()
 

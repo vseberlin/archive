@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from archive_research import sift_retrieval as sift
+from archive_research import sift_geometry, sift_retrieval as sift
 from archive_research.workbench_inputs import _key
 from .search import visual_search as visual
 from .search import reproduction_search
@@ -119,7 +119,7 @@ class VisualSearchTests(SimpleTestCase):
                         supported=right=='7', matched=25, inliers=22, attempted=True)
 
         with patch.object(sift, 'features', side_effect=lambda r: [(r[0],r[0]['raster'])]), \
-                patch.object(visual.sift_geometry, 'verify', side_effect=check):
+                patch.object(sift_geometry, 'verify', side_effect=check):
             visual._verify(rows, 'query', lookup)
         self.assertEqual(checked[:2], ['1','2'])
         self.assertEqual(set(checked), {'1','2','7','8','9'})
@@ -134,7 +134,7 @@ class VisualSearchTests(SimpleTestCase):
         def features(keys, reverse):
             return [(dict(raster='b') if reverse else dict(source=dict(sha256='seed')), 'x')]
         with patch.object(sift, 'queries', side_effect=features), \
-                patch.object(visual.sift_geometry, 'verify', return_value=dict(reason='supported')) as verify:
+                patch.object(sift_geometry, 'verify', return_value=dict(reason='supported')) as verify:
             reproduction_search._live_checks('seed', False, dict(digest='seed'), hits)
         verify.assert_called_once()
         self.assertEqual(hits[0]['evidence'], {'trial': True})

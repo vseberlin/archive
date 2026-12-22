@@ -70,6 +70,7 @@ class PageReadingTests(SimpleTestCase):
             with self.assertRaises((ReviewError,TypeError)):
                 pg.source(dict(self.row, payload={'source': {**self.src, **changed}}))
 
+    @override_settings(MACHINE={'source_roots': {'archive': '/fixture'}})
     def test_tiff_preview_uses_verified_descriptor_and_preserves_orientation(self):
         source = dict(self.src, path='units/aeb/masters/page.tif')
         row = dict(self.row, payload={'source': source})

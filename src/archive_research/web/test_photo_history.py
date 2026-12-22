@@ -1,6 +1,7 @@
 """Individual photograph studies in a disposable in-memory entity journal."""
 from contextlib import nullcontext
 from copy import deepcopy
+from hashlib import sha256
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -29,6 +30,7 @@ class PhotoHistoryTests(SimpleTestCase):
         self.configured = dict(label='Testgerät', photos=[dict(key=self.c, revision='one', group='Original')],
                                questions=[])
         self.enterContext(patch.object(study, 'plan', return_value=self.configured))
+        self.enterContext(patch.dict(study.STUDY, photo_key_sha256=sha256(self.c.encode()).hexdigest()))
         self.enterContext(patch.object(study, 'connections'))
         self.enterContext(patch.object(study.transaction, 'atomic', return_value=nullcontext()))
         self.enterContext(patch.object(study.authored, '_lock_projection'))
@@ -161,6 +163,7 @@ class PhotoHistoryTests(SimpleTestCase):
 
         first = open_photo(self.a)
         self.assertTrue(first['photoStudy'])
+        self.assertEqual(urlsplit(first['endpoint']).path, reverse('photo_study'))
         self.assertEqual(parse_qs(urlsplit(first['endpoint']).query),{'item':[self.a]})
         self.assertEqual(open_photo(self.c)['plan'],study.PLAN)
         self.journal.append.assert_not_called()
@@ -173,6 +176,61 @@ class PhotoHistoryTests(SimpleTestCase):
             self.assertEqual(open_photo(self.a)['fields']['title'],'New title')
         self.assertEqual(study.history(self.data),[])
         self.assertIsNone(study.saved_case(self.data,self.b))
+
+    def test_unrelated_photo_open_search_answer_and_reopen_without_study_plan(self):
+        self.enterContext(patch.object(photo_study.authored,'enabled',return_value=True))
+        for module in (intake, study_view):
+            self.enterContext(patch.object(module,'shell_context',return_value={'workbench_enabled':True}))
+        self.enterContext(patch.object(study_view,'connections'))
+        self.enterContext(patch.object(photo_study.search,'get_photo',side_effect=self.photograph))
+        self.enterContext(patch.object(photo_study,'resolver',return_value=(self.items.__getitem__,{})))
+        self.enterContext(patch.object(photo_study,'current_evidence',return_value=self.items.__getitem__))
+        self.enterContext(patch.object(photo_study,'evidence',side_effect=self.items.__getitem__))
+        self.enterContext(patch.object(photo_study.archive_search,'coverage',return_value=[]))
+        self.enterContext(patch.object(study_view,'render',side_effect=lambda r,t,d:d['study']))
+        self.enterContext(patch.object(study_view.research_links,'study'))
+        self.items[self.a]['text']=''
+        self.items[self.b].update(text='Ein Prüfgerät', caption='Katalog')
+        row = dict(key=self.b, kind='catalogue.objects', unit='tfa', text='Ein Prüfgerät')
+        page = self.enterContext(patch.object(photo_study.archive_search,'result_page',return_value=[row]))
+        factory = RequestFactory()
+        user = SimpleNamespace(is_staff=True,is_authenticated=True,get_username=lambda:'Anna')
+
+        def direct():
+            request = factory.get(reverse('intake'),{'item':self.a})
+            request.user = user
+            return intake.intake(request)
+
+        for error in (FileNotFoundError('missing plan'), ValueError('Changed study'), None):
+            with self.subTest(error=error), patch.object(study,'plan',side_effect=error,return_value=self.configured) as plan:
+                first = direct()
+                request = factory.get(first['endpoint']+'&method=Archiv&q=Prüfgerät')
+                request.user = user
+                result = study_view.study(request,photo_only=True)
+                self.assertEqual(result.status_code,200)
+                item, = json.loads(result.content)['items']
+                self.assertEqual(item['id'],self.b)
+                page.assert_called_with('Prüfgerät','',0,catalogue_only=False,exclude_photo=self.a)
+                command = dict(action='answer', key='subject', status='supported',
+                               text='Prüfgerät laut weiterem Katalog', refs=[self.b],
+                               bindings={self.b:'one'}, revision=first['revision'], plan=first['plan'])
+                request = factory.post(first['endpoint'],command,content_type='application/json')
+                request.user = user
+                self.assertEqual(study_view.study(request,photo_only=True).status_code,200)
+                state = direct()['state']
+                self.assertEqual(state['answers']['subject']['text'],command['text'])
+                self.assertEqual(state['answers']['subject']['refs'],[self.b])
+                self.assertEqual(state['sources'][self.b]['revision'],'one')
+                plan.assert_not_called()
+                request = factory.get(reverse('study'))
+                request.user = user
+                special = study_view.study(request)
+                if error:
+                    self.assertEqual(special.status_code,400)
+                else:
+                    self.assertEqual(special['plan'],study.PLAN)
+                plan.assert_called_once_with()
+        self.assertEqual(study.history(self.data),[])
 
     def test_local_preparation_shows_page_first_and_filters_duplicate_and_ignored_hits(self):
         photo = self.items[self.a]

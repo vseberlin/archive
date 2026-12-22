@@ -4,6 +4,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase
 
 from .search import archive_search, text_evidence
+from .research import photo_suggestions
 
 
 class SearchRecallTests(SimpleTestCase):
@@ -52,6 +53,30 @@ class SearchRecallTests(SimpleTestCase):
         sql, params = rows.call_args.args[1:]
         self.assertIn('GROUP BY unit, kind, record_key', sql)
         self.assertEqual(params[:6], [value for clause in clauses for value in clause])
+
+    def test_code_variants_share_index_catalogue_and_suggestion_patterns(self):
+        for spaced, compact in [('TT 9', 'TT9'), ('SRS 461', 'SRS461'), ('Z 573 S', 'Z573S')]:
+            with self.subTest(spaced=spaced):
+                clauses = text_evidence.code_queries(spaced)
+                self.assertEqual(clauses, text_evidence.code_queries(compact))
+                self.assertEqual(clauses, text_evidence.code_queries(f'"{spaced}"'))
+                self.assertEqual(text_evidence.catalogue_pattern(spaced), clauses[0][1])
+                query, pattern, forms = photo_suggestions._forms(spaced, 'Kennung im Text')
+                self.assertEqual(clauses, text_evidence.code_queries(query))
+                self.assertIn(compact, forms)
+                self.assertTrue(pattern.fullmatch(compact))
+                self.assertTrue(pattern.fullmatch(spaced))
+                self.assertEqual(photo_suggestions._identity(spaced), photo_suggestions._identity(compact))
+        self.assertEqual(text_evidence.code_queries('G 944 Z 573 S'),
+                         text_evidence.code_queries('"G944" "Z573S"'))
+        _, pattern, _ = photo_suggestions._forms('Z 573 S', 'Kennung im Text')
+        self.assertFalse(pattern.search('Z 573 C mit Anschluss S'))
+        self.assertNotEqual(photo_suggestions._identity('Z 573 S'), photo_suggestions._identity('Z 573 C'))
+        self.assertTrue(photo_suggestions._focused_match('SRS461 und Z573S', pattern, 'SRS 461'))
+        with patch.object(archive_search.search, '_rows', return_value=[]) as rows:
+            archive_search.text_hits('Z 573 S')
+        _, params = rows.call_args.args[1:]
+        self.assertEqual(params[:2], list(text_evidence.code_queries('Z573S')[0]))
 
     def test_other_websearch_syntax_remains_available(self):
         for query in ('Pumpgestell OR Kolben', 'TFA-7328944', 'G944 -TAM2', '"Haupttechnologie Werk"'):

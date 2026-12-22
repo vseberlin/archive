@@ -15,7 +15,7 @@ from .workbench import shell_context
 @require_GET
 def search(request):
     operator(request)
-    if not shell_context(request)['workbench_enabled'] or not settings.PROJECT.get('reproduction_panel'):
+    if not shell_context(request)['workbench_enabled']:
         raise Http404()
     keys = request.GET.getlist('quelle')
     if len(keys) != 1 or len(keys[0]) > 1024 or '\x00' in keys[0]:
@@ -27,7 +27,8 @@ def search(request):
         return HttpResponse('Eine Bildsuche läuft bereits. Bitte gleich erneut versuchen.', status=429)
     try:
         context = reproduction_search._results(key, key.startswith('wf-sender:'))
-        context['has_reverse'] = bool(settings.PROJECT['reproduction_panel'].get('reverse_report'))
+        panel = settings.PROJECT.get('reproduction_panel') or {}
+        context.update(has_panel=bool(panel), has_reverse=bool(panel.get('reverse_report')))
     except (ValueError, DatabaseError):
         return HttpResponse('Der Suchindex oder seine Belege müssen erneut geprüft werden.', status=503)
     finally:

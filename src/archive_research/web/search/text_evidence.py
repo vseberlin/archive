@@ -9,23 +9,59 @@ from math import isclose, isfinite
 from django.conf import settings
 
 
-def code_parts(query):
-    # Avoid interpreting years after ordinary words or hyphenated inventories as codes.
-    match = re.fullmatch(r'((?:[^\W\d_]+\s+)*?)([a-zA-Z]{1,6})\s*(\d{1,3})', query.strip())
-    if match and match[2].lower() != 'or' and ' OR ' not in query:
+# A complete model code may end in a single variant letter. Keep leading
+# zeroes and the suffix when generating alternate index spellings.
+_CODE = re.compile(r'([A-Za-zÄÖÜäöü]{1,8})\s*(\d{1,6})(?:\s*([A-Za-zÄÖÜäöü]))?')
+
+
+def full_code(phrase):
+    match = _CODE.fullmatch(phrase.strip())
+    if match and match[1].lower() != 'or':
         return match.groups()
+
+
+def code_forms(parts):
+    letters, digits, suffix = parts
+    return tuple(letters + gap + digits + tail for gap in (' ', '')
+                 for tail in ((' ' + suffix, suffix) if suffix else ('',)))
+
+
+def code_pattern(parts, *, postgres=False):
+    gap = r'[[:space:]]*' if postgres else r'\s*'
+    left, right = (r'\m', r'\M') if postgres else (r'(?<!\w)', r'(?!\w)')
+    letters, digits, suffix = parts
+    return left + letters + gap + digits + (gap + suffix if suffix else '') + right
+
+
+def _search_code(phrase):
+    parts = full_code(phrase)
+    # Avoid interpreting ordinary words followed by years as equipment codes.
+    if parts and (len(parts[0]) <= 6 and len(parts[1]) <= 3
+                  or parts[0].isupper()):
+        return parts
+
+
+def code_parts(query):
+    # Preserve the old single-code query with an optional preceding phrase.
+    stripped = query.strip()
+    if re.fullmatch(r'"[^" ]+(?: [^" ]+)*"', stripped):
+        stripped = stripped[1:-1]
+    for match in re.finditer(r'(?<!\S)[^\s]+', stripped):
+        prefix = stripped[:match.start()]
+        if prefix and not re.fullmatch(r'(?:[^\W\d_]+\s+)+', prefix):
+            continue
+        parts = _search_code(stripped[match.start():])
+        if parts and ' OR ' not in query:
+            return (prefix, *parts)
 
 
 def terms(query):
     parts = code_parts(query)
     if not parts:
         return query, ''
-    prefix, letters, digits = parts
-    spaced, joined = f'{letters} {digits}', letters + digits
-    # Index first, then check adjacency in the original text. German stemming
-    # and page-level AND matches alone can introduce unrelated numbers.
-    return (f'{prefix}"{spaced}" OR {prefix}"{joined}"',
-            rf'\m{letters}[[:space:]]*{digits}\M')
+    prefix, *code = parts
+    return (' OR '.join(f'{prefix}"{form}"' for form in code_forms(code)),
+            code_pattern(code, postgres=True))
 
 
 def _code_clauses(query):
@@ -44,12 +80,24 @@ def _code_clauses(query):
         # Leave negation, punctuation and other websearch syntax to its parser.
         if not re.fullmatch(r'"[\w\s]+"|\w+', token):
             return []
-        match = re.fullmatch(r'([a-zA-Z]{1,6})\s*(\d{1,3})', token.strip('"'))
-        if not match and re.fullmatch(r'[a-zA-Z]{1,6}', token) and i + 1 < len(tokens):
-            match = re.fullmatch(r'([a-zA-Z]{1,6}) (\d{1,3})', token + ' ' + tokens[i+1])
-            if match:
-                i += 1
-        clauses[-1].append(match.groups() if match else token)
+        # Quoted phrases are indivisible. For unquoted terms try the longest
+        # complete code, including a separated suffix, before a shorter form.
+        match = _search_code(token.strip('"'))
+        if not token.startswith('"'):
+            for count in (3, 2):
+                chunk = tokens[i:i+count]
+                if len(chunk) != count or not all(t.isalnum() and t.upper() != 'OR' for t in chunk):
+                    continue
+                # A single letter before another number can start the next
+                # code, e.g. G 944 Z 573 S. Preserve both identifiers.
+                if (len(chunk[-1]) == 1 and chunk[-1].isalpha() and i+count < len(tokens)
+                        and tokens[i+count][0].isdigit()):
+                    continue
+                if (combined := _search_code(' '.join(chunk))):
+                    match = combined
+                    i += count - 1
+                    break
+        clauses[-1].append(match if match else token)
         i += 1
     if not all(clauses) or not any(isinstance(t, tuple) for c in clauses for t in c):
         return []
@@ -66,12 +114,11 @@ def code_queries(query):
         options, checks = [], []
         for token in clause:
             if isinstance(token, tuple):
-                letters, digits = token
                 # A GIN phrase recheck for common short letter/number terms
                 # can require reading thousands of long OCR records. Indexed
                 # AND candidates plus literal adjacency avoid that recheck.
-                options.append((f'{letters} {digits}', f'{letters}{digits}'))
-                checks.append(rf'\m{letters}[[:space:]]*{digits}\M')
+                options.append(code_forms(token))
+                checks.append(code_pattern(token, postgres=True))
             else:
                 options.append((token,))
         pattern = checks[0] if len(checks) == 1 else (
@@ -84,7 +131,7 @@ def catalogue_pattern(query):
     parts = code_parts(query)
     if not parts:
         return ''
-    prefix, _, _ = parts
+    prefix, *_ = parts
     words = '[[:space:]]+'.join(prefix.split())
     return (r'\m'+words + '[[:space:]:]+' if words else '') + terms(query)[1]
 
@@ -96,8 +143,7 @@ def spans(text, query):
         for clause in clauses:
             for token in clause:
                 if isinstance(token, tuple):
-                    letters, digits = token
-                    patterns.append(rf'(?<!\w){letters}\s*{digits}(?!\w)')
+                    patterns.append(code_pattern(token))
                 else:
                     patterns.append(r'\s+'.join(map(re.escape, token.strip('"').split())))
         pattern = '|'.join(patterns)

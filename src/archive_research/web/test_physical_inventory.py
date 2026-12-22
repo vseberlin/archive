@@ -25,7 +25,8 @@ class PhysicalInventoryTests(SimpleTestCase):
         workbench_catalogue._objects('', 'TFA-1234567-02', 0)
         params = select.call_args.args[2]
         self.assertIsNone(params[3])
-        self.assertEqual(params[4], 'TFA-1234567-02')
+        self.assertEqual(params[4], '')  # No equipment-code filter for a partial inventory.
+        self.assertEqual(params[5], 'TFA-1234567-02')
 
     def test_bestand_uses_valid_payload_uid_and_never_uses_record_key_as_uid(self):
         cursor = Mock()

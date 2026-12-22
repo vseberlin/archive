@@ -265,12 +265,11 @@ def _photo_case(row):
 
 
 def _case_for(key):
-    configured = findings.plan()
-    if not key or key == configured['photos'][0]['key']:
-        return configured
+    if not key or findings.is_study_photo(key):
+        return findings.plan()
     require(record_type(key)==('photo','catalogue.objects'), 'Invalid photograph')
     row = search.get_photo(key)
-    require(row and row['payload']['metadata'].get('master_relative_path'), 'Missing photograph')
+    require(archive_search.photo_eligible(row), 'Missing photograph')
     saved = findings.saved_case(authored.Journal('entities').read(),key)
     if saved and saved['photos'][0]['revision'] != row['digest']:
         raise ReviewConflict('Changed photograph')
@@ -364,11 +363,12 @@ def discovery(case, method, query, unit='', offset=0, *, state=None):
         require(not unit or any(r['unit']==unit for r in archive_search.coverage(details=False)), 'Unknown collection')
         size = archive_search.PAGE_SIZE
         require(0 <= offset <= archive_search.MAX_OFFSET and offset % size == 0, 'Invalid offset')
-        rows = archive_search.result_page(term, unit, offset, catalogue_only=method == 'Katalog')
+        rows = archive_search.result_page(term, unit, offset, catalogue_only=method == 'Katalog',
+                                          exclude_photo=key)
         seen = set()
         for row in rows[:size]:
             target = _passage_key(row)
-            if target in seen:
+            if target == key or target in seen:
                 continue
             seen.add(target)
             item = resolve(target)
@@ -455,7 +455,9 @@ def workspace(case=None):
     collections = {r['unit']:label(r['unit']) for r in archive_search.coverage(details=False)}
     return dict(**snap, plan=findings.identity(case)[1], root=root, purposes=photo_suggestions.PURPOSES,
                 citedPage=cited,
-                photoStudy=bool(case.get('photo_study')), endpoint=_url('study',item=root if case.get('photo_study') else ''), items=photo_leads.annotate(_visible(sources.values(),state)),
+                photoStudy=bool(case.get('photo_study')),
+                endpoint=_url('photo_study', item=root) if case.get('photo_study') else _url('study'),
+                items=photo_leads.annotate(_visible(sources.values(),state)),
                 seedKeys=[p['key'] for p in case['photos']], label=case['label'], imageSearch=lead_rules.IMAGE_SEARCH,
                 units=list(collections), collections=collections,
                 questions=case['questions'], goals=findings.GOALS, roles=findings.ROLES,

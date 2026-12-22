@@ -32,7 +32,6 @@
   <h1>Archivsuche</h1>
   <nav aria-label="Weitere Suchmöglichkeiten">
     <a href="{% url 'workbench_reading' %}">OCR und Handschrift</a>
-    {% if has_panel %}<a href="{% url 'reproduction_panel' %}">Abdrucksuche</a>{% endif %}
   </nav>
   {% if offline %}<p role="alert" class="notice">Die Suche konnte nicht abgeschlossen werden. Bitte versuchen Sie es mit einem genaueren Begriff erneut.</p>
   {% else %}
@@ -172,11 +171,7 @@
       {% endif %}
     {% endif %}
     {% if record or seed %}
-      {% if record.profile == 'photo' and record.kind == 'catalogue.objects' %}
-        <p><a class="button" href="{% url 'intake' %}?item={{ record.key|urlencode:'' }}">In der Werkbank öffnen</a></p>
-      {% elif seed.profile == 'photo' and seed.payload.object_key %}
-        <p><a class="button" href="{% url 'intake' %}?item={{ seed.payload.object_key|urlencode:'' }}">In der Werkbank öffnen</a></p>
-      {% endif %}
+      {% if return_url %}<p><a href="{{ return_url }}">← Archivsuche</a></p>{% endif %}
       {% if seed %}<h2>Ausgangsbild</h2><div class="rs-source">{% include 'research_web/research_image.html' with hit=seed %}</div>
       {% elif record.image %}<div class="rs-source">{% include 'research_web/research_image.html' with hit=record %}</div>
       {% else %}{% include 'research_web/research_hit.html' with hit=record %}{% endif %}
@@ -209,6 +204,8 @@
     {% if method == 'SIFT' or method == 'Kombiniert' %}<p>Bis zu fünf Paare werden geometrisch geprüft. RANSAC zählt übereinstimmende Punkte. Treffer ohne Prüfvermerk sind ungeprüft.</p>{% endif %}
     <p>Bis zu 20 Hinweise. Ähnlichkeit allein belegt weder einen Abdruck noch die Identität einer Person.</p>
     {% elif images and record %}<h2>Bilder zur Quelle</h2>
+    {% elif text_only %}<h2>Textsuche in {{ text_only }}</h2>
+      <p>Geben Sie oben einen Suchbegriff ein. Für diese Sammlung ist keine Bildergalerie verfügbar.</p>
     {% elif unit and not q %}<h2>Bilder aus {{ unit }}</h2>{% endif %}
     {% if images %}<div class="rs-gallery">{% for hit in images %}{% include 'research_web/research_image.html' %}{% endfor %}</div>
     {% elif seed %}<p>Keine weiteren kompatiblen Bilder in dieser Auswahl.</p>
@@ -219,7 +216,7 @@
     <p>Gezählt werden importierte Datensätze, auch OCR-Versuche ohne erkannten Text. PDF-Text und OCR können dieselbe Seite erfassen. Ein Objekt kann mehrere Dateien, Lesungen oder Bildmodelle haben. Gesichtsfunde sind maschinelle Hinweise ohne Namenszuordnung.</p>
     <div class="rs-table"><table>
       <thead><tr><th>Sammlung</th><th>Katalog</th><th>Dateinachweise</th><th>Textstellen</th><th>PDF-Text</th><th>OCR</th><th>Handschrift</th><th>Gesichtsanalysen</th><th>Bildvektoren</th></tr></thead>
-      <tbody>{% for u in units %}<tr><th><a href="?unit={{ u.unit|urlencode }}">{{ u.label|default:u.unit }}</a></th><td>{{ u.catalogue }}</td><td>{{ u.paths }}</td><td>{{ u.passages }}</td><td>{{ u.pdf_text }}</td><td>{{ u.ocr }}</td><td>{{ u.drafts }}</td><td>{{ u.faces }}</td><td>{{ u.views }}</td></tr>{% endfor %}</tbody>
+      <tbody>{% for u in units %}<tr><th><a href="?unit={{ u.unit|urlencode }}">{{ u.label|default:u.unit }}</a></th><td>{{ u.catalogue|add:u.catalogue_records }}</td><td>{{ u.paths }}</td><td>{{ u.passages }}</td><td>{{ u.pdf_text }}</td><td>{{ u.ocr }}</td><td>{{ u.drafts }}</td><td>{{ u.faces }}</td><td>{{ u.views }}</td></tr>{% endfor %}</tbody>
     </table></div>
     {% endif %}
   {% endif %}

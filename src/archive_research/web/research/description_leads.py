@@ -11,8 +11,8 @@ from . import lead_rules
 from ..links import _url
 
 # Keep punctuation and suffixes such as the (1) in LU18340 (1).
-CODE = re.compile(r'(?<![\w-])(?:\d{1,2} [A-Z]{1,3} \d{1,3}|(?:[A-ZÄÖÜ]{2,8}|[A-ZÄÖÜ](?= ?\d{3,6}\b|\d+/\d))(?:/[A-Z]{1,3}|[ -]?)'
-                  r'\d{1,6}(?:[./x,-]\d+)*[A-Za-z]?)(?: [A-Z](?=[,;.\n)"“]| (?:und|oder)\b|$))?(?: \([A-Z0-9]+\))?(?!\w)')
+CODE = re.compile(r'(?<![\w-])(?:\d{1,2} [A-Z]{1,3} \d{1,3}|(?:[A-ZÄÖÜ]{2,8}|[A-ZÄÖÜ](?= ?\d{3,6}[A-Za-z]?\b|\d+/\d))(?:/[A-Z]{1,3}|[ -]?)'
+                  r'\d{1,6}(?:[./x,-]\d+)*[A-Za-z]?)(?: [A-Z](?!\w|\s*\d))?(?: \([A-Z0-9]+\))?(?!\w)')
 UNCERTAIN = re.compile(r'\b(?:nicht|kein\w*|vermutlich|wohl|vielleicht|unbekannt|unklar|'
                        r'unsicher|fraglich|möglicherweise|wahrscheinlich|früher|statt|dürfte\w*|'
                        r'womöglich|angeblich|soll(?:en|te)?)\b|\?', re.I)

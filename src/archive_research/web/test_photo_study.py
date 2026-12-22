@@ -241,8 +241,7 @@ class StudyTests(SimpleTestCase):
         hits = [dict(key=k,kind='extract.ocr',unit='test',text='Probe') for k in ('b','c')]
         images = [dict(key=k,unit='test',payload={}) for k in ('b','c')]
         with (patch.object(photo_study,'evidence',side_effect=lambda k:dict(self.items[k])),
-              patch.object(archive_search,'text_hits',return_value=hits),
-              patch.object(archive_search,'catalogue_hits',return_value=hits),
+              patch.object(archive_search,'result_page',return_value=hits),
               patch.object(photo_study.visual_search,'for_record',return_value=({}, images, [], {})),
               patch.object(photo_study,'_reprints',return_value=([self.items['b'],self.items['c']],[]))):
             for method in ('Archiv','Katalog','DINOv3','CLIP','Abdruck'):
@@ -365,26 +364,45 @@ class EvidenceSearchTests(SimpleTestCase):
         self.assertFalse(marks)
         self.assertIn('Keine gesicherte',note)
 
-    def test_catalogue_search_includes_description_and_starting_record(self):
-        case = dict(photos=[dict(key='a',revision='rev')])
-        row = dict(key='a',kind='catalogue.objects',unit='tfa',text='Besteller: Wegert')
-        with patch.object(archive_search,'catalogue_hits',return_value=[row]) as find, \
-             patch.object(photo_study,'evidence',return_value=dict(id='a',revision='rev',text=row['text'],caption='Bild')):
-            result = photo_study.discovery(case,'Katalog','Wegert')
-        find.assert_called_once_with('Wegert','',41,0)
-        self.assertEqual(result['items'][0]['snippetRanges'],[[11,17]])
+    def test_manual_search_excludes_starting_record_and_preserves_pagination_and_exclusions(self):
+        seed = 'tfa:catalogue.objects:seed'
+        case = dict(photos=[dict(key=seed,revision='rev')])
+        rows = [dict(key=f'tfa:catalogue.objects:{i}',kind='catalogue.objects',
+                     unit='tfa',text='Besteller: Wegert') for i in range(1,46)]
+        state = study.initial()
+        state['ignored'][rows[0]['key']] = dict(revision='rev')
+
+        def result_page(term, unit, offset, *, catalogue_only, exclude_photo):
+            self.assertEqual(exclude_photo,seed)
+            self.assertIn(offset,(0,archive_search.PAGE_SIZE))
+            return rows[offset:offset+archive_search.PAGE_SIZE+1]
+
+        def resolve(key):
+            return dict(id=key,revision='rev',text='Besteller: Wegert',caption='Bild')
+
+        with patch.object(archive_search,'result_page',side_effect=result_page), \
+             patch.object(photo_study,'evidence',side_effect=resolve):
+            for method in ('Archiv','Katalog'):
+                first = photo_study.discovery(case,method,'Wegert',state=state)
+                second = photo_study.discovery(case,method,'Wegert',offset=archive_search.PAGE_SIZE,state=state)
+                self.assertTrue(first['more'])
+                self.assertFalse(second['more'])
+                self.assertEqual([i['id'] for i in first['items']+second['items']],
+                                 [r['key'] for r in rows[1:]])
+                self.assertEqual(first['items'][0]['snippetRanges'],[[11,17]])
 
     def test_archive_uses_all_units_and_reopens_a_text_source(self):
         case = dict(photos=[dict(key='tfa:catalogue.objects:x',revision='rev')])
         row = dict(key='trafo:extract.catalogue_paths:x',kind='extract.catalogue_paths',unit='trafo',
                    text='Abteilung TAM2',revision_hash='two',payload={'content':{'inventory':'TR-1'}})
         photo = dict(digest='rev',payload={'metadata':{'inventory':'TFA-1','title':'Foto'}})
-        with patch.object(archive_search,'text_hits',return_value=[row]) as find, \
+        with patch.object(archive_search,'result_page',return_value=[row]) as find, \
              patch.object(archive_search,'lookup',return_value=row), \
              patch.object(photo_study.search,'get_photo',return_value=photo):
             hit, = photo_study.discovery(case,'Archiv','TAM 2')['items']
             self.assertEqual(photo_study.current_evidence()(hit['id'])['revision'],'two')
-        find.assert_called_once_with('TAM 2','',limit=41)
+        find.assert_called_once_with('TAM 2','',0,catalogue_only=False,
+                                     exclude_photo=case['photos'][0]['key'])
         self.assertEqual(hit['ranges'],[[10,14]])
         self.assertEqual(hit['unit'],'trafo')
 

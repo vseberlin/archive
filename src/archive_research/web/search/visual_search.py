@@ -5,7 +5,6 @@ from zipfile import BadZipFile
 from django.conf import settings
 from django.db import connections
 
-from archive_research import sift_geometry, sift_retrieval as sift
 from archive_research.common import plain_file
 from archive_research.contracts import require
 from archive_research.unit_config import label, record_type
@@ -186,6 +185,8 @@ def _extra(path, stamp, imports):
 
 
 def _galleries(units, warnings):
+    from archive_research import sift_retrieval as sift
+
     with connections['workbench'].cursor() as cur:
         cur.execute("SELECT unit, imported_at FROM workbench.unit_import ORDER BY unit")
         imports = tuple(cur.fetchall())
@@ -214,6 +215,8 @@ def _group(unit):
 
 
 def _local(seed, unit, limit, warnings):
+    from archive_research import sift_retrieval as sift
+
     groups = {_group(seed['unit']), _group(unit)} if unit else set()
     galleries = _galleries(groups, warnings)
     lookup = {row['key']: row for rows, _ in galleries for row in rows}
@@ -267,6 +270,8 @@ def _priority(row):
 def _verify(rows, arrays, lookup):
     if arrays is None:
         return
+    from archive_research import sift_geometry, sift_retrieval as sift
+
     # Reserve two slots for local discoveries and three for cross-method agreement.
     ordered = sorted(rows, key=lambda r: (min(3, r['ranks'].get('SIFT', 3)), _priority(r)))
     remaining = CHECKS

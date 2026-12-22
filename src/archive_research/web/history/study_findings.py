@@ -19,7 +19,7 @@ from .workbench_reviews import ReviewConflict
 
 
 def load_config(data):
-    fields = {'entity', 'label', 'slug', 'case', 'plan_sha256'}
+    fields = {'entity', 'label', 'slug', 'case', 'photo_key_sha256', 'plan_sha256'}
     require(isinstance(data, dict) and set(data) == fields and
             all(isinstance(value, str) and value.strip() for value in data.values()),
             'Invalid study configuration')
@@ -27,6 +27,7 @@ def load_config(data):
             'Invalid study entity')
     require(re.fullmatch(r'[a-z0-9][a-z0-9_-]*', data['slug']), 'Invalid study route')
     require(data['label'].isprintable(), 'Invalid study label')
+    require(re.fullmatch(r'[0-9a-f]{64}', data['photo_key_sha256']), 'Invalid study photograph SHA-256')
     require(re.fullmatch(r'[0-9a-f]{64}', data['plan_sha256']), 'Invalid study plan SHA-256')
     case = Path(data['case'])
     require(not case.is_absolute() and '..' not in case.parts and case.suffix == '.json' and
@@ -47,13 +48,25 @@ RELATIONS = ['Identische Aufnahme', 'Andere Ansicht desselben Geräts', 'Gleiche
              'Möglicher Abdruck', 'Zusammenhang offen']
 
 
+def is_study_photo(key):
+    """Recognize the configured source without opening the private plan."""
+    return (isinstance(key, str) and key.isprintable() and len(key) <= 1024
+            and record_type(key) == ('photo', 'catalogue.objects')
+            and sha256(key.encode()).hexdigest() == STUDY['photo_key_sha256'])
+
+
 def plan():
     root = Path(settings.MACHINE['source_roots']['archive']).parent / 'iss-archive-work'
     path = root / STUDY['case']
     require(path.resolve() == path, 'Redirected study')
     data = plain_file(path).read_bytes()
     require(sha256(data).hexdigest() == PLAN, 'Changed study')
-    return json.loads(data)
+    case = json.loads(data)
+    require(isinstance(case, dict) and not case.get('photo_study')
+            and isinstance(case.get('photos'), list) and case['photos']
+            and isinstance(case['photos'][0], dict) and is_study_photo(case['photos'][0].get('key')),
+            'Changed study photograph')
+    return case
 
 
 def identity(case):

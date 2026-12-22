@@ -1,5 +1,5 @@
 """Small, read-only joins across the imported collections and current review history."""
-from itertools import chain, zip_longest
+from itertools import chain, islice, zip_longest
 import json
 from pathlib import PurePosixPath
 from urllib.parse import urlencode
@@ -60,7 +60,8 @@ def coverage(*, details=True):
         row.update(label=label(slug), views=counts.get('embedding', 0), passages=counts.get('passage', 0),
                    drafts=counts.get('extract.draft_transcript', 0),
                    faces=counts.get('extract.faces', 0) + counts.get('extract.face-regions', 0),
-                   catalogue=counts.get('catalogue.objects', 0), paths=counts.get('extract.catalogue_paths', 0))
+                   catalogue=counts.get('catalogue.objects', 0), paths=counts.get('extract.catalogue_paths', 0),
+                   catalogue_records=counts.get('extract.catalogue_record', 0))
         if details:
             row['ocr'] = sum(counts.get('extract.' + name, 0) for name in ('ocr','prior_ocr','paddle'))
             row['pdf_text'] = counts.get('extract.native_text', 0)
@@ -85,7 +86,7 @@ def finding_counts(units):
         SELECT u.unit, count(DISTINCT {_FINDING_ID}) AS total, '{{}}'::text AS payload
         FROM workbench.unit_import u CROSS JOIN LATERAL (
             SELECT record_key, payload->'content' AS meta FROM workbench.record
-            WHERE unit=u.unit AND kind='extract.catalogue_paths' OFFSET 0
+            WHERE unit=u.unit AND kind IN ('extract.catalogue_paths','extract.catalogue_record') OFFSET 0
         ) files WHERE u.unit=ANY(%s) GROUP BY u.unit
     """, [units])
     return {row['unit']:row['total'] for row in rows}
@@ -109,7 +110,7 @@ def finding_files(rows):
         SELECT u.unit, w.identity, f.record_key AS key, f.meta::text AS payload, f.revision
         FROM (SELECT DISTINCT unit FROM wanted) u CROSS JOIN LATERAL (
             SELECT record_key, payload->'content' AS meta, content_sha256 AS revision
-            FROM workbench.record WHERE unit=u.unit AND kind='extract.catalogue_paths' OFFSET 0
+            FROM workbench.record WHERE unit=u.unit AND kind IN ('extract.catalogue_paths','extract.catalogue_record') OFFSET 0
         ) f JOIN wanted w ON w.unit=u.unit AND w.identity={_FINDING_ID}
         ORDER BY u.unit,w.identity,meta->>'source_path',f.record_key
     """, [list(units),list(identities)])
@@ -138,10 +139,10 @@ def catalogue_hits(query, unit='', limit=40, offset=0):
                     {_FINDING_ID}
                 END AS identity, meta->>'inventory' AS inventory
             FROM entries WHERE %s='' OR (unit='tfa' AND upper(meta->>'inventory')=%s)
-                OR strpos(lower(meta->>'inventory'),lower(%s))>0
-                OR strpos(lower(meta->>'record_key'),lower(%s))>0
-                OR CASE WHEN %s='' THEN strpos(lower(search_text),lower(%s))>0
-                        ELSE search_text ~* %s END
+                OR CASE WHEN %s='' THEN strpos(lower(meta->>'inventory'),lower(%s))>0
+                        OR strpos(lower(meta->>'record_key'),lower(%s))>0
+                        OR strpos(lower(search_text),lower(%s))>0
+                    ELSE search_text ~* %s OR meta->>'inventory' ~* %s OR meta->>'record_key' ~* %s END
             ORDER BY unit,identity,(kind='extract.catalogue_paths') DESC,
                      (meta->>'role'='preservation_master') DESC,record_key
         ), chosen AS (
@@ -153,7 +154,7 @@ def catalogue_hits(query, unit='', limit=40, offset=0):
         FROM (SELECT * FROM chosen ORDER BY n,unit LIMIT %s OFFSET %s) AS hit
         JOIN workbench.record r USING(unit,kind,record_key)
         ORDER BY hit.n,r.unit
-    """, [unit,unit,query,term if number else None,query,query,code,query,code,term,limit,offset])
+    """, [unit,unit,query,term if number else None,code,query,query,query,code,code,code,term,limit,offset])
 
 
 def lookup(key):
@@ -277,16 +278,97 @@ PAGE_SIZE = 40
 MAX_OFFSET = 400
 
 
-def result_page(query, unit='', offset=0, *, catalogue_only=False, word_part=False, size=PAGE_SIZE):
-    """Use the same candidate order in the archive and studies, with one extra row for navigation."""
+def photo_eligible(row):
+    """Both catalogue hits and bound get_photo() rows can open a photo study."""
+    return bool(row and row.get('key', '').startswith('tfa:catalogue.objects:')
+                and row['payload'].get('metadata', {}).get('master_relative_path'))
+
+
+def _photo_filter(key):
+    """Exclude the starting object, its readings and exact copies, never a shared title."""
+    seed = search.get_photo(key)
+    if not photo_eligible(seed):
+        raise ValueError('Missing source photograph')
+    meta = seed['payload']['metadata']
+    hashes = {(meta.get(field) or '').removeprefix('sha256:') for field in ('master_sha256', 'access_sha256')}
+    hashes = {h for h in hashes if re.fullmatch('[a-fA-F0-9]{64}', h)}
+
+    def matches(row):
+        payload = row['payload']
+        if key in (row['key'], payload.get('object_key')):
+            return True
+        other = payload.get('metadata') or {}
+        if row['kind'] in ('extract.catalogue_paths', 'extract.catalogue_record'):
+            other = payload.get('content') or {}
+        if row['unit'] == 'tfa' and any(meta.get(f) and meta[f] == other.get(f)
+                                        for f in ('record_key', 'inventory')):
+            return True
+        source = payload.get('source') or {}
+        return any(isinstance(v, str) and v.removeprefix('sha256:') in hashes
+                   for v in (other.get('master_sha256'), other.get('access_sha256'),
+                             other.get('sha256'), other.get('final_sha256'), source.get('sha256')))
+    return matches
+
+
+def result_page(query, unit='', offset=0, *, catalogue_only=False, word_part=False,
+                size=PAGE_SIZE, exclude_photo=''):
+    """Filter the study seed before offsets and the extra continuation row."""
+    exclude = _photo_filter(exclude_photo) if exclude_photo else None
     if catalogue_only:
-        return catalogue_hits(query, unit, size + 1, offset)
+        if not exclude:
+            return catalogue_hits(query, unit, size + 1, offset)
+        rows = _ranked_stream(lambda n: catalogue_hits(query, unit, n), offset + size + 1)
+        return list(islice((r for r in rows if not exclude(r)), offset, offset + size + 1))
     options = {'word_part': True} if word_part else {}
+    if exclude:
+        options['exclude'] = exclude
     return text_hits(query, unit, limit=offset + size + 1, **options)[offset:]
 
 
-def text_hits(query, unit='', limit=40, *, word_part=False, passages_only=False):
-    """Rank across units. Keep repeated representations from crowding out other collections."""
+def _ranked_stream(fetch, initial):
+    """Read more of the same stable ranking only when filtering consumes the window."""
+    start, stop = 0, initial
+    while True:
+        rows = list(fetch(stop))
+        yield from rows[start:]
+        if len(rows) < stop:
+            return
+        start, stop = stop, stop * 4
+
+
+def _word_part_rows(query, unit, limit):
+    """Collapse identical path hits before the limit, without loading OCR payloads to sort."""
+    return search._rows('workbench', f"""
+        WITH matches AS (
+            (SELECT unit, kind, record_key FROM workbench.record
+             WHERE (starts_with(kind,'extract.') OR kind IN ('passage','catalogue.objects'))
+               AND kind <> 'extract.catalogue_paths'
+               AND (%s='' OR unit=%s) AND search_text ILIKE %s
+             ORDER BY unit,kind,record_key LIMIT %s)
+            UNION ALL
+            SELECT u.unit, 'extract.catalogue_paths', min(p.record_key)
+            FROM workbench.unit_import u CROSS JOIN LATERAL (
+                SELECT record_key, search_text, payload->'content' AS meta FROM workbench.record
+                WHERE unit=u.unit AND kind='extract.catalogue_paths' AND search_text ILIKE %s OFFSET 0
+            ) p WHERE (%s='' OR u.unit=%s)
+            GROUP BY u.unit, COALESCE(NULLIF(meta->>'record_key',''),NULLIF(meta->>'inventory',''),p.record_key),
+                     p.search_text
+        )
+        SELECT r.unit,r.kind,r.record_key AS key,r.search_text AS text,r.payload::text,r.content_sha256 AS revision_hash
+        FROM (SELECT * FROM matches ORDER BY unit,kind,record_key LIMIT %s) AS hit
+        JOIN workbench.record r USING(unit,kind,record_key)
+        ORDER BY r.unit,r.kind,r.record_key
+    """, [unit, unit, f'%{query}%', limit, f'%{query}%', unit, unit, limit])
+
+
+def _batch_excerpts(rows, size):
+    rows = iter(rows)
+    while batch := list(islice(rows, size)):
+        yield from _with_excerpts(batch)
+
+
+def text_hits(query, unit='', limit=40, *, word_part=False, passages_only=False, exclude=None):
+    """Rank across units. Only distinct, usable evidence counts toward the limit."""
     if limit <= 0 or not query.strip():
         return []
     if passages_only and (unit != 'wf-sender' or word_part):
@@ -301,14 +383,9 @@ def text_hits(query, unit='', limit=40, *, word_part=False, passages_only=False)
         # request, within the research view's existing statement timeout.
         if not can_search_part(query):
             return []
-        rows = search._rows('workbench', f"""
-            SELECT {FIELDS}, content_sha256 AS revision_hash FROM workbench.record
-            WHERE (starts_with(kind,'extract.') OR kind IN ('passage','catalogue.objects'))
-              AND (%s='' OR unit=%s) AND search_text ILIKE %s
-            ORDER BY unit,kind,record_key LIMIT %s
-        """, [unit, unit, f'%{query}%', limit * 2])
+        rows = _ranked_stream(lambda n: _word_part_rows(query, unit, n), limit * 2)
     else:
-        rows = _ranked_text_rows(term, unit, limit * 2, passages_only=passages_only)
+        rows = _ranked_stream(lambda n: _ranked_text_rows(term, unit, n, passages_only=passages_only), limit * 2)
     if not passages_only and (identifier or number):
         inventory = 'TFA-' + number if number else query
         exact = search._rows('workbench', f"""
@@ -331,15 +408,20 @@ def text_hits(query, unit='', limit=40, *, word_part=False, passages_only=False)
                 ORDER BY record_key LIMIT 12
             ) AS found WHERE (%s='' OR u.unit=%s)
         """, [inventory,query,unit,unit]*2)
-        rows = exact + rows
+        rows = chain(exact, rows)
     seen, hits = set(), []
     if not word_part and 8 <= len(query) <= 40 and query.isalpha():
         # Preserve the rank within each stream. Every two exact hits admit
         # one additional prefix match so compounds can appear on the first page.
-        rows = (row for group in zip_longest(rows[::2], rows[1::2], _prefix_rows(query, unit, limit * 2, passages_only=passages_only))
-                for row in group if row is not None)
-    for row in chain(_with_excerpts(rows), () if word_part or passages_only else _compound_rows(query, unit, limit * 2)):
-        identity = row['key']
+        primary = iter(rows)
+        prefixes = _ranked_stream(lambda n: _prefix_rows(query, unit, n, passages_only=passages_only), limit * 2)
+        rows = (row for group in zip_longest(primary, primary, prefixes) for row in group if row is not None)
+    extras = () if word_part or passages_only else _ranked_stream(
+        lambda n: _compound_rows(query, unit, n), limit * 2)
+    for row in chain(_batch_excerpts(rows, limit * 2), extras):
+        if exclude and exclude(row):
+            continue
+        identity = row['payload']['prior_record'] if row['kind'] == 'extract.ocr_excerpt' else row['key']
         if row['kind'] == 'extract.paddle':
             # Model messages remain available in the raw extract and at review.
             parts = row['payload']['content']['record'].get('candidates', [])
@@ -372,7 +454,7 @@ def describe(row, query=''):
     p, unit, kind, key = row['payload'], row['unit'], row['kind'], row['key']
     src = source_of(row)
     meta = p.get('metadata') or {}
-    if kind == 'extract.catalogue_paths':
+    if kind in ('extract.catalogue_paths', 'extract.catalogue_record'):
         meta = p['content']
     title = meta.get('inventory') or p.get('record_key') or p.get('page_key')
     name = PurePosixPath(src.get('path') or '').name
@@ -390,7 +472,10 @@ def describe(row, query=''):
         row['snippet'] = ('Gesichtsregionen vorgeschlagen. Identität offen.' if any(
             v.get('boxes_xywh_score') for v in views) else 'Analyse vorhanden. Keine gesicherte Identität.')
     if kind == 'catalogue.objects':
-        if catalogue(unit) == 'photo' and meta.get('master_relative_path') and row.get('revision_hash'):
+        row['photo_eligible'] = photo_eligible(row)
+        if row['photo_eligible']:
+            row['reproduction_url'] = _url('reproduction_search', quelle=key)
+        if row['photo_eligible'] and row.get('revision_hash'):
             row['photo_thumb'] = _media_url('photo-thumb', key, row['revision_hash'])
         if catalogue(unit):
             row['original'] = _url('workbench_catalogue', unit=unit,
@@ -403,7 +488,11 @@ def describe(row, query=''):
                    similar=_url('archive_research', bild=key))
         if catalogue(unit) == 'photo' and p.get('object_key'):
             row['original'] = _url('workbench_catalogue', unit=unit, record=p['object_key'])
+            if p['object_key'].startswith('tfa:catalogue.objects:'):
+                row['reproduction_url'] = _url('reproduction_search', quelle=p['object_key'])
         elif catalogue(unit) == 'issue' and p.get('region_key'):
+            if p['region_key'].startswith('wf-sender:region:'):
+                row['reproduction_url'] = _url('reproduction_search', quelle=p['region_key'])
             row['original'] = _url('workbench_compare', crop=p['region_key'], crop_revision=row.get('target_revision'))
     else:
         row['original'] = _url('workbench_extracts', unit=unit, key=key)

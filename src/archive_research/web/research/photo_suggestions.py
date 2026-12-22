@@ -10,7 +10,7 @@ from ..search import archive_neighbors, visual_search, archive_search as search
 from ..history import caption_review
 from . import description_leads
 from . import lead_rules, page_readings, photo_ranking
-from ..search import vocabulary, workbench_records
+from ..search import text_evidence, vocabulary, workbench_records
 from ..links import _media_url, _url
 
 
@@ -79,7 +79,6 @@ PURPOSES = {
     'use': 'Verwendung und Veröffentlichungen',
     'people': 'Personen und Abteilungen',
 }
-_CODE = re.compile(r'([A-ZÄÖÜ][a-zA-ZÄÖÜäöü]{0,7}) *(\d{1,6})(?: *([A-Z]))?')
 _NOUN = {'Motiv vor Kennung', 'Technikthesaurus', 'ISS', 'Motiv'}
 
 
@@ -93,31 +92,32 @@ _DEPARTMENT = _roles('Abteilung')
 
 
 def _identity(phrase):
-    return normalized(phrase.replace(' ', '') if _CODE.fullmatch(phrase) else phrase)
+    return normalized(phrase.replace(' ', '') if text_evidence.full_code(phrase) else phrase)
 
 
 def _forms(phrase, role):
     """Return the index expression, strict verification pattern and correction lookups."""
-    code = _CODE.fullmatch(phrase)
+    code = text_evidence.full_code(phrase)
     generated = role != 'Eigener Suchbegriff'
     if generated and code and (role.startswith(('Kennung','Lesung','Korrigierte')) or role in _DEPARTMENT):
-        letters, digits, suffix = code.groups()
-        forms = list(dict.fromkeys([phrase] + [
-            letters + gap + digits + tail for gap in (' ', '')
-            for tail in ((' '+suffix, suffix) if suffix else ('',))]))
-        # Short codes already expand in text_evidence.code_queries.
-        query = ('"' + phrase + '"' if not suffix and len(digits)<=3 and len(letters)<=6
-                 else ' OR '.join(f'"{term}"' for term in forms))
-        pattern = r'(?<!\w)' + letters + r'\s*' + digits + (r'\s*'+suffix if suffix else '') + r'(?!\w)'
-        return query, re.compile(pattern, re.I), forms
+        forms = list(dict.fromkeys([phrase, *text_evidence.code_forms(code)]))
+        query = '"' + phrase + '"'
+        if not text_evidence.code_queries(query):
+            query = ' OR '.join(f'"{term}"' for term in forms)
+        return query, re.compile(text_evidence.code_pattern(code), re.I), forms
     if generated and role in (_NOUN | {'Textanfang'}) and phrase.isalpha() and 8 <= len(phrase) <= 40:
         return phrase, re.compile(r'(?<!\w)' + re.escape(phrase) + r'[^\W\d_]*(?!\w)',re.I), [phrase]
     return '"' + phrase + '"', _literal(phrase), [phrase]
 
 
+def _focused_query(anchor, query):
+    return ' OR '.join(f'"{anchor}" {term}' for term in query.split(' OR '))
+
+
 def _focused_match(text, pattern, anchor):
     """Keep the original wording near the new code, including on repeated pages."""
-    original = _literal(anchor)
+    code = text_evidence.full_code(anchor)
+    original = re.compile(text_evidence.code_pattern(code), re.I) if code else _literal(anchor)
     for candidate in pattern.finditer(text):
         left, right = max(0, candidate.start()-140), candidate.end()+140
         for clue in original.finditer(text, left, min(len(text), right+1)):
@@ -136,7 +136,7 @@ def _focused_match(text, pattern, anchor):
 def _hits(phrase, store, seen, role='', seed=None, *, anchor=''):
     query, pattern, forms = _forms(phrase, role)
     if anchor:
-        query = f'"{anchor}" "{phrase}"'
+        query = _focused_query(anchor, query)
     corrected = {}
     if store:
         for form in forms:
@@ -293,7 +293,9 @@ def _search(phrase, role, seen, store, warnings, seed=None, *, anchor=''):
     except (DatabaseError, OSError, ValueError, KeyError, TypeError):
         incomplete = True
         warnings.append(f'Suche nach „{phrase}“ unvollständig.')
-    query = f'"{anchor}" "{phrase}"' if anchor else _forms(phrase,role)[0]
+    query = _forms(phrase,role)[0]
+    if anchor:
+        query = _focused_query(anchor, query)
     return dict(phrase=phrase, role=role, hits=hits, incomplete=incomplete,
                 url=_url('archive_research', q=query), anchor=anchor)
 

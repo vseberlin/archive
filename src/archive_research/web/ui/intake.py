@@ -21,7 +21,6 @@ from ..research import photo_suggestions
 from . import study_view
 from ..access import operator
 from .workbench import archive_query, shell_context
-from ..links import _url
 
 _LIMIT = 16 * 1024 * 1024
 _BUSY = photo_suggestions.BUSY
@@ -131,7 +130,7 @@ def intake(request):
             if authored.enabled():
                 try:
                     recent = study_findings.recent(authored.Journal('entities').read())
-                    context.update(recent=recent, show_study=not any(r['url']==_url('study') for r in recent))
+                    context['recent'] = recent
                 except (DatabaseError, OSError, ValueError, KeyError, TypeError):
                     context['history_unavailable'] = True
         return render(request, 'research_web/intake.html', context)

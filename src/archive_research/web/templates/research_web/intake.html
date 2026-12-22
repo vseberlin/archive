@@ -77,11 +77,8 @@
             {% for entry in recent %}
               <a class="pick" href="{{ entry.url }}"><span><b>{{ entry.title|default:"Fotorecherche" }}</b><small>{{ entry.date }} · Stand {{ entry.revision }}</small></span></a>
             {% endfor %}
-            {% if show_study or history_unavailable %}
-              <a class="pick" href="{% url 'study' %}"><span><b>{{ active_study.label }}</b>Fotorecherche öffnen</span></a>
-            {% endif %}
             {% if history_unavailable %}<p role="alert">Gespeicherte Recherchen konnten nicht geladen werden.</p>
-            {% elif not recent and not show_study %}<p>Keine gespeicherten Recherchen verfügbar.</p>{% endif %}
+            {% elif not recent %}<p>Keine gespeicherten Recherchen verfügbar.</p>{% endif %}
           </section>
       </div>
       {% if units %}
@@ -99,7 +96,7 @@
           <a href="{% url 'archive_research' %}?coverage=1">Was ist durchsuchbar?</a>
           <a href="{% url 'workbench_reading' %}">OCR und Handschrift</a>
           {% if reviewed_enabled %}<a href="{% url 'reviewed_discovery' %}">Frühere WF-Bewertungen</a>{% endif %}
-          {% if reproduction_enabled %}<a href="{% url 'reproduction_panel' %}">Abdrucksuche</a>{% endif %}
+          {% if reproduction_enabled %}<a href="{% url 'reproduction_panel' %}">Abdruckvergleich · gespeicherter Test</a>{% endif %}
           <a href="{% url 'workbench_cases' %}">Testfälle</a>
           {% for slug, entry in incoming_cases.items %}<a href="{% url 'incoming' %}?case={{ slug|urlencode }}">{{ entry.title }}</a>{% endfor %}
           {% if incoming_title %}<a href="{% url 'incoming' %}">{{ incoming_title }}</a>{% endif %}

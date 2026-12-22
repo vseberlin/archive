@@ -135,7 +135,8 @@ def year_of(source):
 
 def external_names(text, query, names):
     """Other collections can mention the same people. Never use a byline or bare surname."""
-    for name in mentions(text, query, names):
+    for mention in mention_spans(text, names, query=query):
+        name = mention['name']
         words = tokens(name)
         if len(words) == 2 and len(words[0]) > 1:
             yield name
@@ -161,19 +162,21 @@ def window(text, query):
     return text[pos:pos + 310]
 
 
-def mentions(text, query, names):
-    """Return no more than two exact name leads in this displayed passage."""
+def mention_spans(text, names, *, query=''):
+    """Collect every literal mention, with offsets in the original passage."""
     requested = tokens(query)
     target = surname(query) if name_query(query) else ''
     focused = target in names or (bool(target) and len(requested) == 2)
-    text = CREDIT.sub(' ', normalize('NFC', text))
-    found = {}
+    # Preserve offsets while suppressing photographer credits.
+    text = CREDIT.sub(lambda m: ' ' * len(m[0]), text)
+    found = []
     previous = None
     for match in WORD.finditer(text):
-        word = match[0]
+        word = normalize('NFC', match[0])
         key = word.lower()
         prefix = text[:match.start()]
         before = previous[0] if previous and re.fullmatch(r'\.?\s+', text[previous.end():match.start()]) else ''
+        prior = previous
         previous = match
         if key not in names or key in NON_NAMES or len(key) < 3:
             continue
@@ -181,7 +184,10 @@ def mentions(text, query, names):
         if focused and not direct:
             continue
         title = ROLE.search(prefix)
-        given = (before in GIVEN or (len(before) == 1 and prefix.rstrip().endswith('.'))
+        entries = names.get(key, ()) if hasattr(names, 'get') else ()
+        known = {tokens(row['person'])[0].casefold() for row in entries
+                 if len(tokens(row['person'])) == 2}
+        given = (before in GIVEN or before.casefold() in known or (len(before) == 1 and prefix.rstrip().endswith('.'))
                  or (not title and before.istitle() and ROLE.search(prefix.rpartition(before)[0])))
         if not direct and not (word.istitle() and (given or title)):
             continue
@@ -189,11 +195,29 @@ def mentions(text, query, names):
             continue
         if title and not given and word in GIVEN and re.match(r'\s+[A-ZÄÖÜ][a-zäöüß]', text[match.end():]):
             continue
-        label = f'{before} {word}' if given or (direct and len(requested) == 2 and not title) else word
-        if direct:
-            return [label]
-        found.setdefault(key, label)
-    return list(found.values())[:2]
+        has_given = given or (direct and len(requested) == 2 and not title)
+        name = f'{before} {word}' if has_given else word
+        start = prior.start() if has_given and prior else match.start()
+        found.append(dict(name=name, span=(start, match.end())))
+    return found
+
+
+def mentions(text, query, names):
+    """Display up to two distinct name leads; batch extraction has no cap."""
+    return list(dict.fromkeys(m['name'] for m in mention_spans(text, names, query=query)))[:2]
+
+
+def _mention_context(text, mention, all_mentions):
+    """Use a name's immediate sentence only if no competing mention is present."""
+    start, end = mention['span']
+    boundaries = [m for m in re.finditer(r'[.!?]\s+|[;\n]', text)
+                  if not any(other['span'][0] < m.start() < other['span'][1]
+                             for other in [mention, *all_mentions])]
+    left = max((m.end() for m in boundaries if m.end() <= start), default=0)
+    right = min((m.start() for m in boundaries if m.start() >= end), default=len(text))
+    if any(other is not mention and left <= other['span'][0] < right for other in all_mentions):
+        return ''
+    return text[left:start] + ' ' + text[end:right]
 
 
 def _support(row, text):
@@ -251,17 +275,25 @@ class Directory:
         parts = tokens(name)
         if not 1 <= len(parts) <= 2:
             return None
-        first = parts[0][0].lower() if len(parts) == 2 and parts[0].lower() not in ('dr', 'prof', 'ing') else ''
+        given = parts[0].casefold() if len(parts) == 2 and parts[0].lower() not in ('dr', 'prof', 'ing') else ''
+        first = given[:1]
+        # A person's own name cannot provide independent department support.
+        for word in parts:
+            text = re.sub(r'(?<!\w)' + re.escape(word) + r'(?!\w)', ' ', text, flags=re.I)
         candidates = []
         for row in self.names.get(surname(name), ()):
-            letter = initial(row['person'])
-            if first and letter and first != letter:
+            row_parts = tokens(row['person'])
+            row_given = row_parts[0].casefold() if len(row_parts) == 2 and row_parts[0].lower() not in ('dr', 'prof', 'ing') else ''
+            if first and row_given and (first != row_given[0]
+                    or (len(given) > 1 and len(row_given) > 1 and given != row_given)):
                 continue
-            reason = _support(row, text)
-            if first and letter:
-                reason = 'Gleicher Anfangsbuchstabe' + (' · ' + reason if reason else '')
+            support = _support(row, text)
+            reason = support
+            if first and row_given:
+                match_reason = 'Gleicher Vorname' if len(given) > 1 and given == row_given else 'Gleicher Anfangsbuchstabe'
+                reason = match_reason + (' · ' + reason if reason else '')
             distance = abs(row['year'] - year) if year else 0
-            rank = (distance, not reason, not row['checked'], not row['building'], -row['year'])
+            rank = (distance, not support, not reason, not row['checked'], not row['building'], -row['year'])
             candidates.append((rank, row, reason))
         candidates.sort(key=lambda c: c[1]['year'] if expanded else c[0])
         rows = []
@@ -288,17 +320,29 @@ class Directory:
             match = re.search(r'\bTRO-(19\d\d)-', source or '')
             year = int(match[1]) if match else None
         sample = window(text, query)
-        candidates = external_names if external else mentions
+        candidates = mention_spans(sample, self.names, query=query)
+        all_mentions = mention_spans(sample, self.names)
         target['directory'] = []
-        for name in candidates(sample, query, self.names):
-            if external and name.casefold() == label(unit).casefold():
+        displayed = set()
+        for mention in candidates:
+            name = mention['name']
+            words = tokens(name)
+            if external and (len(words) != 2 or len(words[0]) <= 1 or name.casefold() == label(unit).casefold()):
                 continue
-            group = self.group(name, year, sample)
+            if name.casefold() in displayed:
+                continue
+            # Focused extraction may omit another namesake in the same
+            # sentence. Inspect the unfocused mentions before assigning context.
+            context = _mention_context(sample, mention, [m for m in all_mentions if m['span'] != mention['span']])
+            group = self.group(name, year, context)
             if group:
                 group.update(origin=label(unit), external=external,
                              search=_url('archive_research', q=name, unit='wf-sender'),
                              all_units=_url('archive_research', q=name))
                 target['directory'].append(group)
+                displayed.add(name.casefold())
+                if len(displayed) == 2:
+                    break
 
     def attach_hit(self, hit, query):
         unit = hit.get('unit')

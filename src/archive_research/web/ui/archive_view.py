@@ -21,7 +21,7 @@ from ..search import vocabulary
 from ..history.workbench_reviews import ReviewError
 from ..research.reproduction import trail
 from ..access import operator
-from ..links import _url
+from ..links import _url, search_origin, with_origin
 from .workbench import shell_context
 
 
@@ -66,6 +66,8 @@ def _results(request, context):
         if not row:
             raise Http404()
         context['record'] = search.describe(row)
+        if origin := search_origin(request.GET):
+            context['return_url'] = _url('archive_research', **origin)
         if row['kind'] == 'embedding':
             context['related'] = search.image_context(row)
         else:
@@ -97,7 +99,11 @@ def _results(request, context):
             except READ_ERRORS:
                 context['review_error'] = True
     elif unit:
-        context['images'], context['next'] = search.gallery(unit, after)
+        collection = next((r for r in context['units'] if r['unit'] == unit), None)
+        if collection and not collection['views']:
+            context['text_only'] = collection['label']
+        else:
+            context['images'], context['next'] = search.gallery(unit, after)
     row = context.get('record') or context.get('seed')
     if query or (row and search.catalogue(row['unit'])):
         try:
@@ -156,6 +162,13 @@ def _results(request, context):
     if query or row:
         wf_directory.enrich(context)
         research_links.research(context)
+    if query or item:
+        origin = dict(options, page=page) if query else search_origin(request.GET)
+        hits = [row] if item else context['hits'] + (context.get('vocabulary') or {}).get('hits', [])
+        for hit in hits:
+            for field in ('url', 'original', 'excerpt'):
+                if hit.get(field):
+                    hit[field] = with_origin(hit[field], origin)
 
 
 def evidence_prompt(context):
@@ -203,7 +216,6 @@ def research(request):
         from .intake import intake
         return intake(request)
     context['example'] = settings.PROJECT.get('reproduction_example', {}).get('example')
-    context['has_panel'] = bool(settings.PROJECT.get('reproduction_panel'))
     context['has_directory'] = bool(settings.PROJECT.get('wf_directory'))
     try:
         with transaction.atomic(using='workbench'):

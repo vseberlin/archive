@@ -39,6 +39,12 @@ class ExtractMarksTests(SimpleTestCase):
         self.assertEqual(marks, [])
         self.assertIn('Keine gesicherte', note)
 
+    def test_suffix_marks_cover_the_complete_variant(self):
+        text = 'Z 573 C mit Anschluss S, Z573S, Z 573 S, Z573C, Z573S2'
+        self.assertEqual([text[a:b] for a, b in evidence.spans(text, 'Z 573 S')],
+                         ['Z573S', 'Z 573 S'])
+        self.assertEqual(evidence.spans('Z 573 C mit Anschluss S', 'Z 573 S'), [])
+
     def test_transport_words_with_source_binding(self):
         marks, note = evidence.extract_marks(self.ocr, 'TAM2')
         self.assertEqual(marks, [[0, .1, .2, .05], [.5, .25, .2, .05]])

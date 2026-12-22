@@ -254,6 +254,11 @@ class DescriptionTests(SimpleTestCase):
         self.assertFalse({'TFA 12345', 'DDR 1984', 'AB12', 'Z 572'} & {v for _, v in candidates})
         self.assertLessEqual(len(panel['leads']), 8)
 
+    def test_complete_compact_and_spaced_variants_in_running_text(self):
+        text = 'TT9 TT 9 SRS461 SRS 461 G 944 Z 573 S mit Z573S und Z 573 C.'
+        self.assertEqual([m[0] for m in dl.CODE.finditer(text)],
+                         ['TT9', 'TT 9', 'SRS461', 'SRS 461', 'G 944', 'Z 573 S', 'Z573S', 'Z 573 C'])
+
     def test_prose_hedges_and_sources(self):
         text = ('Gerät XY12 hergestellt vom VEB Funkwerk Köpenick. '
                 'Der Besteller dürfte in der Abt. Technische Stelle gearbeitet haben. '

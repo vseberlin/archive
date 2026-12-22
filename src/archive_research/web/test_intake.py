@@ -83,6 +83,23 @@ class PrepareTests(SimpleTestCase):
             first.close()
         self.assertFalse(intake._BUSY.locked())
 
+    def test_resume_only_offers_saved_studies(self):
+        with (patch.object(intake, 'shell_context', return_value={'workbench_enabled':True}),
+              patch('archive_research.web.ui.workbench_catalogue._units',return_value=[]),
+              patch.object(intake.authored,'enabled',return_value=True),
+              patch.object(intake.authored.Journal,'read',return_value=b''),
+              patch.object(intake.study_findings,'plan',side_effect=AssertionError)):
+            response = intake.intake(self.request())
+            self.assertContains(response,'Keine gespeicherten Recherchen verfügbar.')
+            self.assertNotContains(response,reverse('study'))
+        with (patch.object(intake, 'shell_context', return_value={'workbench_enabled':True}),
+              patch('archive_research.web.ui.workbench_catalogue._units',return_value=[]),
+              patch.object(intake.authored,'enabled',return_value=True),
+              patch.object(intake.authored.Journal,'read',side_effect=OSError)):
+            response = intake.intake(self.request())
+            self.assertContains(response,'Gespeicherte Recherchen konnten nicht geladen werden.')
+            self.assertNotContains(response,reverse('study'))
+
     @patch.object(archive_neighbors, '_rows', return_value=[])
     def test_incoming_query_is_finite_normalized_in_one_space(self, rows):
         for v in ([0]*384, [1]*383, [float('nan')]*384, [True]+[0]*383, None):

@@ -61,6 +61,7 @@ def workbench_routes(case_list):
         path('recherche/', research, name='archive_research'),
         path('recherche/suchhinweise/', reviewed, name='reviewed_discovery'),
         path(f"recherche/{STUDY['slug']}/", study, name='study'),
+        path('recherche/foto/', study, {'photo_only': True}, name='photo_study'),
         path('recherche/vorbereiten/', intake, name='intake'),
         path('recherche/abdrucke/', reproductions, name='reproduction_panel'),
         path('recherche/abdrucke/suche/', reproduction_search, name='reproduction_search'),

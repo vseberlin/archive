@@ -17,7 +17,7 @@ from ..search import archive_search
 from . import workbench_media
 from ..access import operator
 from .workbench import archive_query, shell_context
-from ..links import _media_url, _url
+from ..links import _media_url, _url, search_origin, with_origin
 
 
 PAGE_SIZE = 24
@@ -26,7 +26,8 @@ MAX_PAGE = 1000
 
 def _units(*, overview=False):
     rows = archive_search.coverage(details=False)
-    totals = archive_search.finding_counts([r['unit'] for r in rows if r['paths'] and not r['catalogue']]) if overview else {}
+    finding_units = [r['unit'] for r in rows if (r['paths'] or r.get('catalogue_records')) and not r['catalogue']]
+    totals = archive_search.finding_counts(finding_units) if overview else {}
     entries = []
     for row in rows:
         unit = row['unit']
@@ -85,7 +86,7 @@ def _objects(unit, query, offset):
         slug, key = row['unit'], row['key']
         obj = row['kind'] == 'catalogue.objects'
         meta = row['payload']['metadata' if obj else 'content']
-        photo = obj and catalogue(slug) == 'photo' and bool(meta.get('master_relative_path'))
+        photo = obj and archive_search.photo_eligible(row)
         uid = row['payload'].get('uid')
         hit = archive_search.describe(row,query)
         references = _references(row) if not obj else {}
@@ -190,8 +191,12 @@ def workbench_catalogue(request, *, catalogue_scope=False):
         context['offline'] = True
     else:
         arguments = {'unit': unit, 'q': query}
+        if origin := search_origin(request.GET):
+            context['return_url'] = _url('archive_research', **origin)
         if catalogue_scope:
             arguments['scope'] = 'catalogue'
+            for row in rows:
+                row['object_url'] = with_origin(row['object_url'], dict(arguments, page=page))
         if issue_key:
             arguments['issue'] = issue_key
         if page > 1 and not record_key:

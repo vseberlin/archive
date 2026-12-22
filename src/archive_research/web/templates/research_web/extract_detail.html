@@ -5,7 +5,7 @@
 {% block extra_head %}{% include 'research_web/workbench_catalogue_style.html' %}{% endblock %}
 {% block content %}
 <div class="wb-wrap wb-entry" lang="de">
-  <a href="{% url 'archive_research' %}?q={{ query|urlencode }}&amp;unit={{ unit|urlencode }}">← Archivsuche</a>
+  <a href="{{ return_url }}">← Archivsuche</a>
   <h1>Quellenbeleg</h1>
   {% if offline %}<p role="status">Die Datenbank ist zurzeit nicht erreichbar.</p>
   {% elif detail %}
@@ -34,7 +34,7 @@
       {% if excerpt %}
         <h3>Ursprüngliche OCR</h3>
         <div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ excerpt.original }}</div>
-        <a href="?unit={{ unit|urlencode }}&amp;key={{ excerpt.prior_record|urlencode:'' }}">OCR-Beleg öffnen</a>
+        <a href="{{ prior_url }}">OCR-Beleg öffnen</a>
       {% endif %}
     </article>
 

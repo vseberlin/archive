@@ -10,8 +10,11 @@
   {% include 'research_web/research_links.html' with links=hit.research_links photo=hit.citation_photo only %}
   {% include 'research_web/wf_directory.html' with groups=hit.directory only %}
   {% if hit.reading %}<a href="{{ hit.reading }}">Lesungen vergleichen und korrigieren</a> · {% endif %}
-  {% if hit.profile == 'photo' and hit.kind == 'catalogue.objects' and hit.payload.metadata.master_relative_path %}
+  {% if hit.photo_eligible %}
     <a href="{% url 'intake' %}?item={{ hit.key|urlencode:'' }}">In der Werkbank öffnen</a> ·
+    <a href="{{ hit.reproduction_url }}">Abdruck im WF-Sender suchen</a> ·
+  {% elif hit.profile == 'photo' and hit.kind == 'catalogue.objects' %}
+    <p>Für diesen Katalogeintrag ist keine Bilddatei zum Vergleich importiert.</p>
   {% endif %}
   {% if hit.original %}<a href="{{ hit.original }}">Beleg öffnen</a>{% endif %}
 </article>

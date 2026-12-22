@@ -28,6 +28,10 @@ class DirectoryTests(SimpleTestCase):
         with patch.object(wf, 'bindings', return_value=self.bound):
             return wf.Directory(self.packet, self.names)
 
+    def test_surname_set_preserves_namesakes(self):
+        self.assertEqual(wf.mentions('Hans Müller und Karl Müller diskutierten.', 'Probe', {'müller'}),
+                         ['Hans Müller', 'Karl Müller'])
+
     def test_exact_tokens_titles_initials_and_focus(self):
         self.assertEqual(wf.mentions('Genosse Beispiel spricht.', 'spricht', self.names), ['Beispiel'])
         self.assertEqual(wf.mentions('Mit Fritz Beispiel.', 'Beispiel', self.names), ['Fritz Beispiel'])
@@ -39,6 +43,28 @@ class DirectoryTests(SimpleTestCase):
         self.assertIsNotNone(self.directory().group('fritz beispiel'))
         self.assertEqual(wf.surname('Dr.Müller'), 'müller')
         self.assertNotEqual(wf.surname('Weiss'), wf.surname('Weiß'))
+
+    def test_namesakes_multiple_mentions_and_independent_context(self):
+        text = 'Hans Müller und Karl Müller diskutierten. Heinz Müller arbeitet. Hans Müller sprach.'
+        self.names['müller'] = [dict(self.row, person=name, dept='Werkstatt')
+                               for name in ('Hans Müller', 'Karl Müller', 'Heinz Müller', 'H. Müller')]
+        extracted = wf.mention_spans(text, self.names)
+        expected = ['Hans Müller', 'Karl Müller', 'Heinz Müller', 'Hans Müller']
+        self.assertEqual([m['name'] for m in extracted], expected)
+        self.assertEqual([text[s:e] for s, e in (m['span'] for m in extracted)], expected)
+        self.assertEqual(wf.mentions(text, '', self.names), expected[:2])
+        directory = self.directory()
+        full = directory.group('Hans Müller', expanded=True)
+        self.assertEqual({row['person'] for row in full['rows']}, {'Hans Müller', 'H. Müller'})
+        initial = directory.group('H. Müller', expanded=True)
+        self.assertEqual({row['person'] for row in initial['rows']}, {'Hans Müller', 'Heinz Müller', 'H. Müller'})
+        target = {}
+        directory.attach(target, 'Hans Müller und Karl Müller in der Werkstatt.', '', 'WFS-1965-01')
+        self.assertEqual([g['name'] for g in target['directory']], expected[:2])
+        self.assertFalse(any('Werkstatt' in row['reason'] for g in target['directory'] for row in g['rows']))
+        directory.attach(target, 'Hans Müller arbeitet in der Werkstatt. Karl Müller diskutiert.', '', 'WFS-1965-01')
+        self.assertTrue(any('Werkstatt' in row['reason'] for row in target['directory'][0]['rows']))
+        self.assertFalse(any('Werkstatt' in row['reason'] for row in target['directory'][1]['rows']))
 
     def test_only_exact_edition_and_building_supply_a_marker(self):
         directory = self.directory()

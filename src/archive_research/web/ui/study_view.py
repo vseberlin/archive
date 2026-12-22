@@ -32,7 +32,7 @@ def _assistant(data):
 
 @login_required
 @require_http_methods(['GET','POST'])
-def study(request, *, photo_key=None):
+def study(request, *, photo_key=None, photo_only=False):
     operator(request)
     if not shell_context(request)['workbench_enabled'] or not authored.enabled():
         raise Http404
@@ -40,6 +40,8 @@ def study(request, *, photo_key=None):
         root = photo_key if photo_key is not None else request.GET.get('item','')
         if 'item' in request.GET:
             root = findings.clean(root,1024)
+        if photo_only:
+            require(root, 'Missing photograph')
         if request.method == 'POST':
             require(request.content_type == 'application/json' and len(request.body) < 64000, 'Invalid action')
             command = json.loads(request.body)

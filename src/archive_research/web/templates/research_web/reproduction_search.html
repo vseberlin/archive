@@ -18,7 +18,7 @@
 {% endblock %}
 {% block content %}
 <div class="matches">
-  <small><a href="{% url 'archive_research' %}">Recherche</a> · <a href="{% url 'reproduction_panel' %}{% if reverse and has_reverse %}?richtung=ausschnitt{% endif %}">Vergleich der Suchverfahren</a></small>
+  <small><a href="{% url 'archive_research' %}">Recherche</a>{% if has_panel %} · <a href="{% url 'reproduction_panel' %}{% if reverse and has_reverse %}?richtung=ausschnitt{% endif %}">Abdruckvergleich · gespeicherter Test</a>{% endif %}</small>
   <h1>{% if reverse %}Vom Zeitungsausschnitt zur TFA-Fotografie{% else %}Von der TFA-Fotografie zum Zeitungsabdruck{% endif %}</h1>
   <article class="card source">
     <img src="{{ seed.thumb }}" alt="Ausgangspunkt · {{ seed.label }}">

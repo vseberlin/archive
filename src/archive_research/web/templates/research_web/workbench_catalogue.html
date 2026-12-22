@@ -25,6 +25,7 @@
     {% include 'research_web/archive_query.html' with q=query %}
   {% endif %}
 
+  {% if return_url %}<p><a href="{{ return_url }}">← Archivsuche</a></p>{% endif %}
   {% if offline %}
     <p class="notice" role="status">Der Bestandsindex ist zurzeit nicht verfügbar.</p>
   {% elif issue_key and not issue %}
@@ -35,6 +36,7 @@
         <p>{{ record.object_type }}{% if record.date %}{% if record.object_type %} · {% endif %}{{ record.date }}{% endif %}</p>
       {% endif %}
       {% if record.photo %}
+        <a href="{% url 'reproduction_search' %}?quelle={{ record_key|urlencode:'' }}">Abdruck im WF-Sender suchen</a>
         <a href="{% url 'workbench_compare' %}?photo={{ record_key|urlencode:'' }}">Foto prüfen</a>
         <a href="{% url 'archive_research' %}?item={{ record_key|urlencode:'' }}">Im Archiv recherchieren</a>
         <a href="{% url 'intake' %}?item={{ record_key|urlencode:'' }}">In der Werkbank öffnen</a>

@@ -35,10 +35,8 @@
   <h1>{% if photo %}{{ photo.payload.metadata.title|default:photo.payload.metadata.inventory }}{% elif page %}{{ page.payload.metadata.inventory }} · Seite {{ page.payload.source.page }}{% else %}Zeitungstext{% endif %}</h1>
   <nav aria-label="Bildrecherche">
   {% if photo %}<a href="{% url 'intake' %}?item={{ photo.key|urlencode:'' }}">Zur Fotorecherche mit {{ photo.payload.metadata.inventory }}</a>{% endif %}
-  {% if reproduction_enabled %}
   {% if photo %}<a href="{% url 'reproduction_search' %}?quelle={{ photo.key|urlencode:'' }}">Abdruck im WF-Sender suchen</a>{% endif %}
   {% if crop %}<a href="{% url 'reproduction_search' %}?quelle={{ crop.key|urlencode:'' }}">Original im TFA suchen</a>{% endif %}
-  {% endif %}
   {% if photo %}<a href="{% url 'archive_research' %}?bild={{ photo.key|urlencode:'' }}">Ähnliche Archivfotos suchen</a>{% endif %}
   {% if crop %}<a href="{% url 'archive_research' %}?bild={{ crop.key|urlencode:'' }}">Ausschnitt im Archiv suchen</a>{% endif %}
   </nav>

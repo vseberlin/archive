@@ -450,7 +450,8 @@
     d.open=opened.has(q.id);
     d.ontoggle=()=>d.open?opened.add(q.id):opened.delete(q.id);
     const wording=a?.text??q.answer;
-    if(wording)body.append(note(a?.status==='supported'?'Bestätigte Antwort':a?'Bisherige Antwort':'Vorschlag'),text(wording));
+    const proposal=study.photoStudy&&q.id==='subject'?'Katalogtext · Titel':'Vorschlag';
+    if(wording)body.append(note(a?.status==='supported'?'Bestätigte Antwort':a?'Bisherige Antwort':proposal),text(wording));
     if(q.hint)body.append(note(q.hint));
     if(q.id==='print'&&study.citedPage&&visible(get(study.citedPage))){
       body.append(button('Zitierte Seite vergleichen',()=>focus(study.citedPage),'tiny'));

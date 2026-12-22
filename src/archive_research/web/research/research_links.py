@@ -20,7 +20,7 @@ def reviewed_cases():
 
 
 def _case_link(case):
-    return dict(title='Suchfall · ' + case['case'] + ' · ' + (case['subject'] or case['page']),
+    return dict(title='Historischer Suchfall · ' + case['case'] + ' · ' + (case['subject'] or case['page']),
                 url=_url('reviewed_discovery', case=case['case']))
 
 

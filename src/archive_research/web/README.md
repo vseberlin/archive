@@ -786,10 +786,13 @@ add or remove a comparison. The questions, description draft and current
 selection remain available during searches. **Zusammenhänge** shows the
 larger collection, including saved relationships and ignored results.
 
-The configured study keeps its existing questions and history. Each other
-catalogue photograph uses its own record key in the same journal. The
-first explicit save binds the questions and source revision. Reopening a
-changed source requires review. Confirmed answers update the draft only.
+The configured study keeps its existing questions and history. Other
+catalogue photographs use their own record keys in the same journal
+and open through `/recherche/foto/?item=…`. Only the configured study
+requires its private plan. A catalogue entry without a Master remains
+readable with image comparison unavailable. The first explicit save
+binds the questions and source revision. Reopening a changed source requires
+review. Confirmed answers update the draft only.
 Opening the page and searching do not save any decisions.
 
 A single JPEG or PNG and optional literal phrase still use temporary

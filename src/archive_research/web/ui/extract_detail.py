@@ -9,6 +9,7 @@ from django.views.decorators.http import require_GET
 
 from archive_research.unit_config import UNIT_FOLDERS
 from ..access import operator
+from ..links import _url, search_origin, with_origin
 from ..research.page_readings import KINDS, excerpt_scan, reading_url
 from .workbench import archive_query, shell_context
 
@@ -26,7 +27,8 @@ def workbench_extracts(request):
         raise Http404()
     if not key:
         return archive_query(request)
-    context = {'unit': unit, 'query': query}
+    origin = search_origin(request.GET) or dict(q=query, unit=unit)
+    context = {'unit': unit, 'query': query, 'return_url': _url('archive_research', **origin)}
     try:
         with connections['workbench'].cursor() as cursor:
             if not unit or not key.startswith(unit + ':'):
@@ -50,6 +52,8 @@ def workbench_extracts(request):
             if kind == 'extract.ocr_excerpt':
                 context['excerpt'] = json.loads(row[5])
                 context['scan'] = excerpt_scan(unit, context['excerpt'])
+                prior = _url('workbench_extracts', unit=unit, key=context['excerpt']['prior_record'])
+                context['prior_url'] = with_origin(prior, origin)
             context.update(detail=True, kind=kind, text=row[0], result_path=row[1],
                            source_path=row[2], sha256=row[3], lines=lines)
     except DatabaseError:

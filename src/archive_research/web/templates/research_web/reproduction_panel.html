@@ -1,6 +1,6 @@
 {% extends 'research_web/base.html' %}
 {% block language %}de{% endblock %}
-{% block title %}Abdrucksuche im WF-Sender{% endblock %}
+{% block title %}Abdruckvergleich · gespeicherter Test{% endblock %}
 {% block body_class %}workbench-page{% endblock %}
 {% block extra_head %}
 <style>
@@ -22,7 +22,7 @@
 {% block content %}
 <div class="repro">
   <a href="{% url 'archive_research' %}">Zur Recherche</a>
-  <h1>Abdrucksuche im WF-Sender</h1>
+  <h1>Abdruckvergleich · gespeicherter Test</h1>
   {% if has_reverse %}<nav class="directions" aria-label="Suchrichtung">
     <a href="?richtung=foto"{% if not reverse %} aria-current="page"{% endif %}>TFA-Foto → WF-Sender</a>
     <a href="?richtung=ausschnitt"{% if reverse %} aria-current="page"{% endif %}>WF-Sender → TFA-Foto</a>

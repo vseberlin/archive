@@ -1,5 +1,6 @@
 """Study configuration checks with disposable case data and no live evidence."""
 from hashlib import sha256
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -14,9 +15,11 @@ from .ui import workbench
 
 class StudyConfigTests(SimpleTestCase):
     def setUp(self):
-        self.payload = b'{"label": "Synthetic study"}'
+        self.case = dict(label='Synthetic study', photos=[dict(key='tfa:catalogue.objects:fixture')])
+        self.payload = json.dumps(self.case).encode()
         self.config = dict(entity='equipment:fixture', label='Testfall', slug='fixture',
-                           case='demo/case.json', plan_sha256=sha256(self.payload).hexdigest())
+                           case='demo/case.json', photo_key_sha256=sha256(self.case['photos'][0]['key'].encode()).hexdigest(),
+                           plan_sha256=sha256(self.payload).hexdigest())
 
     def test_validate_alternate_study_and_compatibility(self):
         self.assertEqual(study.load_config(self.config), self.config)
@@ -43,6 +46,7 @@ class StudyConfigTests(SimpleTestCase):
                    'entity': ('', 'fixture', 'equipment:a/b'),
                    'slug': ('../fixture', 'fixture/sub', 'fixture?2'),
                    'label': ('', 'fixture\nother'),
+                   'photo_key_sha256': ('fixture', 'G' * 64, 123),
                    'plan_sha256': ('abc', 'G' * 64, 123)}
         for field, values in invalid.items():
             for value in values:
@@ -62,7 +66,10 @@ class StudyConfigTests(SimpleTestCase):
             with override_settings(MACHINE={'source_roots': {'archive': str(root / 'iss-archive')}}), \
                     patch.object(study, 'STUDY', study.load_config(self.config)), \
                     patch.object(study, 'PLAN', self.config['plan_sha256']):
-                self.assertEqual(study.plan(), {'label': 'Synthetic study'})
+                self.assertEqual(study.plan(), self.case)
+                with patch.dict(study.STUDY, photo_key_sha256='0' * 64):
+                    with self.assertRaisesRegex(ValueError, 'Changed study photograph'):
+                        study.plan()
                 case.write_bytes(b'{}')
                 with self.assertRaisesRegex(ValueError, 'Changed study'):
                     study.plan()
