@@ -44,7 +44,7 @@ class RetrievalTests(unittest.TestCase):
         self.assertFalse(result['hits'][0]['identity_confirmed'])
 
     def test_dinov3_is_searchable_and_excludes_openclip_in_both_indexes(self):
-        from archive_research.search_projection import build_projection, visual_query
+        from archive_research.legacy_projection import build_projection, visual_query
         dino = self.feature('dino query', [1., 0.], extractor='dinov3')
         paired = self.feature('dino reference', [.8, .6], extractor='dinov3')
         clip = self.feature('clip reference', [1., 0.])

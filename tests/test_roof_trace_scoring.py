@@ -1,5 +1,5 @@
 import unittest
-from archive_research.web.roof_trace_scoring import score_trace
+from archive_research.web.research.roof_trace_scoring import score_trace
 
 
 class RoofScores(unittest.TestCase):

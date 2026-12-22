@@ -9,7 +9,7 @@ import test_research_evidence as fixtures
 from archive_research import Source
 from archive_research.runner import extract_one
 from archive_research.receipts import read_current
-from archive_research.search_projection import build_projection,query
+from archive_research.legacy_projection import build_projection,query
 
 from archive_research.extractors.spelling import Lexicon,correct
 

@@ -6,7 +6,8 @@ from django.test import SimpleTestCase
 
 from archive_research.workbench_inputs import _key
 
-from . import reproduction, workbench_catalogue
+from .research import reproduction
+from .ui import workbench_catalogue
 
 
 class PhysicalInventoryTests(SimpleTestCase):

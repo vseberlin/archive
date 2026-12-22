@@ -1,10 +1,11 @@
 """Extraction marks use only the retained geometry of the displayed source."""
 from copy import deepcopy
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 from django.test import SimpleTestCase
 
-from . import text_evidence as evidence
+from .search import text_evidence as evidence
 
 
 class ExtractMarksTests(SimpleTestCase):
@@ -89,3 +90,28 @@ class ExtractMarksTests(SimpleTestCase):
         row = deepcopy(self.ocr)
         row['payload']['coordinate_space'] = 'unknown format'
         self.assert_no_marks(row)
+
+    def test_flagged_poppler_page_checks_live_rotation_and_clips_at_display_edges(self):
+        data = self.pdf['payload']
+        data.update(raw_coordinate_space=data['coordinate_space'], coordinate_space=None,
+                    geometry_issues=['rotation'], recipe={'engine':'pdftotext'})
+        data['value']['pdf_geometry'] = dict(rotation=90, MediaBox=[0,0,100,200], CropBox=[0,0,100,200])
+        data['value']['positioned_words'][0]['box_xyxy'] = [150, 90, 160, 102]
+        info = 'Page 4 rot: 90\nPage 4 MediaBox: 0 0 100 200\nPage 4 CropBox: 0 0 100 200\n'
+        with patch.object(evidence, '_pdf_info', return_value=(info, None)):
+            marks, note = evidence.extract_marks(self.pdf, 'TAM')
+            self.assertEqual(marks[0], [.75, .9, .05, .1])
+            self.assertFalse(note)
+        with patch.object(evidence, '_pdf_info', return_value=(info.replace('rot: 90','rot: 0'), None)):
+            self.assert_no_marks(self.pdf)
+
+    def test_shifted_crop_requires_matching_text_and_position_without_reindexing(self):
+        value = self.pdf['payload']['value']
+        value['pdf_geometry'] = dict(rotation=0, MediaBox=[0,0,100,200], CropBox=[3,2,99,195])
+        crop = ElementTree.fromstring('<page width="96" height="193">'
+            '<word xMin="9" yMin="15" xMax="17" yMax="25">X</word>'
+            '<word xMin="47" yMin="45" xMax="67" yMax="55">TAM2</word></page>')
+        words, size = evidence._display_words(value, crop)
+        self.assertEqual(size, (96,193))
+        self.assertEqual([word['box_xyxy'] for word in words], [None, None, [47,45,67,55]])
+        self.assertEqual(value['positioned_words'][2]['box_xyxy'], [50,50,70,60])

@@ -3,7 +3,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError
 from zipfile import BadZipFile
 
-from archive_research.web.sift_bindings import build_cache
+from archive_research.web.search.sift_bindings import build_cache
 
 
 class Command(BaseCommand):

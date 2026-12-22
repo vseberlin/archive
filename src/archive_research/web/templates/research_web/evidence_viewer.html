@@ -1,0 +1,456 @@
+<style>
+.evidence-viewer{--pv-accent:#155c58;--pv-line:#d3d8d5;--pv-paper:#f2f1ee;color:#263936;font:14px/1.35 system-ui,sans-serif;min-width:0;width:100%;border:1px solid var(--pv-line);border-radius:8px;overflow:hidden;background:white}
+.evidence-viewer [hidden]{display:none!important}
+.evidence-viewer .pv-toolbar,.evidence-viewer .pv-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px;background:white}
+.evidence-viewer .pv-toolbar{border-bottom:1px solid var(--pv-line);gap:10px}
+.evidence-viewer .pv-count{font-weight:600;margin-right:auto}
+.evidence-viewer .pv-sync{font:inherit;display:flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer}
+.evidence-viewer .pv-sync input{display:inline-block;width:16px;height:16px;margin:0;padding:0;accent-color:var(--pv-accent)}
+.evidence-viewer button{color:var(--pv-accent);background:white;border:1px solid var(--pv-line);border-radius:4px;padding:4px 8px;min-height:32px;font:600 13px/1.3 system-ui,sans-serif;white-space:nowrap}
+.evidence-viewer button:hover:not(:disabled){background:#e5efeb;border-color:var(--pv-accent)}
+.evidence-viewer button:disabled{opacity:.45;cursor:default}
+.evidence-viewer button:focus-visible,.evidence-viewer .pv-image:focus-visible{outline:2px solid var(--pv-accent);outline-offset:-2px}
+.evidence-viewer .pv-stage{height:clamp(280px,46vh,650px);display:grid;grid-template-columns:minmax(0,1fr);gap:1px;background:var(--pv-line);min-width:0}
+.evidence-viewer .pv-stage[data-count="2"]{grid-template-columns:repeat(2,minmax(0,1fr))}
+.evidence-viewer .pv-stage[data-count="3"]{grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
+.evidence-viewer .pv-stage.pv-many{height:clamp(400px,62vh,850px);grid-template-columns:minmax(0,42fr) minmax(0,58fr)}
+.evidence-viewer .pv-references{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0;gap:1px}
+.evidence-viewer .pv-stage[data-count="3"] .pv-references,.evidence-viewer .pv-many .pv-references{grid-template-columns:repeat(2,minmax(0,1fr))}
+.evidence-viewer .pv-many .pv-references{overflow-y:auto;grid-auto-rows:minmax(220px,32vh);scrollbar-gutter:stable;scrollbar-color:#879e99 var(--pv-paper)}
+.evidence-viewer .pv-references .pv-pane:last-child:nth-child(odd):not(:only-child){grid-column:1/-1}
+.evidence-viewer .pv-pane{display:flex;flex-direction:column;min-width:0;min-height:0;background:white;overflow:hidden}
+.evidence-viewer .pv-title{font:600 13px/1.3 system-ui,sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:6px 8px;margin:0;min-width:0}
+.evidence-viewer .pv-image{flex:1;position:relative;min-width:0;min-height:0;overflow:hidden;background:var(--pv-paper);touch-action:pan-y;cursor:default;user-select:none;isolation:isolate}
+.evidence-viewer .pv-image.pv-zoomed{touch-action:none;cursor:grab}
+.evidence-viewer .pv-image.pv-dragging{cursor:grabbing}
+.evidence-viewer .pv-image img{position:absolute;max-width:none;max-height:none;display:block;margin:0;padding:0;object-fit:fill;pointer-events:none;user-select:none}
+.evidence-viewer .pv-marks{position:absolute;pointer-events:none}
+.evidence-viewer .pv-mark{position:absolute;box-sizing:border-box;background:#ffd54b66;border:1px solid #aa7a12}
+.evidence-viewer .pv-mark.pv-current{background:#ffcf4077;border-color:#805800}
+.evidence-viewer .pv-text{position:relative;flex:1;min-height:0;overflow:auto;padding:16px;background:var(--pv-paper);font:16px/1.6 system-ui,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;scrollbar-gutter:stable}
+.evidence-viewer .pv-text mark{background:#ffdf72;color:inherit}
+.evidence-viewer .pv-title a{color:var(--pv-accent)}
+.evidence-viewer .pv-mark-note{color:#4b615c;font-size:12px;padding:4px 8px;margin:0}
+.evidence-viewer .pv-message{position:absolute;inset:0;display:grid;place-items:center;padding:12px;text-align:center;color:#4f605b;pointer-events:none}
+.evidence-viewer .pv-controls{border-top:1px solid var(--pv-line);gap:4px}
+.evidence-viewer .pv-controls .pv-percentage{font-size:12px;min-width:4ch;text-align:center;font-variant-numeric:tabular-nums}
+.evidence-viewer .pv-controls .pv-focus{margin-left:auto}
+.evidence-viewer .pv-help{color:#4b615c;font-size:12px;padding:5px 8px;border-top:1px solid var(--pv-line);margin:0}
+.evidence-viewer .pv-empty{display:grid;place-items:center;background:var(--pv-paper);color:#4b615c;padding:16px;text-align:center}
+@media(max-width:720px){
+ .evidence-viewer .pv-stage:not([data-count="0"]):not([data-count="1"]){height:auto;grid-template-columns:minmax(0,1fr);grid-template-rows:clamp(230px,36vh,340px) auto}
+ .evidence-viewer .pv-stage .pv-references{grid-template-columns:minmax(0,1fr)!important;grid-auto-rows:clamp(230px,36vh,340px);max-height:clamp(230px,40vh,380px);overflow-y:auto;scrollbar-gutter:stable}
+ .evidence-viewer .pv-stage .pv-references .pv-pane{grid-column:auto}
+ .evidence-viewer .pv-toolbar{gap:6px}
+ .evidence-viewer button{min-height:36px;padding:6px 9px}
+}
+</style>
+<script>
+window.EvidenceViewer = function (root) {
+  'use strict';
+  const states = new Map();
+  let items = [];
+  let focused = null;
+  let panes = [];
+  let observer;
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  const zoomLimit = 12;
+
+  function element(tag, className, value) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (value !== undefined) node.textContent = value;
+    return node;
+  }
+  function button(label, title, action, className) {
+    const node = element('button', className, label);
+    node.type = 'button';
+    node.title = title;
+    node.setAttribute('aria-label', title);
+    node.addEventListener('click', action);
+    return node;
+  }
+
+  root.classList.add('evidence-viewer');
+  const toolbar = element('div', 'pv-toolbar');
+  const count = element('span', 'pv-count');
+  count.setAttribute('aria-live', 'polite');
+  const back = button('← Vergleich', 'Zurück zum Bildvergleich', returnToComparison);
+  const syncLabel = element('label', 'pv-sync');
+  const sync = element('input');
+  sync.type = 'checkbox';
+  syncLabel.append(sync, document.createTextNode('Zoom koppeln'));
+  toolbar.append(count, back, syncLabel);
+  const stage = element('div', 'pv-stage');
+  const help = element('p', 'pv-help', 'Mausrad oder +/− zoomt · Ziehen oder Pfeiltasten verschieben · Umschalt + Mausrad scrollt');
+  root.replaceChildren(toolbar, stage, help);
+  root.setAttribute('role', 'group');
+  root.setAttribute('aria-label', 'Bildvergleich');
+
+  function geometry(pane) {
+    const {view, image, state} = pane;
+    const width = view.clientWidth;
+    const height = view.clientHeight;
+    if (!width || !height || !image.naturalWidth || !image.naturalHeight) return null;
+    const scale = Math.min(width / image.naturalWidth, height / image.naturalHeight) * state.zoom;
+    const imageWidth = image.naturalWidth * scale;
+    const imageHeight = image.naturalHeight * scale;
+    const left = imageWidth <= width ? (width - imageWidth) / 2 : clamp(width / 2 - state.x * imageWidth, width - imageWidth, 0);
+    const top = imageHeight <= height ? (height - imageHeight) / 2 : clamp(height / 2 - state.y * imageHeight, height - imageHeight, 0);
+    return {width, height, imageWidth, imageHeight, left, top};
+  }
+
+  function centerMark(pane, g) {
+    const [x, y, width, height] = pane.marks[pane.state.markIndex];
+    Object.assign(pane.state, {
+      x: x + width / 2, y: y + height / 2,
+      zoom: clamp(pane.state.zoom * Math.min(.8 * g.width / (width * g.imageWidth), .8 * g.height / (height * g.imageHeight)), 1, zoomLimit),
+      pendingMark: false
+    });
+  }
+
+  function draw(pane) {
+    if (!pane.image) {
+      if (pane.firstMatch && pane.view.clientHeight) {
+        pane.view.scrollTop = Math.max(0, pane.firstMatch.offsetTop - pane.view.clientHeight / 3);
+        pane.firstMatch = null;
+      }
+      return;
+    }
+    let g = geometry(pane);
+    if (g && pane.state.pendingMark) {
+      centerMark(pane, g);
+      g = geometry(pane);
+    }
+    if (g) {
+      const position = {
+        width: `${g.imageWidth}px`, height: `${g.imageHeight}px`,
+        left: `${g.left}px`, top: `${g.top}px`
+      };
+      Object.assign(pane.image.style, position);
+      if (pane.markLayer) Object.assign(pane.markLayer.style, position);
+    }
+    if (pane.markLayer) {
+      pane.markLayer.hidden = !g || !pane.state.marksVisible;
+      [...pane.markLayer.children].forEach((mark, index) => mark.classList.toggle('pv-current', index === pane.state.markIndex));
+      pane.hitCount.textContent = `${pane.state.markIndex + 1} / ${pane.marks.length} Treffer`;
+      pane.previousHit.disabled = pane.state.markIndex === 0;
+      pane.nextHit.disabled = pane.state.markIndex === pane.marks.length - 1;
+    }
+    pane.view.classList.toggle('pv-zoomed', pane.state.zoom > 1);
+    pane.percent.textContent = `${Math.round(pane.state.zoom * 100)} %`;
+    pane.minus.disabled = pane.state.zoom <= 1;
+    pane.plus.disabled = pane.state.zoom >= zoomLimit;
+  }
+
+  function setZoom(pane, value, pointer) {
+    if (!pane.image) return;
+    const g = geometry(pane);
+    pane.state.pendingMark = false;
+    const next = clamp(value, 1, zoomLimit);
+    if (next === 1) {
+      Object.assign(pane.state, {zoom: 1, x: .5, y: .5});
+    } else if (g) {
+      const x = pointer ? pointer.x : g.width / 2;
+      const y = pointer ? pointer.y : g.height / 2;
+      const ratio = next / pane.state.zoom;
+      // Retain the image coordinate under the pointer through the scale change.
+      pane.state.x = clamp((x - g.left) / g.imageWidth + (g.width / 2 - x) / (g.imageWidth * ratio), 0, 1);
+      pane.state.y = clamp((y - g.top) / g.imageHeight + (g.height / 2 - y) / (g.imageHeight * ratio), 0, 1);
+      pane.state.zoom = next;
+    } else {
+      pane.state.zoom = next;
+    }
+    draw(pane);
+  }
+
+  function zoom(pane, value, pointer) {
+    setZoom(pane, value, pointer);
+    if (sync.checked && focused === null) {
+      for (const other of panes) {
+        if (other !== pane) setZoom(other, pane.state.zoom);
+      }
+    }
+  }
+
+  function move(pane, dx, dy) {
+    const g = geometry(pane);
+    if (!g) return;
+    // Use the effective, bounded image offset so reversing a drag is immediate.
+    pane.state.x = g.imageWidth > g.width ? clamp((g.width / 2 - g.left - dx) / g.imageWidth, 0, 1) : .5;
+    pane.state.y = g.imageHeight > g.height ? clamp((g.height / 2 - g.top - dy) / g.imageHeight, 0, 1) : .5;
+    draw(pane);
+  }
+
+  function addMarkControls(pane) {
+    const {view, state, controls, message, marks} = pane;
+    if (!marks.length) return;
+    pane.markLayer = element('div', 'pv-marks');
+    pane.markLayer.setAttribute('aria-hidden', 'true');
+    for (const [x, y, width, height] of marks) {
+      const mark = element('span', 'pv-mark');
+      Object.assign(mark.style, {left: `${x * 100}%`, top: `${y * 100}%`, width: `${width * 100}%`, height: `${height * 100}%`});
+      pane.markLayer.append(mark);
+    }
+    view.insertBefore(pane.markLayer, message);
+    function navigate(delta) {
+      state.markIndex = clamp(state.markIndex + delta, 0, marks.length - 1);
+      state.pendingMark = true;
+      draw(pane);
+    }
+    pane.previousHit = button('‹', 'Vorheriger Treffer', () => navigate(-1));
+    pane.nextHit = button('›', 'Nächster Treffer', () => navigate(1));
+    pane.hitCount = element('span', 'pv-percentage');
+    pane.hitCount.setAttribute('aria-live', 'polite');
+    const marksLabel = element('label', 'pv-sync');
+    const marksToggle = element('input');
+    marksToggle.type = 'checkbox';
+    marksToggle.checked = state.marksVisible;
+    marksToggle.addEventListener('change', () => {
+      state.marksVisible = marksToggle.checked;
+      draw(pane);
+    });
+    marksLabel.append(marksToggle, document.createTextNode('Markierungen'));
+    controls.insertBefore(pane.previousHit, pane.focusButton);
+    controls.insertBefore(pane.hitCount, pane.focusButton);
+    controls.insertBefore(pane.nextHit, pane.focusButton);
+    controls.insertBefore(marksLabel, pane.focusButton);
+  }
+
+  function makePane(item) {
+    const state = states.get(item.id);
+    const panel = element('div', 'pv-pane');
+    const title = element('div', 'pv-title', item.title);
+    title.title = item.title;
+    if (!item.image && typeof item.text === 'string') {
+      if (item.href) {
+        const link = element('a', '', item.title);
+        link.href = item.href;
+        if (link.origin === location.origin && ['http:', 'https:'].includes(link.protocol)) {
+          title.replaceChildren(link);
+        }
+      }
+      const view = element('div', 'pv-text');
+      view.tabIndex = 0;
+      view.setAttribute('aria-label', item.title);
+      const pane = {id: item.id, panel, view};
+      let end = 0;
+      for (const [start, stop] of item.ranges) {
+        if (start > end) view.append(document.createTextNode(item.text.slice(end, start)));
+        const mark = element('mark', '', item.text.slice(start, stop));
+        view.append(mark);
+        if (!pane.firstMatch) pane.firstMatch = mark;
+        end = stop;
+      }
+      view.append(document.createTextNode(item.text.slice(end)));
+      pane.focusButton = button('Einzeln', `${item.title}: Einzelansicht`, () => focus(item.id), 'pv-focus');
+      pane.focusButton.hidden = focused !== null || items.length === 1;
+      const controls = element('div', 'pv-controls');
+      controls.hidden = pane.focusButton.hidden;
+      controls.append(pane.focusButton);
+      panel.append(title, view, controls);
+      return pane;
+    }
+    const view = element('div', 'pv-image');
+    view.tabIndex = 0;
+    view.setAttribute('role', 'group');
+    view.setAttribute('aria-label', `${item.title}, Bildausschnitt. Plus und Minus zum Zoomen, Pfeiltasten zum Verschieben, 0 für Gesamtbild.`);
+    const image = element('img');
+    image.alt = item.title;
+    image.draggable = false;
+    const message = element('span', 'pv-message', 'Bild wird geladen …');
+    view.append(image, message);
+    const controls = element('div', 'pv-controls');
+    const percent = element('span', 'pv-percentage');
+    const pane = {id: item.id, state, panel, view, image, percent, marks: item.marks};
+    pane.minus = button('−', `${item.title}: Verkleinern`, () => zoom(pane, state.zoom / 1.4));
+    pane.plus = button('+', `${item.title}: Vergrößern`, () => zoom(pane, state.zoom * 1.4));
+    const reset = button('Einpassen', `${item.title}: Gesamtbild einpassen`, () => zoom(pane, 1));
+    pane.focusButton = button('Einzeln', `${item.title}: Einzelansicht`, () => focus(item.id), 'pv-focus');
+    pane.focusButton.hidden = focused !== null || items.length === 1;
+    controls.append(pane.minus, percent, pane.plus, reset, pane.focusButton);
+    const note = element('p', 'pv-mark-note', item.markNote || (item.needsMarks ? 'Trefferpositionen werden geladen …' : ''));
+    note.hidden = !note.textContent;
+    panel.append(title, view, note, controls);
+    pane.note = note;
+    pane.controls = controls;
+    pane.message = message;
+    addMarkControls(pane);
+    if (item.needsMarks && !item.loadingMarks) {
+      item.loadingMarks = true;
+      Promise.resolve().then(() => item.source.loadMarks()).then(marks => {
+        item.marks = normalizeMarks(marks);
+        item.markNote = item.source.markNote;
+      }, () => {
+        item.marks = [];
+        item.markNote = item.source.markNote || 'Keine sichere Trefferposition verfügbar';
+      }).then(() => {
+        item.needsMarks = false;
+        if (!items.includes(item)) return;
+        const nextState = initialState(item);
+        const currentState = states.get(item.id);
+        if (currentState.markKey !== nextState.markKey) Object.assign(currentState, nextState);
+        const visiblePane = panes.find(entry => entry.id === item.id);
+        if (visiblePane) {
+          visiblePane.marks = item.marks;
+          visiblePane.note.textContent = item.markNote || '';
+          visiblePane.note.hidden = !item.markNote;
+          addMarkControls(visiblePane);
+          draw(visiblePane);
+        }
+      });
+    }
+    image.addEventListener('load', () => {
+      message.hidden = true;
+      draw(pane);
+    });
+    image.addEventListener('error', () => {
+      image.hidden = true;
+      message.textContent = 'Bild nicht verfügbar';
+    });
+    if (item.image) image.src = item.image;
+    else message.textContent = 'Bild nicht verfügbar';
+    view.addEventListener('wheel', event => {
+      if (event.shiftKey || !geometry(pane)) return;
+      event.preventDefault();
+      const rect = view.getBoundingClientRect();
+      const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? view.clientHeight : 1;
+      zoom(pane, state.zoom * Math.exp(-event.deltaY * units * .0018), {x: event.clientX - rect.left, y: event.clientY - rect.top});
+    }, {passive: false});
+    view.addEventListener('keydown', event => {
+      switch (event.key) {
+        case '+': case '=': zoom(pane, state.zoom * 1.4); break;
+        case '-': zoom(pane, state.zoom / 1.4); break;
+        case '0': case 'Home': zoom(pane, 1); break;
+        case 'ArrowLeft': move(pane, 40, 0); break;
+        case 'ArrowRight': move(pane, -40, 0); break;
+        case 'ArrowUp': move(pane, 0, 40); break;
+        case 'ArrowDown': move(pane, 0, -40); break;
+        default: return;
+      }
+      event.preventDefault();
+    });
+    let drag = null;
+    view.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || state.zoom <= 1 || drag) return;
+      drag = {id: event.pointerId, x: event.clientX, y: event.clientY};
+      view.setPointerCapture(event.pointerId);
+      view.classList.add('pv-dragging');
+    });
+    view.addEventListener('pointermove', event => {
+      if (!drag || drag.id !== event.pointerId) return;
+      move(pane, event.clientX - drag.x, event.clientY - drag.y);
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+    });
+    function endDrag(event) {
+      if (!drag || drag.id !== event.pointerId) return;
+      drag = null;
+      view.classList.remove('pv-dragging');
+    }
+    view.addEventListener('pointerup', endDrag);
+    view.addEventListener('pointercancel', endDrag);
+    view.addEventListener('lostpointercapture', endDrag);
+    return pane;
+  }
+
+  function resize() {
+    for (const pane of panes) draw(pane);
+  }
+
+  function render() {
+    if (observer) observer.disconnect();
+    const visible = focused === null ? items : items.filter(item => item.id === focused);
+    stage.dataset.count = String(visible.length);
+    stage.classList.toggle('pv-many', visible.length >= 4);
+    const hasText = visible.some(item => !item.image && typeof item.text === 'string');
+    const countLabel = hasText ? (items.length === 1 ? 'Beleg' : 'Belege') : (items.length === 1 ? 'Bild' : 'Bilder');
+    count.textContent = focused === null ? `${items.length} ${countLabel} im Vergleich` : 'Einzelansicht';
+    back.hidden = focused === null;
+    const imageCount = visible.filter(item => item.image || typeof item.text !== 'string').length;
+    syncLabel.hidden = imageCount < 2;
+    help.hidden = !imageCount;
+    panes = visible.map(makePane);
+    stage.replaceChildren();
+    if (!panes.length) stage.append(element('div', 'pv-empty', 'Fotos für den Vergleich auswählen.'));
+    else {
+      stage.append(panes[0].panel);
+      if (panes.length > 1) {
+        const references = element('div', 'pv-references');
+        references.setAttribute('role', 'group');
+        references.setAttribute('aria-label', 'Vergleichsbilder');
+        references.append(...panes.slice(1).map(pane => pane.panel));
+        stage.append(references);
+      }
+    }
+    if (observer) for (const pane of panes) observer.observe(pane.view);
+    resize();
+  }
+
+  function returnToComparison() {
+    const previous = focused;
+    focused = null;
+    render();
+    const pane = panes.find(entry => entry.id === previous);
+    if (pane) (pane.focusButton.hidden ? pane.view : pane.focusButton).focus({preventScroll: true});
+  }
+
+  function focus(id, point) {
+    id = String(id);
+    if (!items.some(item => item.id === id)) return;
+    focused = id;
+    if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
+      Object.assign(states.get(id), {
+        x: clamp(point.x, 0, 1), y: clamp(point.y, 0, 1),
+        zoom: clamp(Number.isFinite(point.zoom) ? point.zoom : 4, 1, zoomLimit), pendingMark: false
+      });
+    } else if (items.find(item => item.id === id).marks.length) {
+      states.get(id).pendingMark = true;
+    }
+    render();
+    panes[0].view.focus({preventScroll: true});
+  }
+
+  function normalizeMarks(marks) {
+    return (Array.isArray(marks) ? marks : []).filter(mark =>
+      Array.isArray(mark) && mark.length === 4 && mark.every(Number.isFinite) &&
+      mark[0] >= 0 && mark[1] >= 0 && mark[2] > 0 && mark[3] > 0 &&
+      mark[0] + mark[2] <= 1.000001 && mark[1] + mark[3] <= 1.000001);
+  }
+
+  function initialState(item) {
+    return {zoom: 1, x: .5, y: .5, markKey: JSON.stringify([item.query || '', item.marks]), markIndex: 0, marksVisible: true, pendingMark: !!item.marks.length};
+  }
+
+  function show(nextItems) {
+    focused = null;
+    const previousIds = new Set(items.map(item => item.id));
+    items = nextItems.map(item => {
+      const marks = normalizeMarks(item.marks);
+      const ranges = [];
+      if (typeof item.text === 'string' && Array.isArray(item.ranges)) {
+        for (const [start, stop] of item.ranges.filter(range => Array.isArray(range) && range.length === 2 && range.every(Number.isInteger) && range[0] >= 0 && range[1] > range[0] && range[1] <= item.text.length).sort((a, b) => a[0] - b[0])) {
+          const previous = ranges[ranges.length - 1];
+          if (previous && start < previous[1]) previous[1] = Math.max(previous[1], stop);
+          else ranges.push([start, stop]);
+        }
+      }
+      return {...item, id: String(item.id), title: String(item.title), marks, ranges, source: item, needsMarks: item.marks === undefined && typeof item.loadMarks === 'function'};
+    });
+    for (const item of items) {
+      const nextState = initialState(item);
+      const previous = states.get(item.id);
+      if (!previous || previous.markKey !== nextState.markKey || (item.marks.length && !previousIds.has(item.id))) {
+        states.set(item.id, nextState);
+      }
+    }
+    if (focused !== null && !items.some(item => item.id === focused)) focused = null;
+    render();
+  }
+
+  if ('ResizeObserver' in window) observer = new ResizeObserver(resize);
+  else window.addEventListener('resize', resize);
+  render();
+  return {show, focus, resize};
+};
+</script>

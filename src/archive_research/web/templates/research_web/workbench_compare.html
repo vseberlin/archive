@@ -4,7 +4,7 @@
 {% block extra_head %}{% include 'research_web/workbench_compare_style.html' %}{% include 'research_web/reproduction_geometry_style.html' %}<style>{% include 'research_web/wf_directory_style.html' %}</style>{% endblock %}
 {% block content %}
 {% if offline %}<section class="wb-message"><h1>Suchindex nicht erreichbar</h1><p>Der Quellenvergleich steht wieder zur Verfügung, sobald PostgreSQL erreichbar ist.</p><a href="{% url 'intake' %}">Zur Fotorecherche</a></section>
-{% elif empty %}<section class="wb-message"><span class="wb-kicker">Prüfen</span><h1>Quellen vergleichen</h1><p>Wählen Sie eine Fotografie oder eine Zeitungsausgabe aus dem Bestand.</p><form action="{% url 'workbench_catalogue' %}"><label for="pick-photo">Titel oder Signatur</label><input id="pick-photo" type="search" name="q"><button>Bestand durchsuchen</button></form></section>
+{% elif empty %}<section class="wb-message"><span class="wb-kicker">Prüfen</span><h1>Quellen vergleichen</h1><p>Wählen Sie eine Fotografie oder eine Zeitungsausgabe aus dem Bestand.</p><form action="{% url 'archive_research' %}"><label for="pick-photo">Titel oder Signatur</label><input id="pick-photo" type="search" name="q"><button>Archiv durchsuchen</button></form></section>
 {% else %}
 <div class="wb-context"><div><a href="{% url 'workbench_catalogue' %}">Bestand</a> <span>›</span> {% if photo %}TFA <span>›</span> <b class="wb-mono">{{ photo.payload.metadata.inventory }}</b>{% else %}WF-Sender{% if page %} <span>›</span> <b class="wb-mono">{{ page.payload.metadata.inventory }}</b>{% endif %}{% endif %}</div><a href="{% url 'workbench_catalogue' %}">Objekt wechseln</a></div>
 <div class="wb-layout">
@@ -21,7 +21,7 @@
   {% if rejected_hits %}<details class="wb-dismissed"{% if selected_hit.status == 'rejected' %} open{% endif %}><summary>Abgelehnte Treffer ({{ rejected_hits|length }})</summary>
     <ol class="wb-hit-list">{% for hit in rejected_hits %}<li>{% include 'research_web/workbench_hit_link.html' %}</li>{% endfor %}</ol></details>{% endif %}
   {% endif %}
-  <form class="wb-text-form" action="{% url 'workbench_compare' %}">{% if photo %}<input type="hidden" name="photo" value="{{ photo.key }}">{% endif %}<label for="text-search">Im Zeitungstext suchen</label><input id="text-search" type="search" name="text" value="{{ text_query }}" placeholder="Name, Ort oder Begriff"><button>Suchen</button></form>
+  <form class="wb-text-form" action="{% url 'workbench_compare' %}">{% if photo %}<input type="hidden" name="photo" value="{{ photo.key }}">{% endif %}<label for="text-search">Nur im WF-Sender suchen</label><input id="text-search" type="search" name="text" value="{{ text_query }}" placeholder="Name, Ort oder Begriff"><button>Suchen</button></form>
   {% if reviewed_photos %}<h3>Geprüfte Archivfotos</h3>
   <ol class="wb-text-list">{% for pair in reviewed_photos %}
     <li><a href="{{ pair.comparison }}"><b>{{ pair.inventory }} · {{ pair.label }}</b>

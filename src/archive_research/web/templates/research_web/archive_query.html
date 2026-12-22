@@ -1,0 +1,20 @@
+<form class="wb-archive-query" action="{% url 'archive_research' %}" method="get" role="search">
+  <label for="archive-query">Name, Begriff oder Signatur
+    <input id="archive-query" name="q" type="search" value="{{ q }}" maxlength="160" placeholder="Titel, Person, Ort oder Bildnummer">
+  </label>
+  <label>Sammlung
+    <select name="unit">
+      <option value="">Alle Sammlungen{% if units %} ({{ units|length }}){% endif %}</option>
+      {% for entry in units %}{% firstof entry.unit entry.key as slug %}
+        <option value="{{ slug }}"{% if slug == unit %} selected{% endif %}>{{ entry.label|default:slug }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Suchbereich
+    <select name="scope">
+      <option value="">Gesamtes Archiv</option>
+      <option value="catalogue"{% if catalogue_scope %} selected{% endif %}>Katalog und Findmittel</option>
+    </select>
+  </label>
+  <button type="submit">Suchen</button>
+</form>

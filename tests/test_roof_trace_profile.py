@@ -9,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
-from archive_research.web.roof_trace_profile import main, roof_profile, validate_profile_lines
+from archive_research.web.research.roof_trace_profile import main, roof_profile, validate_profile_lines
 
 
 class RoofProfile(unittest.TestCase):

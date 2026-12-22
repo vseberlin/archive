@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
-from . import handwriting_reading as reading
+from .research import handwriting_reading as reading
 from .test_case_caption import install_bindings
 
 

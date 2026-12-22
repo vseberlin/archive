@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from . import archive_search, text_evidence
+from .search import archive_search, text_evidence
 
 
 class SearchRecallTests(SimpleTestCase):

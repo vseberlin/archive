@@ -12,10 +12,27 @@ from django.http import Http404
 from django.template.loader import render_to_string
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
-from . import archive_search, reproduction, reproduction_evidence, reproduction_search, research, workbench_media
+from .search import archive_search
+from .research import reproduction, reproduction_evidence
+from .ui import reproduction_view, archive_view as research, workbench_media
+from .search import reproduction_search
 
 
 class ResearchTests(SimpleTestCase):
+    def test_partial_reading_keeps_raw_only_hits_and_groups_shared_matches(self):
+        raw = dict(unit='paragon', kind='extract.ocr', key='old', text='Rohtext',
+                   payload={'result': {'path': 'paragon/evidence/' + archive_search.RETURN_NAME}})
+        alternative = dict(unit='paragon', kind='extract.ocr_excerpt', key='new', text='',
+                           payload={'prior_record': 'old', 'reason': 'clipped'})
+        with patch.object(archive_search.search, '_rows', return_value=[alternative]):
+            hit, = archive_search._with_excerpts([raw])
+        self.assertEqual(hit['text'], 'Rohtext')
+        self.assertIn('new', hit['excerpt'])
+        alternative.update(text='Rohtext ergänzt', payload={'prior_record': 'old', 'reason': 'excerpt'})
+        with patch.object(archive_search, '_ranked_text_rows', return_value=[raw, alternative]):
+            hit, = archive_search.text_hits('Roh', limit=1)
+        self.assertEqual(hit['key'], 'new')
+
     def test_trial_geometry_can_confirm_a_pair_without_sift_rank(self):
         trial = dict(supported=True, method='RootSIFT', inliers=22, matched=23)
         ranks = dict(dino=1, sift=None)
@@ -41,7 +58,7 @@ class ResearchTests(SimpleTestCase):
 
     @override_settings(PROJECT={'reproduction_panel': dict(geometry_report='g', geometry_report_sha256='h',
                                                            report_sha256='a', reverse_report_sha256='b')})
-    @patch('archive_research.web.incoming._bound')
+    @patch('archive_research.web.ui.incoming._bound')
     def test_changed_optional_geometry_snapshot_never_prevents_review(self, bound):
         bound.return_value = b'{"panel_sha256":["x","b"],"pairs":[{"photo":"p","crop":"c"}]}'
         self.assertEqual(reproduction_evidence.saved_pairs(), {})
@@ -58,15 +75,15 @@ class ResearchTests(SimpleTestCase):
         self.assertFalse(row['url'] or row['search'] or row['leads'][0]['url'])
 
     @override_settings(PROJECT={'reproduction_panel': {'report': 'p'}})
-    @patch.object(reproduction_search, 'shell_context', return_value={'workbench_enabled': True})
+    @patch.object(reproduction_view, 'shell_context', return_value={'workbench_enabled': True})
     def test_live_search_only_accepts_single_local_staff_seed(self, _shell):
         with self.assertRaises(PermissionDenied):
-            reproduction_search.search(self.request(False))
+            reproduction_view.search(self.request(False))
         for value in ('../p', 'tfa:embedding:[]', ['wf-sender:region:1','wf-sender:region:2']):
             with self.assertRaises(Http404):
-                reproduction_search.search(self.request(quelle=value))
+                reproduction_view.search(self.request(quelle=value))
         with reproduction_search._LOCK:
-            response = reproduction_search.search(self.request(quelle='wf-sender:region:1'))
+            response = reproduction_view.search(self.request(quelle='wf-sender:region:1'))
             self.assertEqual(response.status_code, 429)
 
     def test_live_search_deduplicates_views_with_both_ranks(self):
@@ -152,6 +169,50 @@ class ResearchTests(SimpleTestCase):
                 research._results(self.request(), context)
                 matches.assert_called_once_with('', '', 'reviews', record_key=expected)
 
+    def test_incomplete_inventory_still_finds_photos_without_treating_years_as_numbers(self):
+        with patch.object(archive_search.search, '_rows', return_value=[]) as rows:
+            list(archive_search._compound_rows('1963', '', 10))
+            rows.assert_not_called()
+            list(archive_search._compound_rows('TFA 1963', 'tfa', 10))
+            self.assertEqual(rows.call_args.args[2], ['tfa', 'tfa', '%TFA-1963%', 10])
+
+    def test_exact_inventory_projections_have_matching_revision_columns(self):
+        with patch.object(archive_search.search, '_rows', return_value=[]) as rows:
+            archive_search.text_hits('TFA-1234567')
+        sql = rows.call_args.args[1]
+        left, right = sql.split('UNION ALL')
+        for branch in (left, right):
+            self.assertIn(f'SELECT {archive_search.FIELDS}, content_sha256 AS revision_hash', branch)
+
+    def test_saved_case_results_keep_current_links_and_skip_ineligible_reviews(self):
+        from .history import records
+        row = dict(key='answer', value='Messgerät', review='accepted', reviewer='Anna', revision=2)
+        case = SimpleNamespace(key='C01', title='Geräte', revision='rev', payload=dict(
+            synthetic=False, assertions=[row, dict(row, review='rejected'), dict(row, component_assertions=['a'])]))
+        with (patch.object(records, 'checked_cases', return_value=[case]),
+              patch.object(archive_search.search, '_rows', return_value=[{'n': 1}]) as matches):
+            result, = archive_search.case_findings('Messgerät')
+        self.assertEqual(len(matches.call_args.args[2][-1]), 1)
+        self.assertEqual(result['url'], '/cases/C01/?assertion=answer&revision=rev')
+        self.assertFalse(result['open'])
+
+    def test_shared_caption_preserves_both_case_judgments(self):
+        passage = dict(page=True, text='OCR', digest='rev', payload={'page_key': 'leaf'})
+        cases = [dict(id=n, locator='Blatt', caption={'passage_key': 'same'}) for n in (1, 2)]
+        def baseline(case):
+            return dict(current=dict(caption={'role': 'caption'}, reading='Titel', status='bearbeitet',
+                                     citation='Blatt', finding=f"Foto {case['id']}", author='Anna',
+                                     revision=1, binding='rev', created_at='today'))
+        store = SimpleNamespace(baseline=baseline, transcription=lambda p: {})
+        comparison = dict(saved={}, line=passage, updated=False, stale=False, link='/review/')
+        with (patch.object(archive_search.caption_review, 'enrichment_hits', return_value=[]),
+              patch.object(archive_search.baseline, '_evidence', side_effect=lambda c: c),
+              patch.object(archive_search.baseline, '_comparison', return_value=comparison),
+              patch.object(archive_search.search, 'get_passage', return_value=passage)):
+            hits = archive_search._caption_hits('Foto', cases, store)
+        self.assertEqual([h['note'] for h in hits], ['Foto 1', 'Foto 2'])
+        self.assertEqual(len({h['url'] for h in hits}), 2)
+
     def test_identifiers_keep_namespace_and_suffix(self):
         for value in ('12 34 567', 'TFA-1234567', '1234567'):
             self.assertEqual(archive_search.photo_number(value), '1234567')
@@ -224,7 +285,7 @@ class ResearchTests(SimpleTestCase):
             with self.assertRaisesRegex(ValueError, 'receipt changed'):
                 reproduction.receipt({'receipt': str(path), 'sha256': '0'*64})
 
-    @patch('archive_research.web.archive_neighbors.get_vector')
+    @patch('archive_research.web.search.archive_neighbors.get_vector')
     def test_bound_zip_member_and_unit(self, vector):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / 'trafo/evidence/a.zip'
@@ -312,7 +373,7 @@ class FindingFileTests(SimpleTestCase):
                 read()
 
     def test_catalogue_result_has_direct_parts_and_preview(self):
-        from . import workbench_catalogue as wc
+        from .ui import workbench_catalogue as wc
         def file(number, role, name):
             return dict(key=f'archiv-wf:extract.catalogue_paths:["fixture",{number}]',unit='archiv-wf',
                         identity='object:ref-1',revision=str(number)*64,payload=dict(
@@ -334,7 +395,7 @@ class FindingFileTests(SimpleTestCase):
         self.assertNotIn('Findmittel öffnen',html)
 
     def test_overview_counts_entries_instead_of_files(self):
-        from . import workbench_catalogue as wc
+        from .ui import workbench_catalogue as wc
         units=[dict(unit='archiv-wf',paths=163,catalogue=0,payload={}),
                dict(unit='wf-sender',paths=200,catalogue=20,payload={'page':54}),
                dict(unit='aeb',paths=0,catalogue=0,views=5,payload={})]

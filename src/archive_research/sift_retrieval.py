@@ -16,6 +16,7 @@ from zipfile import ZipFile
 import numpy as np
 
 from .contracts import encoded, require
+from .evidence_files import open_evidence
 from .sift import decode_arrays
 
 try:
@@ -84,6 +85,10 @@ def _archive_row(unit, key, revision, payload):
         if kind == 'extract.clip' and parts[1] == 'sift.json':
             parts[1] = 'clip.json'
         key = _key(unit, kind, *parts)
+        if unit == 'paragon' and len(parts) == 3 and parts[2].startswith('paragon:catalogue-image:'):
+            from .runpod_returns import NAME
+            require(parts[:2] == [NAME, 'clip.json'], 'Invalid Paragon SIFT view')
+            key = parts[2]
     require(result['root'] == 'research' and source['root'] == 'holdings'
             and data.get('status', 'ok') == 'ok' and data['keypoints'] >= 0,
             'Invalid retained SIFT binding')
@@ -125,14 +130,13 @@ def archive_gallery():
     return sorted(rows, key=lambda row: (row['unit'], row['path'], row['direct'], row['key']))
 
 
-def archive_cache_path(pilot_root):
-    return cache_path(pilot_root, False).with_name('archive-sift-signatures.npz')
+def archive_cache_path(runtime_root):
+    return cache_path(runtime_root, False).with_name('archive-sift-signatures.npz')
 
 
 def features(rows):
     """Reuse the indexed, hashed NPZ payloads. Read each requested packet once."""
     from django.conf import settings
-    from .web.workbench_media import _open
     root = settings.MACHINE['workbench']['research_root']
     if rows and 'artifact' in rows[0]:
         yield from _tfa_features(rows, root)
@@ -141,7 +145,7 @@ def features(rows):
     def packet_key(row):
         return row.get('unit', 'wf-sender'), row['path'], row.get('direct', False)
     for (unit, path, direct), group in groupby(rows, key=packet_key):
-        with _open(root, path, UNIT_FOLDERS[unit]) as handle, ZipFile(handle) as archive:
+        with open_evidence(root, path, UNIT_FOLDERS[unit]) as handle, ZipFile(handle) as archive:
             if direct:
                 yield from _arrays(archive, group)
                 continue
@@ -419,10 +423,9 @@ def photo_gallery(keys=None):
 
 
 def _tfa_features(rows, root):
-    from .web.workbench_media import _open
     for row in rows:
         artifact = row['artifact']
-        with _open(root, artifact['path'], 'tfa') as handle:
+        with open_evidence(root, artifact['path'], 'tfa') as handle:
             data = handle.read(8 * 1024**2 + 1)
         require(len(data) <= 8 * 1024**2 and sha256(data).hexdigest() == artifact['sha256'],
                 'TFA feature digest mismatch')
@@ -439,6 +442,6 @@ def queries(keys, *, reverse=False):
     return [values[k] for k in keys]
 
 
-def cache_path(pilot_root, reverse):
+def cache_path(runtime_root, reverse):
     from .common import work_root
-    return work_root(pilot_root / 'cache') / ('tfa-sift-signatures.npz' if reverse else 'wf-sift-signatures.npz')
+    return work_root(runtime_root / 'cache') / ('tfa-sift-signatures.npz' if reverse else 'wf-sift-signatures.npz')

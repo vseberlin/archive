@@ -13,8 +13,15 @@ from django.test.utils import CaptureQueriesContext
 from archive_research.common import ReviewError, atomic_write, content_revision, file_lock, read_bytes
 from .fixtures import create_fixture
 from .models import ResearchCase
-from .people import save_attribution
-from .records import SaveOutcomeUnknown, checked_cases, rebuild, save_physical_object, save_review, snapshot
+from .research.people import save_attribution
+from .history.records import (
+    SaveOutcomeUnknown,
+    checked_cases,
+    rebuild,
+    save_physical_object,
+    save_review,
+    snapshot,
+)
 
 
 @contextmanager
@@ -32,7 +39,7 @@ class SaveIntegrityTests(TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         # Keep every history, binding and media change inside this fixture.
-        configuration = override_settings(PILOT_ROOT=self.root, PROJECT={'mode': 'local_review'})
+        configuration = override_settings(RUNTIME_ROOT=self.root, PROJECT={'mode': 'local_review'})
         configuration.enable()
         self.addCleanup(configuration.disable)
         for name in ('records', 'sample', 'cache'):
@@ -65,7 +72,7 @@ class SaveIntegrityTests(TestCase):
         return content_revision(self.evidence_path.read_bytes(), self.history_path.read_bytes())
 
     def test_lost_database_commit_with_prior_snapshot_is_unknown(self):
-        from . import records
+        from .history import records
         authority = records._record_bytes()
         record = dict(snapshot()[1][-1])
         record.update(revision=record['revision'] + 1, supersedes_revision=record['revision'],
@@ -107,7 +114,7 @@ class SaveIntegrityTests(TestCase):
                 raise DatabaseError('injected revision stamp failure')
             return execute(sql, params, many, context)
 
-        with connection.execute_wrapper(reject_stamp), self.assertLogs('archive_research.web.records', level='ERROR'):
+        with connection.execute_wrapper(reject_stamp), self.assertLogs('archive_research.web.history.records', level='ERROR'):
             result = self.save()
         self.assertEqual(result, {'indexed': False, 'revision': self.committed_revision(),
                                   'failed_component': 'browsing', 'rebuild_available': True})
@@ -126,8 +133,8 @@ class SaveIntegrityTests(TestCase):
                 'inventory_reference': 'TEST-1', 'reason': 'Fixture correction.'}, 'operator')
 
         with override_settings(PROJECT={'mode': 'local_review', 'research_index': 'index.json'}), \
-                patch('archive_research.web.extraction.base_search_projection', side_effect=FileNotFoundError) as load, \
-                patch('archive_research.web.feedback.staged_write') as publish:
+                patch('archive_research.web.research.extraction.base_search_projection', side_effect=FileNotFoundError) as load, \
+                patch('archive_research.web.history.feedback.staged_write') as publish:
             for index, save in enumerate((self.save, attribution, physical), start=9):
                 with self.subTest(save=save.__name__):
                     result = save()
@@ -142,8 +149,8 @@ class SaveIntegrityTests(TestCase):
             atomic_write(path, data)
             raise OSError('injected directory sync failure')
 
-        with patch('archive_research.web.records.atomic_write', side_effect=failed_after_replace), \
-                self.assertLogs('archive_research.web.records', level='ERROR'):
+        with patch('archive_research.web.history.records.atomic_write', side_effect=failed_after_replace), \
+                self.assertLogs('archive_research.web.history.records', level='ERROR'):
             result = self.save()
         self.assertEqual(result, {'indexed': False, 'revision': self.committed_revision(),
                                   'failed_component': 'storage', 'rebuild_available': True})
@@ -153,10 +160,10 @@ class SaveIntegrityTests(TestCase):
             atomic_write(path, data)
             raise OSError('injected directory sync failure')
 
-        with patch('archive_research.web.records.atomic_write', side_effect=failed_after_replace), \
-                patch('archive_research.web.records.read_bytes', side_effect=[
+        with patch('archive_research.web.history.records.atomic_write', side_effect=failed_after_replace), \
+                patch('archive_research.web.history.records.read_bytes', side_effect=[
                     read_bytes(self.evidence_path), self.original_history, OSError('injected confirmation failure')]), \
-                self.assertLogs('archive_research.web.records', level='ERROR'), \
+                self.assertLogs('archive_research.web.history.records', level='ERROR'), \
                 self.assertRaises(SaveOutcomeUnknown):
             self.save()
         self.assertEqual(len(snapshot()[1]), 9)
@@ -176,16 +183,16 @@ class SaveIntegrityTests(TestCase):
 
         for index, save in enumerate((self.save, attribution, physical), start=9):
             with self.subTest(save=save.__name__), \
-                    patch('archive_research.web.records.file_lock', side_effect=failed_release), \
-                    self.assertLogs('archive_research.web.records', level='ERROR') as logs:
+                    patch('archive_research.web.history.records.file_lock', side_effect=failed_release), \
+                    self.assertLogs('archive_research.web.history.records', level='ERROR') as logs:
                 self.assertEqual(save(), {'indexed': True, 'revision': self.committed_revision()})
                 self.assertEqual(len(self.history_path.read_bytes().splitlines()), index)
             self.assertIn('Could not release the research lock', logs.output[-1])
 
     def test_lock_release_failure_preserves_prewrite_error(self):
-        with patch('archive_research.web.records.file_lock', side_effect=failed_release), \
-                patch('archive_research.web.records.atomic_write', side_effect=OSError('injected prewrite failure')), \
-                self.assertLogs('archive_research.web.records', level='ERROR'), \
+        with patch('archive_research.web.history.records.file_lock', side_effect=failed_release), \
+                patch('archive_research.web.history.records.atomic_write', side_effect=OSError('injected prewrite failure')), \
+                self.assertLogs('archive_research.web.history.records', level='ERROR'), \
                 self.assertRaisesRegex(OSError, 'injected prewrite failure'):
             self.save()
         self.assertEqual(self.history_path.read_bytes(), self.original_history)
@@ -195,11 +202,11 @@ class SaveIntegrityTests(TestCase):
             atomic_write(path, data)
             raise OSError('injected directory sync failure')
 
-        with patch('archive_research.web.records.file_lock', side_effect=failed_release), \
-                patch('archive_research.web.records.atomic_write', side_effect=failed_after_replace), \
-                patch('archive_research.web.records.read_bytes', side_effect=[
+        with patch('archive_research.web.history.records.file_lock', side_effect=failed_release), \
+                patch('archive_research.web.history.records.atomic_write', side_effect=failed_after_replace), \
+                patch('archive_research.web.history.records.read_bytes', side_effect=[
                     read_bytes(self.evidence_path), self.original_history, OSError('injected confirmation failure')]), \
-                self.assertLogs('archive_research.web.records', level='ERROR'), \
+                self.assertLogs('archive_research.web.history.records', level='ERROR'), \
                 self.assertRaises(SaveOutcomeUnknown):
             self.save()
         self.assertEqual(len(snapshot()[1]), 9)

@@ -11,8 +11,10 @@ from django.http import Http404
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.urls import reverse
 
-from . import archive_search, page_readings as pg, reading_review as rv
-from .workbench_reviews import ReviewStore, ReviewConflict, ReviewError
+from .search import archive_search
+from .research import page_readings as pg
+from .ui import reading_review as rv
+from .history.workbench_reviews import ReviewStore, ReviewConflict, ReviewError
 
 
 class PageReadingTests(SimpleTestCase):
@@ -27,6 +29,16 @@ class PageReadingTests(SimpleTestCase):
             self.detail = pg.comparison(self.row['key'])
         self.evidence = self.detail['evidence']
         self.state = self.store.page_reading(self.evidence)
+
+    def test_excerpt_scan_requires_matching_leaf_through_both_readings(self):
+        excerpt = dict(prior_record='aeb:extract.trial_ocr:["a"]', source=self.src)
+        trial = dict(source=self.src, prior_record=self.row['key'])
+        with patch.object(pg.search, '_rows', return_value=[dict(payload=trial)]), \
+                patch.object(pg, 'record', return_value=self.row):
+            self.assertIn('reading-page', pg.excerpt_scan('aeb', excerpt))
+            trial['source'] = dict(self.src, page=4)
+            self.assertEqual(pg.excerpt_scan('aeb', excerpt), '')
+            self.assertEqual(pg.excerpt_scan('aeb', dict(excerpt, source=trial['source'])), '')
 
     def test_formatting_preserves_tables_digits_and_alphabets(self):
         self.assertEqual(pg.normalize('\ufeffАБ  4-5 \r\nN  Hü\t10\n'), 'АБ  4-5\nN  Hü\t10')
@@ -57,6 +69,25 @@ class PageReadingTests(SimpleTestCase):
         for changed in ({'page': None}, {'page': 0}, {'path': 'units/tfa/masters/b.pdf'}, {'sha256': None}):
             with self.assertRaises((ReviewError,TypeError)):
                 pg.source(dict(self.row, payload={'source': {**self.src, **changed}}))
+
+    def test_tiff_preview_uses_verified_descriptor_and_preserves_orientation(self):
+        source = dict(self.src, path='units/aeb/masters/page.tif')
+        row = dict(self.row, payload={'source': source})
+        with (patch.object(rv, 'open_evidence') as op, patch.object(rv, 'verify_evidence') as verify,
+              patch.object(Path, 'is_file', return_value=True), patch.object(subprocess, 'run') as run):
+            handle = op.return_value.__enter__.return_value
+            handle.fileno.return_value = 55
+            handle.read.return_value = b'II*\0'
+            run.return_value.stdout = b'\xff\xd8\xffimage'
+            self.assertEqual(rv._scan(row)['Content-Type'], 'image/jpeg')
+            verify.assert_called_once_with(handle, source['sha256'])
+            self.assertIn('--no-rotate', run.call_args.args[0])
+            self.assertIn('/proc/self/fd/55', run.call_args.args[0])
+            self.assertEqual(run.call_args.kwargs['pass_fds'], (55,))
+            handle.read.return_value = b'bad!'
+            with self.assertRaises(ReviewError):
+                rv._scan(row)
+            run.assert_called_once()
 
     def test_prepared_frame_and_pdf_leaf_are_verified(self):
         for kind, filename, index in [('tiff', 'a.tif', 0), ('pdf', 'a.pdf', 2)]:
@@ -164,7 +195,7 @@ class PageReadingTests(SimpleTestCase):
 
     def test_brigadebuch_and_report_keep_their_own_scans_and_latest_readings(self):
         import json
-        from . import research
+        from .ui import archive_view as research
         src = dict(self.src, path='units/brigadebuecher/masters/diary.pdf', member=1)
         view = dict(kind='pdf', source=src, member=1, index=src['page'])
         diary = dict(unit='brigadebuecher', kind='extract.draft_transcript', text='März [?]',

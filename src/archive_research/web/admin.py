@@ -4,7 +4,7 @@ from django.urls import reverse
 from django.utils.html import format_html
 
 from .models import ResearchCase
-from .records import checked_cases
+from .history.records import checked_cases
 
 
 @admin.register(ResearchCase)
@@ -37,6 +37,6 @@ class ResearchCaseAdmin(admin.ModelAdmin):
         return format_html('<a href="{}">Open comparison</a>', reverse('case', args=[obj.key]))
 
 
-admin.site.site_header = 'WF research · synthetic pilot'
-admin.site.site_title = 'WF research'
-admin.site.index_title = 'Local pilot administration'
+admin.site.site_header = 'Archivwerkbank'
+admin.site.site_title = 'Archivwerkbank'
+admin.site.index_title = 'Verwaltung'

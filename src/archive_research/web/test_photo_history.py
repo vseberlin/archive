@@ -9,8 +9,11 @@ from urllib.parse import parse_qs, urlsplit
 from django.test import RequestFactory, SimpleTestCase
 from django.urls import reverse
 
-from . import intake, pilot, pilot_findings as study
-from .workbench_reviews import ReviewConflict
+from .ui import intake
+from .research import photo_study
+from .history import study_findings as study
+from .ui import study_view
+from .history.workbench_reviews import ReviewConflict
 
 
 class PhotoHistoryTests(SimpleTestCase):
@@ -128,7 +131,7 @@ class PhotoHistoryTests(SimpleTestCase):
         return dict(key=key, payload={'metadata':meta}, digest='one')
 
     def test_questions_separate_requester_from_depicted_people_and_conflicting_years(self):
-        case = pilot._photo_case(self.photograph(self.a))
+        case = photo_study._photo_case(self.photograph(self.a))
         qs = {q['id']:q for q in case['questions']}
         self.assertIn('Walter', qs['order']['answer'])
         self.assertIn('RA 9', qs['department']['answer'])
@@ -138,15 +141,15 @@ class PhotoHistoryTests(SimpleTestCase):
         self.assertTrue(all(q['refs']==[self.a] for q in case['questions']))
 
     def test_direct_item_and_api_share_one_study_and_reject_cross_photo_post(self):
-        self.enterContext(patch.object(pilot.authored,'enabled',return_value=True))
-        for module in (intake, pilot):
+        self.enterContext(patch.object(photo_study.authored,'enabled',return_value=True))
+        for module in (intake, study_view):
             self.enterContext(patch.object(module,'shell_context',return_value={'workbench_enabled':True}))
-        self.enterContext(patch.object(pilot,'connections'))
-        self.enterContext(patch.object(pilot.search,'get_photo',side_effect=self.photograph))
-        self.enterContext(patch.object(pilot,'resolver',return_value=(self.items.__getitem__,{})))
-        self.enterContext(patch.object(pilot,'current_evidence',return_value=self.items.__getitem__))
-        self.enterContext(patch.object(pilot.archive_search,'coverage',return_value=[]))
-        self.enterContext(patch.object(pilot,'render',side_effect=lambda r,t,d:d['study']))
+        self.enterContext(patch.object(study_view,'connections'))
+        self.enterContext(patch.object(photo_study.search,'get_photo',side_effect=self.photograph))
+        self.enterContext(patch.object(photo_study,'resolver',return_value=(self.items.__getitem__,{})))
+        self.enterContext(patch.object(photo_study,'current_evidence',return_value=self.items.__getitem__))
+        self.enterContext(patch.object(photo_study.archive_search,'coverage',return_value=[]))
+        self.enterContext(patch.object(study_view,'render',side_effect=lambda r,t,d:d['study']))
         self.items[self.a]['text']=''
         factory = RequestFactory()
         user = SimpleNamespace(is_staff=True,is_authenticated=True,get_username=lambda:'Anna')
@@ -165,8 +168,8 @@ class PhotoHistoryTests(SimpleTestCase):
         for key, code in ((self.b,409),(self.a,200)):
             request = factory.post(reverse('study')+'?item='+key,cmd,content_type='application/json')
             request.user = user
-            self.assertEqual(pilot.study(request).status_code, code)
-        with patch.object(pilot,'_photo_case',side_effect=AssertionError):
+            self.assertEqual(study_view.study(request).status_code, code)
+        with patch.object(photo_study,'_photo_case',side_effect=AssertionError):
             self.assertEqual(open_photo(self.a)['fields']['title'],'New title')
         self.assertEqual(study.history(self.data),[])
         self.assertIsNone(study.saved_case(self.data,self.b))
@@ -181,17 +184,17 @@ class PhotoHistoryTests(SimpleTestCase):
                               dict(profile='photo',payload={'object_key':k},key='view')
                               for k in (self.a,self.b,self.c)])
             yield 'Lesen'
-        with patch.object(pilot.case_preparation,'prepare',side_effect=prepare):
-            rows = pilot._local(photo['id'],'compare',self.items.__getitem__,{})
+        with patch.object(photo_study.photo_suggestions,'prepare',side_effect=prepare):
+            rows = photo_study._suggestions(photo['id'],'compare',self.items.__getitem__,{})
             self.assertEqual([r['id'] for r in rows['items']],[self.b,self.c])
             state = {'ignored':{self.c:candidate}}
-            rows = pilot._local(self.a,'compare',self.items.__getitem__,state)
+            rows = photo_study._suggestions(self.a,'compare',self.items.__getitem__,state)
             self.assertEqual([r['id'] for r in rows['items']],[self.b])
 
     def test_corrected_reading_is_bound_on_save_and_reuse(self):
         def reading(version):
             source = dict(self.items[self.b], revision='one', text='Maschine 12', caption='OCR', markable=True)
-            return pilot._bind_reading(source,dict(current=dict(
+            return photo_study._bind_reading(source,dict(current=dict(
                 binding='same scan',revision=version,text='Maschine 17')))
         self.items[self.b] = reading(1)
         self.assertEqual(self.items[self.b]['originalText'],'Maschine 12')

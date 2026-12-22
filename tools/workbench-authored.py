@@ -15,8 +15,10 @@ from django.db import connections, transaction
 from django.test import override_settings
 
 from archive_research.common import ReviewError, atomic_write, file_lock, plain_file, require
-from archive_research.web import authored, baseline, caption_review, entities, entity_findings, records
-from archive_research.web import workbench_reviews as reviews
+from archive_research.web.history import authored, caption_review, entity_findings, records
+from archive_research.web.ui import baseline
+from archive_research.web.research import entities
+from archive_research.web.history import workbench_reviews as reviews
 
 recovery = runpy.run_path(str(Path(__file__).with_name('workbench-recovery.py')))
 REQUEST = SimpleNamespace(user=SimpleNamespace(is_staff=True))
@@ -47,7 +49,7 @@ def snapshot():
 
 def verify(expected):
     require(snapshot() == expected, 'History differs from original bytes')
-    records.validate_records((settings.PILOT_ROOT / 'records/evidence.json').read_bytes(), expected['assertions'])
+    records.validate_records((settings.RUNTIME_ROOT / 'records/evidence.json').read_bytes(), expected['assertions'])
     reviews._load_history(expected['reviews'])
     with connections[DB].cursor() as cur:
         cur.execute('SELECT stream,legacy_count,legacy_size,legacy_sha256 FROM workbench.authored_stream')
@@ -139,7 +141,7 @@ def rehearse():
             with test.cursor() as cur:
                 cur.execute('CREATE SCHEMA workbench')
                 cur.execute('CREATE EXTENSION vector')
-                from archive_research.web.postgres_projection import initialize as init_records
+                from archive_research.web.ingest.postgres_projection import initialize as init_records
                 init_records(cur)
                 for row in sample['rows'].values():
                     cur.execute("""INSERT INTO workbench.record
@@ -191,7 +193,7 @@ def rehearse():
                 pass
             else:
                 raise RuntimeError('Stale save accepted')
-            from archive_research.web import reproduction
+            from archive_research.web.research import reproduction
             pair = reproduction.investigate(sample_proof(cfg), cfg['catalogue_term'])
             card = entities.equipment(REQUEST, {'trail': pair})
             entry = entity_findings.attach(card, data['entities'])
@@ -224,7 +226,7 @@ def rehearse():
 
 
 def sample_proof(cfg):
-    from archive_research.web.reproduction import receipt
+    from archive_research.web.research.reproduction import receipt
     return receipt(cfg)
 
 
@@ -236,9 +238,9 @@ def cutover():
             'Guarded operator process required')
     db = connections[DB]
     require(db.settings_dict['NAME']=='archive_workbench' and not authored.enabled(), 'Wrong database or active writer')
-    root = settings.PILOT_ROOT
+    root = settings.RUNTIME_ROOT
     project = plain_file(Path(settings.PROJECT_FILE))
-    require(project == root/'project.toml' and root.name=='research-pilot', 'Unexpected project file')
+    require(project == root/'project.toml' and root.name=='runtime', 'Unexpected project file')
     before = project.read_bytes()
     require(tomllib.loads(before.decode()) == settings.PROJECT, 'Project changed')
     store = caption_review.configured_store()

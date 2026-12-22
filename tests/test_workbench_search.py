@@ -7,7 +7,7 @@ try:
 except ModuleNotFoundError:
     raise unittest.SkipTest('requires the workbench web extra')
 
-from archive_research.web import workbench_search as search
+from archive_research.web.search import workbench_records as search
 from archive_research.workbench_inputs import _key
 
 

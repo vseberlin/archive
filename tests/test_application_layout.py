@@ -2,6 +2,7 @@
 import ast
 from dataclasses import asdict
 import importlib
+from importlib.util import resolve_name
 import json
 import os
 from pathlib import Path
@@ -84,6 +85,24 @@ class ApplicationTests(unittest.TestCase):
                          ('assessment_io', 'assessment.io'), ('assessment_codex', 'assessment.codex')]:
             self.assertIs(importlib.import_module('archive_research.' + old),
                           importlib.import_module('archive_research.' + new))
+
+    def test_web_imports_resolve_even_in_lazy_search_paths(self):
+        import archive_research
+        root = Path(archive_research.__file__).parent
+        for path in root.rglob('*.py'):
+            package = '.'.join(path.parent.relative_to(root.parent).parts)
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.ImportFrom):
+                    names = [resolve_name('.' * node.level + (node.module or ''), package)]
+                elif isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                else:
+                    continue
+                for name in names:
+                    if name.startswith('archive_research.web.'):
+                        module = root.parent.joinpath(*name.split('.'))
+                        self.assertTrue(module.with_suffix('.py').is_file() or
+                                        (module / '__init__.py').is_file(), f'{path}:{node.lineno} {name}')
 
     def test_active_package_has_no_imports_from_legacy_tools(self):
         import archive_research

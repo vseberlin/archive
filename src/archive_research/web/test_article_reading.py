@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from django.test import SimpleTestCase
-from .article_reading import SPACE, article_for_detail
+from .research.article_reading import SPACE, article_for_detail
 
 
 class ArticleReadingTests(SimpleTestCase):

@@ -17,25 +17,12 @@
       {% if record %}<p class="wb-mono">UID · {{ record.uid|default:"Nicht erfasst" }}</p>{% endif %}
     {% else %}
       <h1>Bestand{% if unit %} · {{ unit_label }}{% endif %}</h1>
-      <p><a href="{% url 'archive_research' %}?q={{ query|urlencode }}&amp;unit={{ unit|urlencode }}">In Texten und OCR suchen</a> · <a href="{% url 'workbench_extracts' %}?unit={{ unit|urlencode }}">Transkripte und Lesungen</a></p>
+      {% if catalogue_scope %}<p>Suche in Katalog und Findmitteln</p>{% endif %}
     {% endif %}
   </div>
 
   {% if not issue_key and not record_key %}
-    <form class="wb-entry-card wb-catalogue-search" action="{% url 'workbench_catalogue' %}" method="get" role="search">
-      <div>
-        <label for="wb-catalogue-query">Signatur, Titel oder Beschreibung</label>
-        <input id="wb-catalogue-query" name="q" type="search" value="{{ query }}" maxlength="160" placeholder="Signatur, Titel oder Beschreibung">
-      </div>
-      <div>
-        <label for="wb-catalogue-unit">Sammlung</label>
-        <select id="wb-catalogue-unit" name="unit">
-          <option value="">Alle Sammlungen</option>
-          {% for u in units %}<option value="{{ u.key }}" {% if unit == u.key %}selected{% endif %}>{{ u.label }}</option>{% endfor %}
-        </select>
-      </div>
-      <button class="wb-primary" type="submit">Suchen</button>
-    </form>
+    {% include 'research_web/archive_query.html' with q=query %}
   {% endif %}
 
   {% if offline %}
@@ -138,12 +125,12 @@
   </div>
   <div id="finding-view"></div>
 </dialog>
-{% include 'research_web/pilot_viewer.html' %}
+{% include 'research_web/evidence_viewer.html' %}
 <script>
 (() => {
   const modal=document.getElementById('finding');
   const prev=document.getElementById('previous-image'), next=document.getElementById('next-image');
-  const viewer=window.PilotViewer(document.getElementById('finding-view'));
+  const viewer=window.EvidenceViewer(document.getElementById('finding-view'));
   let images, index;
   function show(n){
     index=n;

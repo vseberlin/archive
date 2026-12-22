@@ -8,8 +8,10 @@ from django.template.loader import render_to_string
 from django.test import SimpleTestCase
 
 from archive_research.common import ReviewError
-from . import baseline, entities, entity_findings, reproduction, research
-from .workbench_reviews import ReviewConflict
+from .ui import baseline, archive_view as research
+from .research import entities, reproduction
+from .history import entity_findings
+from .history.workbench_reviews import ReviewConflict
 
 
 class EquipmentTests(SimpleTestCase):

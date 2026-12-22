@@ -16,7 +16,7 @@ from archive_research.prepared_views import prepared_view
 from archive_research.extractors.document_text import compose,NS
 from archive_research.extractors.document_layout import text_selection,validate_ocr,offline_inference
 from archive_research.extractors.document_text import inputs,propose_order,geometric_order
-from archive_research.search_projection import fold
+from archive_research.legacy_projection import fold
 from archive_research.extractors.document_evaluation import normalize,distance,article_order,article_contiguity
 from test_research_layout import raster_pdf
 
@@ -100,10 +100,10 @@ class DocumentTextTests(unittest.TestCase):
         self.assertEqual(words[2]['region']['x'],.6)
         self.assertFalse(feature['coverage']['full_page_accuracy_qualified'])
         # The shared search projection must keep caption boundaries as well.
-        from archive_research.search_projection import receipt_entry
+        from archive_research.legacy_projection import receipt_entry
         result=SimpleNamespace(page=page,region=None,recipe=SimpleNamespace(extractor='ocr'))
         roots=SimpleNamespace(source=lambda source: None)
-        with patch('archive_research.search_projection.read_current',
+        with patch('archive_research.legacy_projection.read_current',
                    return_value=({'words':words,'feature':feature},result,'b'*64)):
             entry=receipt_entry(roots,'artifacts','a'*64,{})
         self.assertEqual(entry['fields']['positioned_lines'],

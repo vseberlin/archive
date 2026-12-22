@@ -20,11 +20,11 @@ from django.db import connection, transaction
 from archive_research.common import atomic_write, file_lock, require
 from .fixtures import create_fixture
 from .models import ResearchCase
-from .records import export_bundle, rebuild
+from .history.records import export_bundle, rebuild
 
 
 def storage_check():
-    root = settings.PILOT_ROOT / 'cache'
+    root = settings.RUNTIME_ROOT / 'cache'
     marker = root / 'storage-check.txt'
     with file_lock(root / '.storage-check.lock'):
         program = ('import fcntl,sys; f=open(sys.argv[1],"a+"); '
@@ -36,17 +36,18 @@ def storage_check():
         with marker.open('rb') as old:
             atomic_write(marker, b'after\n')
             require(old.read() == b'before\n' and marker.read_bytes() == b'after\n', 'Atomic replace failed')
-    original = list(ResearchCase.objects.values())
-    try:
-        with transaction.atomic():
-            ResearchCase.objects.all().update(title='Synthetic rollback check')
-            raise RuntimeError('rollback')
-    except RuntimeError:
-        pass
-    require(list(ResearchCase.objects.values()) == original, 'SQLite rollback failed')
-    with connection.cursor() as cursor:
-        require(cursor.execute('PRAGMA quick_check').fetchone()[0] == 'ok', 'SQLite check failed')
-    print('Storage checks passed: cross-process lock exclusion, atomic replacement, SQLite rollback.')
+    def cases():
+        return list(ResearchCase.objects.order_by('pk').values())
+
+    original = cases()
+    with transaction.atomic():
+        ResearchCase.objects.all().update(title='Synthetic rollback check')
+        transaction.set_rollback(True)
+    require(cases() == original, 'Case rollback failed')
+    if connection.vendor == 'sqlite':
+        with connection.cursor() as cursor:
+            require(cursor.execute('PRAGMA quick_check').fetchone()[0] == 'ok', 'SQLite check failed')
+    print(f'Storage checks passed for locks, atomic replacement and {connection.vendor} rollback.')
 
 
 def main(argv=None):
@@ -55,8 +56,9 @@ def main(argv=None):
     parser.add_argument('--case', help='Explicit case for export or OCR')
     parser.add_argument('--view', help='Existing citation key for explicit OCR')
     args = parser.parse_args(argv)
-    root = settings.PILOT_ROOT
+    root = settings.RUNTIME_ROOT
     if args.action == 'init':
+        require(settings.PROJECT['mode'] == 'synthetic', 'Init requires a fresh synthetic project')
         call_command('migrate', run_syncdb=True, interactive=False, verbosity=0)
         if not (root / 'records/evidence.json').exists():
             create_fixture(root)
@@ -78,7 +80,7 @@ def main(argv=None):
         print('Unadopted synthetic export:', path)
     elif args.action == 'ocr':
         require(args.view, '--view is required for OCR')
-        from .processing import generate_ocr
+        from .ingest.processing import generate_ocr
         print('Optional OCR:', generate_ocr(args.view, args.case or 'photo'))
     elif args.action == 'package':
         from .portable import build_package

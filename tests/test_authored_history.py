@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from archive_research.web.workbench_reviews import HISTORY_NAME, ReviewConflict, ReviewStore
+from archive_research.web.history.workbench_reviews import HISTORY_NAME, ReviewConflict, ReviewStore
 if __package__:
     from .test_workbench_reviews import _fixtures
 else:

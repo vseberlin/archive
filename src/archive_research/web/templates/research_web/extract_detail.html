@@ -1,0 +1,43 @@
+{% extends 'research_web/base.html' %}
+{% block language %}de{% endblock %}
+{% block title %}Extrakte · Archiv-Werkbank{% endblock %}
+{% block body_class %}workbench-page{% endblock %}
+{% block extra_head %}{% include 'research_web/workbench_catalogue_style.html' %}{% endblock %}
+{% block content %}
+<div class="wb-wrap wb-entry" lang="de">
+  <a href="{% url 'archive_research' %}?q={{ query|urlencode }}&amp;unit={{ unit|urlencode }}">← Archivsuche</a>
+  <h1>Quellenbeleg</h1>
+  {% if offline %}<p role="status">Die Datenbank ist zurzeit nicht erreichbar.</p>
+  {% elif detail %}
+    {% if reading %}<a href="{{ reading }}">Lesungen vergleichen und korrigieren</a>{% endif %}
+    <a href="{% url 'archive_research' %}?item={{ request.GET.key|urlencode:'' }}">Quelle und Bilder in der Recherche öffnen</a>
+    <article><h2>{% if excerpt %}KI-Lesung · Ausschnitt · ungeprüft{% elif kind == 'extract.draft_transcript' %}Handschrift · Transkriptentwurf{% else %}{{ kind }}{% endif %}</h2>
+      <p>Sammlung <strong>{{ unit }}</strong></p>
+      {% if kind == 'extract.draft_transcript' %}<p>Maschinelle Lesung. Unsichere Stellen sind an der jeweiligen Zeile vermerkt.</p>{% endif %}
+      {% if source_path %}<p>Quelle <code>{{ source_path }}</code></p>{% endif %}
+      {% if result_path %}<p>Extrakt <code>{{ result_path }}</code></p>{% endif %}
+      {% if sha256 %}<p>SHA-256 <code>{{ sha256 }}</code></p>{% endif %}
+      {% if excerpt %}
+        {% if scan %}<a href="{{ scan }}"><img src="{{ scan }}" loading="lazy"
+          style="max-width:100%;max-height:28rem" alt="Quellbild in voller Größe öffnen"></a>{% endif %}
+        <p>{% if excerpt.source.page %}Blatt {{ excerpt.source.page }} · {% endif %}Ungefährer Bereich im OCR-Bild
+          ({{ excerpt.transport.width }} × {{ excerpt.transport.height }} px) von links oben bis rechts unten
+          <code>{{ excerpt.box_xyxy }}</code></p>
+        {% if text %}<p>Ausgewählte Textstellen, keine vollständige Abschrift. Zeilen und Abstände können abweichen.</p>
+        {% elif excerpt.reason == 'clipped' %}<p>Schrift am Bildrand abgeschnitten.</p>
+        {% elif excerpt.reason == 'faded' %}<p>Verblasste Tabelle. Keine sichere Lesung.</p>
+        {% else %}<p>Keine lesbare Bildunterschrift.</p>{% endif %}
+      {% endif %}
+      {% if lines %}
+        <ol>{% for line in lines %}<li value="{{ line.line_number }}">{{ line.text }}{% if line.uncertainty %} <small>Unsichere Lesung · {{ line.uncertainty }}</small>{% endif %}</li>{% endfor %}</ol>
+      {% else %}<div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ text }}</div>{% endif %}
+      {% if excerpt %}
+        <h3>Ursprüngliche OCR</h3>
+        <div style="white-space:pre-wrap;overflow-wrap:anywhere">{{ excerpt.original }}</div>
+        <a href="?unit={{ unit|urlencode }}&amp;key={{ excerpt.prior_record|urlencode:'' }}">OCR-Beleg öffnen</a>
+      {% endif %}
+    </article>
+
+  {% endif %}
+</div>
+{% endblock %}

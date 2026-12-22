@@ -8,7 +8,9 @@ from unittest.mock import patch, MagicMock
 from django.test import SimpleTestCase, RequestFactory
 from django.urls import reverse
 
-from . import photo_leads, pilot, pilot_findings as study, research_assistant as assistant
+from .research import photo_leads, photo_study, research_assistant as assistant
+from .history import study_findings as study
+from .ui import study_view
 
 
 class ResearchAssistantTests(SimpleTestCase):
@@ -33,11 +35,11 @@ class ResearchAssistantTests(SimpleTestCase):
             self.assertFalse(any(l['role']=='Motiv' for l in photo_leads.extract(dict(title=title))))
 
     def test_shorter_search_keeps_codes_and_does_not_remove_exclusions(self):
-        self.assertEqual(pilot._shorter_queries('G 944 Pumpgestell Vorderansicht 537'),
+        self.assertEqual(photo_study._shorter_queries('G 944 Pumpgestell Vorderansicht 537'),
                          ['G 944','Pumpgestell','Vorderansicht'])
-        self.assertEqual(pilot._shorter_queries('"TAM 2" Maschinenbau'),['"TAM 2"','Maschinenbau'])
+        self.assertEqual(photo_study._shorter_queries('"TAM 2" Maschinenbau'),['"TAM 2"','Maschinenbau'])
         for q in ('"G 944"', 'G 944', 'G 944 -Aufbau','A OR Begriff'):
-            self.assertEqual(pilot._shorter_queries(q),[])
+            self.assertEqual(photo_study._shorter_queries(q),[])
 
     def test_only_reviewed_text_leaves_local_context(self):
         state = study.initial()
@@ -58,20 +60,20 @@ class ResearchAssistantTests(SimpleTestCase):
             assistant.packet(self.payload,resolve,state)
 
     def test_no_automatic_adoption_or_retry(self):
-        self.enterContext(patch.object(pilot,'shell_context',return_value=dict(workbench_enabled=True)))
-        self.enterContext(patch.object(pilot.authored,'enabled',return_value=True))
-        self.enterContext(patch.object(pilot.transaction,'atomic',return_value=nullcontext()))
-        self.enterContext(patch.object(pilot,'connections',MagicMock()))
+        self.enterContext(patch.object(study_view,'shell_context',return_value=dict(workbench_enabled=True)))
+        self.enterContext(patch.object(photo_study.authored,'enabled',return_value=True))
+        self.enterContext(patch.object(study_view.transaction,'atomic',return_value=nullcontext()))
+        self.enterContext(patch.object(study_view,'connections',MagicMock()))
         self.enterContext(patch.object(study,'plan'))
-        self.enterContext(patch.object(pilot.authored,'Journal')).return_value.read.return_value=b''
-        self.enterContext(patch.object(pilot,'current_evidence',return_value=lambda k:dict(revision='rev')))
+        self.enterContext(patch.object(photo_study.authored,'Journal')).return_value.read.return_value=b''
+        self.enterContext(patch.object(photo_study,'current_evidence',return_value=lambda k:dict(revision='rev')))
         commit=self.enterContext(patch.object(study,'commit'))
         invoke=self.enterContext(patch.object(assistant,'_invoke',return_value=self.result))
 
         def post(data):
             request=RequestFactory().post(reverse('study'),data,content_type='application/json')
             request.user=SimpleNamespace(is_authenticated=True,is_staff=True)
-            return pilot.study(request)
+            return study_view.study(request)
 
         self.assertEqual(post(dict(self.payload,revision=1)).status_code,409)
         invoke.assert_not_called()

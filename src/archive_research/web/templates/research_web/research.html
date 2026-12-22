@@ -32,19 +32,22 @@
   <h1>Archivsuche</h1>
   <nav aria-label="Weitere Suchmöglichkeiten">
     <a href="{% url 'workbench_reading' %}">OCR und Handschrift</a>
-    {% if reviewed_enabled %}<a href="{% url 'reviewed_discovery' %}">Bewertete WF-Suchhinweise</a>{% endif %}
     {% if has_panel %}<a href="{% url 'reproduction_panel' %}">Abdrucksuche</a>{% endif %}
   </nav>
   {% if offline %}<p role="alert" class="notice">Die Suche konnte nicht abgeschlossen werden. Bitte versuchen Sie es mit einem genaueren Begriff erneut.</p>
   {% else %}
+    {% if seed %}
     <form class="rs-form" role="search">
       {% if batch %}<input type="hidden" name="bild" value="{{ batch.key }}"><label>Bildvergleich mit<select name="method">{% for m in methods %}<option value="{{ m }}"{% if m == method %} selected{% endif %}>{{ m }}{% if m == 'SIFT' %} + RANSAC{% endif %}</option>{% endfor %}</select></label>
       {% elif seed %}<label>Bildvergleich mit<select name="bild">{% for space in spaces %}<option value="{{ space.key }}"{% if space.key == selected.key %} selected{% endif %}>{{ space.label }}</option>{% endfor %}</select></label>
-      {% else %}<label>Name, Begriff oder Signatur<input type="search" name="q" value="{{ q }}" maxlength="160" placeholder="Titel, Person, Ort oder Bildnummer"></label>{% endif %}
+      {% endif %}
       <label>Sammlung<select name="unit"><option value="">Alle Sammlungen ({{ units|length }})</option>
       {% for u in units %}<option value="{{ u.unit }}"{% if u.unit == unit %} selected{% endif %}>{{ u.label|default:u.unit }}</option>{% endfor %}</select></label>
       <button>{% if seed %}Bilder vergleichen{% else %}Suchen{% endif %}</button>
     </form>
+    {% else %}
+      {% include 'research_web/archive_query.html' %}
+    {% endif %}
     {% if not q and not item and not seed and not unit %}
       <p>Durchsuchen Sie Katalogtexte, Findmittel, OCR und Handschriftentwürfe. Wählen Sie eine Sammlung für den Einstieg über ein Bild.</p>
       {% if has_directory %}<p>Bei Namen im WF-Sender führt „Archiv WF“ zu Verzeichnissen und Gebäudeplänen. Für alle Jahrgänge suchen Sie den Nachnamen in der Sammlung Archiv WF.</p>{% endif %}
@@ -59,6 +62,18 @@
     {% include 'research_web/research_links.html' with links=research_links only %}
     {% if directory_unavailable %}<p class="notice">Die WF-Verzeichnisse sind derzeit nicht verfügbar.</p>{% endif %}
     {% include 'research_web/wf_directory.html' with groups=directory only %}
+    {% if case_findings %}
+      <details class="rs-hit"><summary>Frühere Recherchefälle ({{ case_findings|length }})</summary>
+      {% for finding in case_findings %}
+        <article class="rs-hit">
+          <h3><a href="{{ finding.url }}">{{ finding.title }}</a></h3>
+          <small>{% if finding.open %}Offen{% else %}Bestätigt{% endif %} · Stand {{ finding.revision }}</small>
+          <p>{{ finding.value }}</p>
+          {% if finding.reason %}<details><summary>Begründung</summary><p>{{ finding.reason }}</p></details>{% endif %}
+        </article>
+      {% endfor %}
+      </details>
+    {% endif %}
     {% if other_notes %}
       <h2>Gespeicherte Befunde</h2>
       {% for note in other_notes %}
@@ -142,6 +157,14 @@
       </aside>
       {% endif %}
       {% for hit in hits %}{% include 'research_web/research_hit.html' %}{% empty %}<p>Keine Fundstellen im importierten Text.</p>{% endfor %}
+      {% if prev_url or next_url or narrow_search %}
+        <nav aria-label="Trefferseiten">
+          {% if prev_url %}<a href="{{ prev_url }}">← Zurück</a>{% endif %}
+          Seite {{ page }}
+          {% if next_url %}<a href="{{ next_url }}">Weitere Treffer →</a>{% endif %}
+          {% if narrow_search %}Für weitere Treffer bitte die Suche eingrenzen.{% endif %}
+        </nav>
+      {% endif %}
       {% if vocabulary.hits %}
         <h2 id="weitere-treffer">Auch gefunden über andere Begriffe</h2>
         <p>Bis zu fünf zusätzliche Texttreffer aus derselben Auswahl. Bitte den Zusammenhang prüfen.</p>

@@ -157,7 +157,7 @@ def index(roots_file, selection, output, *, work='artifacts'):
     roots = extraction_roots(roots_file)
     root = roots.root(work, 'work')
     selection = selection if isinstance(selection, dict) else {'keys': selection}
-    from .search_projection import build_projection
+    from .legacy_projection import build_projection
     with lock(root):
         value = build_projection(roots, work, selection)
         write_json(root, output, value)
@@ -176,7 +176,7 @@ def search(roots_file, selection, index_name, output, *, sift=False, work='artif
     require(output != index_name, 'Search output must preserve its index')
     with lock(root):
         stored = read_json(target(root, index_name))
-        from .search_projection import FORMAT, validate, query, visual_query
+        from .legacy_projection import FORMAT, validate, query, visual_query
         aggregate = stored.get('format') == FORMAT
         current = validate(stored) if aggregate else refresh_index(roots, work, stored)
         require((current['selection']['keys'] if aggregate else current['selection']) == selection['keys'],

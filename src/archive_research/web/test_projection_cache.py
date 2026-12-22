@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
-from archive_research.search_projection import FORMAT, seal, validate
-from . import projection_cache, workspace
+from archive_research.legacy_projection import FORMAT, seal, validate
+from .research import projection_cache, workspace
 
 
 class ProjectionCacheTests(SimpleTestCase):

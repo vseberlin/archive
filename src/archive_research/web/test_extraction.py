@@ -14,13 +14,13 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings, Client
 
 from .fixtures import create_fixture
-from .records import rebuild, save_review, snapshot
+from .history.records import rebuild, save_review, snapshot
 
 
 class ExtractionTests(TestCase):
     def setUp(self):
         from archive_research import Source, Page, Recipe, Result, Artifact, Transform
-        self.temp = tempfile.TemporaryDirectory(dir=settings.PILOT_ROOT/'cache', prefix='extraction-tests-')
+        self.temp = tempfile.TemporaryDirectory(dir=settings.RUNTIME_ROOT/'cache', prefix='extraction-tests-')
         self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name)
         for name in ('sample','records','cache','exports'):(self.root/name).mkdir()
@@ -50,7 +50,7 @@ class ExtractionTests(TestCase):
         summary={'plan_sha256':hashlib.sha256(self.plan.read_bytes()).hexdigest(),
                  'attempts':[{'id':'synthetic-page','key':self.key,'state':'complete'}]}
         (self.output/'run-summary.json').write_text(json.dumps(summary))
-        self.override=override_settings(PILOT_ROOT=self.root,ALLOWED_HOSTS=['testserver'],
+        self.override=override_settings(RUNTIME_ROOT=self.root,ALLOWED_HOSTS=['testserver'],
             PROJECT={**settings.PROJECT,'extraction_roots':str(config),'extraction_plan':str(self.plan),
                      'research_index':None, 'research_packet':None,'research_assessment_response':None,
                      'research_assessment_transport':None,'visual_leads':None})
@@ -90,7 +90,7 @@ class ExtractionTests(TestCase):
 
     def test_aggregate_search_uses_projection_then_verifies_only_selected_evidence(self):
         from archive_research.sources import Roots
-        from archive_research.search_projection import build_projection
+        from archive_research.legacy_projection import build_projection
         roots = Roots.from_toml(self.root/'roots.toml')
         value = build_projection(roots, 'artifacts', {'keys': [self.key]})
         (self.output/'search-index.json').write_text(json.dumps(value))
@@ -112,7 +112,7 @@ class ExtractionTests(TestCase):
 
     def test_aggregate_passage_reopens_occurrences_in_the_ranked_snippet(self):
         from archive_research import Recipe, Roots
-        from archive_research.search_projection import build_projection
+        from archive_research.legacy_projection import build_projection
 
         receipt = json.loads((self.output / (self.key + '.json')).read_text())
         recipe = Recipe.create('ocr', '1', coverage={'page': 14})
@@ -165,7 +165,7 @@ class ExtractionTests(TestCase):
 
     def test_prepared_citation_uses_exact_base_while_findings_await_search(self):
         from archive_research import Roots, Source
-        from archive_research.search_projection import build_projection
+        from archive_research.legacy_projection import build_projection
 
         config = self.root / 'roots.toml'
         with config.open('a') as handle:

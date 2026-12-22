@@ -25,7 +25,7 @@ class PostgresImportRecoveryTest(unittest.TestCase):
         from django.db import transaction
         from archive_research.workbench_dinov3 import PILOT_PROJECTION
         from archive_research.workbench_inputs import InputOfflineError, ProjectionRow, _key
-        from archive_research.web.postgres_projection import refresh
+        from archive_research.web.ingest.postgres_projection import refresh
 
         unit = 'tfa'
         root = Path('/fixture')
@@ -109,8 +109,8 @@ class PostgresImportRecoveryTest(unittest.TestCase):
         from django.db import transaction
         from django.test import override_settings
         from archive_research.workbench_inputs import CLIP_SPACE, ProjectionRow
-        from archive_research.web.postgres_projection import refresh
-        from archive_research.web.workbench_search import visual_neighbors
+        from archive_research.web.ingest.postgres_projection import refresh
+        from archive_research.web.search.workbench_records import visual_neighbors
 
         clip = [1., 0.] + [0.] * 510
         photo = {'object_key': 'photo', 'image_role': 'photo', 'compatibility': 'compatible',
@@ -151,8 +151,9 @@ class PostgresImportRecoveryTest(unittest.TestCase):
         from django.test import override_settings
         from archive_research.workbench_dinov3_batch import BATCH_PROJECTION, BATCH_SPACE
         from archive_research.workbench_inputs import ProjectionRow, _key
-        from archive_research.web import archive_neighbors, reproduction_search, workbench_search
-        from archive_research.web.postgres_projection import refresh
+        from archive_research.web.search import archive_neighbors, workbench_records
+        from archive_research.web.search import reproduction_search
+        from archive_research.web.ingest.postgres_projection import refresh
 
         photo = _key('tfa', 'catalogue.objects', 'photo')
         crops = [_key('wf-sender', 'region', 'wf-figure', name) for name in ('closest', 'second')]
@@ -200,7 +201,7 @@ class PostgresImportRecoveryTest(unittest.TestCase):
             refresh(units, fixture, fixture, alias=self.alias, reader=reader, **kwargs)
 
         def comparison():
-            return workbench_search.visual_neighbors(photo, alias=self.alias)
+            return workbench_records.visual_neighbors(photo, alias=self.alias)
 
         def general(seed):
             return [r['key'] for r in archive_neighbors.visual_neighbors(seed, space=BATCH_SPACE,
@@ -257,7 +258,8 @@ class PostgresImportRecoveryTest(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
         from django.test import RequestFactory
-        from archive_research.web import authored, workbench
+        from archive_research.web.history import authored
+        from archive_research.web.ui import workbench
 
         request = RequestFactory().post('/pruefen/speichern/', {
             'action': 'match', 'photo': 'photo', 'crop': 'crop', 'binding': 'old',
@@ -301,8 +303,10 @@ class PostgresImportRecoveryTest(unittest.TestCase):
         from django.db import OperationalError, connections, transaction
         from django.test import override_settings
         from archive_research.workbench_inputs import ProjectionRow, _key
-        from archive_research.web import authored, page_readings, postgres_projection
-        from archive_research.web.workbench_reviews import ReviewConflict, ReviewStore
+        from archive_research.web.history import authored
+        from archive_research.web.research import page_readings
+        from archive_research.web.ingest import postgres_projection
+        from archive_research.web.history.workbench_reviews import ReviewConflict, ReviewStore
 
         root = Path(self.enterContext(TemporaryDirectory()))
         cfg = dict(database=self.name, cutover='2026-01-01T00:00:00Z', backup=str(root / 'test.dump'))
@@ -387,7 +391,7 @@ class PostgresImportRecoveryTest(unittest.TestCase):
         import psycopg
         from django.db import transaction
         from archive_research.workbench_inputs import InputOfflineError, ProjectionRow
-        from archive_research.web.postgres_projection import refresh
+        from archive_research.web.ingest.postgres_projection import refresh
 
         name, alias, conn = self.name, self.alias, self.conn
 

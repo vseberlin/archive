@@ -3,7 +3,8 @@ from unittest.mock import patch
 
 from django.test import RequestFactory, SimpleTestCase
 
-from . import case_caption, views, workspace
+from .research import case_caption, workspace
+from .ui import views
 from .test_case_caption import CAPTION, CASE_KEY, PAGE_MASTER, install_caption
 
 

@@ -12,4 +12,11 @@ header.wb-header,.workbench-page>header.wb-header{display:flex;align-items:cente
 a:focus-visible,summary:focus-visible{outline:3px solid #478ce0;outline-offset:3px}
 
 @media(max-width:720px){header.wb-header,.workbench-page>header.wb-header{gap:0 12px;padding:10px 14px 0}.wb-header .wb-nav{order:3;flex:0 0 100%;gap:0;justify-content:space-between;margin-top:3px}.wb-header .wb-nav a{padding:12px 4px 10px;font-size:13px}.wb-account{margin-left:auto}.wb-brand small{font-size:10px}}
+.wb-archive-query{display:flex;align-items:end;flex-wrap:wrap;gap:12px}
+.wb-archive-query label{flex:1 1 11rem;min-width:0;margin:0}
+.wb-archive-query label:first-child{flex:2 1 17rem}
+.wb-archive-query input,.wb-archive-query select,.wb-archive-query button{display:block;width:100%;margin:5px 0 0;min-height:46px}
+.wb-archive-query input,.wb-archive-query select{color:var(--ink);background:white;font-weight:400}
+.wb-archive-query button{flex:0 1 7rem;font-weight:600}
+@media(max-width:550px){.wb-archive-query label,.wb-archive-query button{flex-basis:100%}}
 </style>

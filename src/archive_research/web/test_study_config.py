@@ -8,7 +8,8 @@ from django.conf import settings
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 
-from . import pilot_findings as study, workbench
+from .history import study_findings as study
+from .ui import workbench
 
 
 class StudyConfigTests(SimpleTestCase):

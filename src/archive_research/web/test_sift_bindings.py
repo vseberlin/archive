@@ -10,7 +10,7 @@ from django.test import SimpleTestCase, override_settings
 from archive_research import sift_retrieval as sift
 from archive_research.common import atomic_write
 from archive_research.contracts import encoded
-from . import sift_bindings as bindings
+from .search import sift_bindings as bindings
 
 
 class SiftBindingsTests(SimpleTestCase):
@@ -19,7 +19,7 @@ class SiftBindingsTests(SimpleTestCase):
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         (root / 'cache').mkdir()
-        settings = override_settings(PILOT_ROOT=root)
+        settings = override_settings(RUNTIME_ROOT=root)
         settings.enable()
         self.addCleanup(settings.disable)
         self.addCleanup(bindings._document.cache_clear)

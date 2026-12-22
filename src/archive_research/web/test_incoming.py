@@ -10,7 +10,7 @@ from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
-from . import incoming
+from .ui import incoming
 
 
 class IncomingTests(SimpleTestCase):
@@ -88,7 +88,7 @@ class IncomingTests(SimpleTestCase):
             report.write_text(json.dumps(dict(sheet_sha256=digest, title='A', views=[{}])))
             cfg = dict(title='A', sheet='sample/image.jpg', sheet_sha256=digest,
                        report='sample/report.json', report_sha256=sha256(report.read_bytes()).hexdigest())
-            with override_settings(PILOT_ROOT=Path(temp), PROJECT={'incoming_image': cfg}):
+            with override_settings(RUNTIME_ROOT=Path(temp), PROJECT={'incoming_image': cfg}):
                 request = self.request(revision=digest)
                 self.assertEqual(incoming.incoming_sheet(request).content, image.read_bytes())
                 self.assertEqual(incoming._load(request)['title'], 'A')

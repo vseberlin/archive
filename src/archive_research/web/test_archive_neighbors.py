@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
-from . import archive_neighbors as neighbors
+from .search import archive_neighbors as neighbors
 
 
 PHOTO = 'tfa:catalogue.objects:["photo"]'

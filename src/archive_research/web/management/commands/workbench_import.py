@@ -8,11 +8,11 @@ from archive_research.extract_import import iter_extract_rows
 from archive_research.unit_config import CORE, UNIT_FOLDERS
 from archive_research.workbench_dinov3 import PILOT_UNITS, iter_dinov3_rows
 from archive_research.workbench_dinov3_batch import BATCH_PROJECTION, BATCH_UNITS, iter_dinov3_batch_rows
-from archive_research.web.postgres_projection import encode, refresh
+from archive_research.web.ingest.postgres_projection import encode, refresh
 
 
 class Command(BaseCommand):
-    help = 'Import the pilot catalogues or refresh retained research extracts for every installed unit.'
+    help = 'Import the primary catalogues or refresh retained research extracts for every installed unit.'
     requires_system_checks = []
 
     def add_arguments(self, parser):

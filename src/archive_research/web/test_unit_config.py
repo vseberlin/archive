@@ -4,8 +4,10 @@ from unittest.mock import patch
 from django.test import RequestFactory, SimpleTestCase
 
 from archive_research import unit_config as config
-from . import archive_search, pilot, photo_leads, workbench_catalogue
-from .workbench_reviews import ReviewConflict
+from .search import archive_search
+from .research import photo_study, photo_leads
+from .ui import workbench_catalogue
+from .history.workbench_reviews import ReviewConflict
 
 
 class UnitConfigTests(SimpleTestCase):
@@ -52,8 +54,8 @@ class UnitConfigTests(SimpleTestCase):
 
     def test_no_vectors_does_not_disable_an_independent_gallery(self):
         with patch.object(archive_search,'coverage',return_value=[dict(unit='wf-sender',views=0)]), \
-                patch.object(pilot.reproduction_search,'_results',return_value=dict(hits=[],missing=['DINOv3'])) as pair:
-            _, missing = pilot._reprints('tfa:catalogue.objects:a',None)
+                patch.object(photo_study.reproduction_search,'_results',return_value=dict(hits=[],missing=['DINOv3'])) as pair:
+            _, missing = photo_study._reprints('tfa:catalogue.objects:a',None)
             pair.assert_called_once_with('tfa:catalogue.objects:a',False)
             self.assertEqual(missing, ['WF-Sender · DINOv3'])
 
@@ -64,13 +66,13 @@ class UnitConfigTests(SimpleTestCase):
         bound = dict(unit='probe',key='probe:extract.ocr:a',kind='extract.ocr',text='Test',
                      payload=dict(source=src),revision_hash='a'*64)
         with (patch.object(archive_search, 'coverage',return_value=[dict(unit='probe',views=1)]),
-              patch.object(pilot.archive_neighbors,'visual_neighbors',return_value=[vector]) as find,
-              patch.object(pilot.reproduction_search,'_results') as pair,
-              patch.object(pilot.archive_neighbors,'get_vector',return_value=vector),
+              patch.object(photo_study.archive_neighbors,'visual_neighbors',return_value=[vector]) as find,
+              patch.object(photo_study.reproduction_search,'_results') as pair,
+              patch.object(photo_study.archive_neighbors,'get_vector',return_value=vector),
               patch.object(archive_search,'image_context',return_value=[bound]),
               patch.object(archive_search,'lookup',return_value=bound),
               patch.dict(config.UNIT_FOLDERS,{'probe':'probe'})):
-            hits, missing = pilot._reprints('seed',lambda k:dict(id=k,kind='Bild',revision='test'))
+            hits, missing = photo_study._reprints('seed',lambda k:dict(id=k,kind='Bild',revision='test'))
             item, = photo_leads.annotate(hits)
             pair.assert_not_called()
             self.assertEqual(find.call_args.kwargs['unit'],'probe')
@@ -88,8 +90,8 @@ class UnitConfigTests(SimpleTestCase):
                              ('caption','Mögliche Bildunterschrift')]:
             data = dict(page=dict(key='leaf',digest='a'), payload=dict(page_key='leaf',method=method),
                         digest='b',text='Test')
-            with self.subTest(method=method), patch.object(pilot.search,'get_passage',return_value=data):
-                item = pilot.evidence('wf-sender:passage:test')
+            with self.subTest(method=method), patch.object(photo_study.search,'get_passage',return_value=data):
+                item = photo_study.evidence('wf-sender:passage:test')
                 self.assertEqual(item['caption'],name)
                 self.assertTrue(item['markable'])
 
@@ -97,10 +99,10 @@ class UnitConfigTests(SimpleTestCase):
         key = 'probe:extract.ocr:a'
         request = RequestFactory().get('/',dict(marks=key,revision='a',q='Test'))
         row = dict(key=key,unit='probe',kind='extract.ocr',revision_hash='b',payload={})
-        with patch.object(archive_search,'lookup',return_value=row), patch.object(pilot.text_evidence,'extract_marks') as mark:
+        with patch.object(archive_search,'lookup',return_value=row), patch.object(photo_study.text_evidence,'extract_marks') as mark:
             with self.assertRaises(ReviewConflict):
-                pilot._positions(request)
+                photo_study._positions(request)
             row['revision_hash'] = 'a'
             with self.assertRaises(KeyError):
-                pilot._positions(request)
+                photo_study._positions(request)
             mark.assert_not_called()

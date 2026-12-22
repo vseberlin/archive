@@ -466,7 +466,10 @@ def workbench():
            for i in sorted(docs)}
     plans={p['page']:p for p in packet['plans'] if p['page'] in used}
     data=dump(dict(books=books,sizes=sizes,plans=plans,rows=rows)).encode()
-    path=LOCAL.parent/'research-pilot'/'sample'/(PREFIX+'people.json')
+    from archive_research.config import Configuration
+    runtime = LOCAL.parent / 'runtime'
+    selected = Configuration.load(str(runtime/'project.toml'), str(runtime/'machine.toml'))
+    path = selected.runtime_root / 'sample' / (PREFIX+'people.json')
     with path.open('xb') as stream:
         stream.write(data)
     print(path,len(rows),len(books),len(plans),len(data),sha256(data).hexdigest())

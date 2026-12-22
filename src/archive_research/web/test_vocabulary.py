@@ -12,7 +12,8 @@ from django.template.loader import render_to_string
 from django.test import SimpleTestCase, override_settings
 
 from archive_research import vocabulary as source
-from . import research, vocabulary as view
+from .ui import archive_view as research
+from .search import vocabulary as view
 
 
 def tag(number, name, synonyms=(), status='+', gnd='4038825-6'):
@@ -158,5 +159,5 @@ class VocabularyTests(SimpleTestCase):
               patch.object(research.caption_review, 'configured_store', return_value=None),
               patch.object(view, 'hints') as hints):
             research._results(SimpleNamespace(GET={'wortteil': '1'}), context)
-            hits.assert_called_once_with('Messgerät', 'feb', word_part=True)
+            hits.assert_called_once_with('Messgerät', 'feb', limit=41, word_part=True)
             hints.assert_not_called()

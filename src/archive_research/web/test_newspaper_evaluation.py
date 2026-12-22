@@ -8,7 +8,7 @@ from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from django.test import RequestFactory, SimpleTestCase
 
-from .newspaper_evaluation import packet
+from .ui.newspaper_evaluation import packet
 
 
 class NewspaperPacketTests(SimpleTestCase):

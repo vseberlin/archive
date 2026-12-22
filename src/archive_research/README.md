@@ -54,7 +54,8 @@ legacy entry points. New research implementation belongs here.
   can request German OCR and a DINOv3 query for one new photo in memory.
   This exception grants no remote calls, batch processing or archive writes.
 - **Authority:** human-readable source bindings, research and review records are
-  authoritative. SQLite and search/vector indexes are rebuildable projections.
+  authoritative. The live workbench keeps accounts, sessions and authored
+  history in PostgreSQL. Case rows and search/vector indexes are rebuildable.
   Research suggestions do not select Masters, adopt catalogue metadata or
   authorize accession, publication or deletion. The retained-tools guide records
   the [archive invariants](../../tools/archive-preservation/README.md#current-rules).

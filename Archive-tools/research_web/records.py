@@ -1,4 +1,4 @@
-"""Compatibility import; implementation lives in archive_research.web.records."""
+"""Compatibility import; implementation lives in archive_research.web.history.records."""
 import sys
 from importlib import import_module
-sys.modules[__name__] = import_module('archive_research.web.records')
+sys.modules[__name__] = import_module('archive_research.web.history.records')

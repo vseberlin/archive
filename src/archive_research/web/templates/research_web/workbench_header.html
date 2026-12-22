@@ -5,9 +5,8 @@
   {% with name=request.resolver_match.url_name %}
   <nav class="wb-nav" aria-label="Hauptnavigation">
     {% if workbench_enabled %}
-      <a href="{% url 'intake' %}"{% if name == 'index' or name == 'workbench_home' or name == 'intake' or name == 'study' %} aria-current="page"{% endif %}>Fotorecherche</a>
-      <a href="{% url 'archive_research' %}"{% if name == 'archive_research' or name == 'workbench_reading' or name == 'incoming' or name == 'reproduction_panel' or name == 'reproduction_search' %} aria-current="page"{% endif %}>Archivsuche</a>
-      <a href="{% url 'workbench_catalogue' %}"{% if name == 'workbench_catalogue' or name == 'workbench_extracts' or name == 'workbench_compare' %} aria-current="page"{% endif %}>Bestand</a>
+      <a href="{% url 'archive_research' %}"{% if name != 'workbench_catalogue' and not catalogue_scope %} aria-current="page"{% endif %}>Archivsuche</a>
+      <a href="{% url 'workbench_catalogue' %}"{% if name == 'workbench_catalogue' or catalogue_scope %} aria-current="page"{% endif %}>Bestand</a>
     {% else %}
       <a href="{% url 'index' %}">Recherchefälle</a><a href="{% url 'page_search' %}">Seitensuche</a><a href="{% url 'image_leads' %}">Bildspuren</a><a href="{% url 'admin:index' %}">Verwaltung</a>
     {% endif %}

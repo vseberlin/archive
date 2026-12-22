@@ -12,12 +12,12 @@ from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.test import Client, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 
 from archive_research.common import ReviewError, atomic_write, content_revision, staged_write
 from .fixtures import create_fixture
 from .models import ResearchCase
-from .records import bound_bytes, checked_cases, export_bundle, rebuild, save_review, snapshot
+from .history.records import bound_bytes, checked_cases, export_bundle, rebuild, save_review, snapshot
 
 
 @contextmanager
@@ -47,18 +47,58 @@ def index_file_operations(path):
         yield operations
 
 
+class DatabaseSettingsTests(SimpleTestCase):
+    def test_local_review_uses_one_postgres_database_with_independent_connections(self):
+        from .settings import database_settings
+        config = dict(database='fixture', socket_directory='/run/postgresql', port=5433, django_runtime='/unused')
+        db = database_settings(dict(mode='local_review'), dict(workbench=config), Path('/unused'))
+        self.assertEqual(set(db), {'default', 'workbench'})
+        for alias in db.values():
+            self.assertEqual(alias['ENGINE'], 'django.db.backends.postgresql')
+            self.assertEqual((alias['NAME'], alias['HOST'], alias['PORT']), ('fixture', '/run/postgresql', 5433))
+        self.assertEqual(db['default']['OPTIONS']['options'], '-c search_path=workbench')
+        self.assertNotIn('options', db['workbench']['OPTIONS'])
+
+    def test_missing_workbench_cannot_reopen_sqlite_for_local_review(self):
+        from .settings import database_settings
+        with self.assertRaises(ReviewError):
+            database_settings(dict(mode='local_review'), {}, Path('/unused'))
+
+    def test_search_configuration_alone_cannot_claim_shared_django_tables(self):
+        from .settings import database_settings
+        config = dict(database='fixture', socket_directory='/run/postgresql', port=5433)
+        for db in (config, dict(config, django_runtime='/original')):
+            with self.assertRaises(ReviewError):
+                database_settings(dict(mode='local_review'), dict(workbench=db), Path('/copy'))
+
+    def test_synthetic_database_cannot_reuse_live_configuration_or_history(self):
+        from .settings import database_settings
+        project = dict(mode='synthetic')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = database_settings(project, {}, root)
+            self.assertEqual(set(db), {'default'})
+            self.assertEqual(db['default']['ENGINE'], 'django.db.backends.sqlite3')
+            with self.assertRaises(ReviewError):
+                database_settings(project, {'workbench': {}}, root)
+            (root / 'records').mkdir()
+            (root / 'records/authored-history.json').touch()
+            with self.assertRaises(ReviewError):
+                database_settings(project, {}, root)
+
+
 class PilotTests(TestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.temp = tempfile.TemporaryDirectory(dir=settings.PILOT_ROOT / 'cache', prefix='tests-')
+        cls.temp = tempfile.TemporaryDirectory(dir=settings.RUNTIME_ROOT / 'cache', prefix='tests-')
         cls.root = Path(cls.temp.name)
         for name in ['sample', 'records', 'cache', 'exports']:
             (cls.root / name).mkdir()
         create_fixture(cls.root)
         cls.original_evidence = (cls.root / 'records/evidence.json').read_bytes()
         cls.original_assertions = (cls.root / 'records/assertions.jsonl').read_bytes()
-        cls.override = override_settings(PILOT_ROOT=cls.root, ALLOWED_HOSTS=['testserver', '127.0.0.1'],
+        cls.override = override_settings(RUNTIME_ROOT=cls.root, ALLOWED_HOSTS=['testserver', '127.0.0.1'],
                                          PROJECT={'mode': 'synthetic'})
         cls.override.enable()
 
@@ -83,7 +123,7 @@ class PilotTests(TestCase):
             self.assertEqual(anon.get(url).status_code, 302)
 
     def test_prepared_table_reading_escapes_cells_and_withholds_stale_or_invalid_data(self):
-        from .processing import binding, ocr_status
+        from .ingest.processing import binding, ocr_status
         view = snapshot()[0]['cases'][0]['views'][0]
         path = self.root / 'cache' / f"{view['key']}-ocr.json"
         result = {'binding': binding(view), 'status': 'ready', 'text': '', 'note': '',
@@ -104,7 +144,7 @@ class PilotTests(TestCase):
         self.assertEqual((self.root / 'records/assertions.jsonl').read_bytes(), self.original_assertions)
 
     def test_handwriting_alternative_is_escaped_and_does_not_change_review(self):
-        from .processing import binding
+        from .ingest.processing import binding
         view = snapshot()[0]['cases'][0]['views'][0]
         result = {'binding': binding(view), 'status': 'ready', 'text': 'First reading',
                   'note': 'Selected handwritten lines only.', 'blocks': [
@@ -119,7 +159,7 @@ class PilotTests(TestCase):
 
     def test_search_highlights_caption_and_escapes_source_markup(self):
         from collections import Counter
-        from archive_research.search_projection import base_entry, seal, tokens, FORMAT
+        from archive_research.legacy_projection import base_entry, seal, tokens, FORMAT
         text = 'Page opening. ' * 100 + '<script>alert(1)</script> Pumpstraße im Werk.'
         entry = base_entry('a'*64, 'extraction', {'unit': 'synthetic', 'object_id': 'page'}, {}, {'text': text}, {})
         counts = Counter(tokens(' '.join(entry['fields'].values())))
@@ -128,7 +168,7 @@ class PilotTests(TestCase):
                            'postings': {word: [[0, count]] for word, count in counts.items()},
                            'coverage': {}, 'unavailable': [], 'refreshed_at': 'synthetic'})
         with override_settings(PROJECT={'mode': 'synthetic', 'research_index': 'synthetic.json'}), \
-             patch('archive_research.web.extraction.base_search_projection', return_value=(None, projection)):
+             patch('archive_research.web.research.extraction.base_search_projection', return_value=(None, projection)):
             response = self.client.get('/research/', {'q': 'Pumpstrasse'})
         self.assertContains(response, '<mark>Pumpstraße</mark>', html=True)
         self.assertContains(response, '&lt;script&gt;alert(1)&lt;/script&gt;')
@@ -163,7 +203,7 @@ class PilotTests(TestCase):
                 'uncertainty': 'Tentative; documentary context alone is insufficient.', 'citation_keys': [first]}
 
     def test_documentary_people_filters_text_and_does_not_assign_names(self):
-        from .people import candidates
+        from .research.people import candidates
         self.prepare_people_case()
         case = snapshot()[0]['cases'][-1]
         self.assertEqual([p['key'] for p in candidates(case, 'workshop 1967 assembly')], ['ada'])
@@ -178,7 +218,7 @@ class PilotTests(TestCase):
         self.assertContains(self.client.get('/cases/people/people/?q=unknown'), 'does not establish that the person was absent')
 
     def test_person_attribution_add_correct_and_leave_unresolved_preserves_history(self):
-        from .people import save_attribution
+        from .research.people import save_attribution
         data = self.prepare_people_case()
         before = (self.root/'records/assertions.jsonl').read_bytes()
         save_attribution('people', data, 'operator')
@@ -205,7 +245,7 @@ class PilotTests(TestCase):
             save_review(record['key'], {**latest, 'revision': snapshot()[3]}, 'operator', case_key='people')
 
     def test_person_attribution_rejects_unknown_fields_and_changed_sources_without_writes(self):
-        from .people import save_attribution
+        from .research.people import save_attribution
         data = self.prepare_people_case()
         before = (self.root/'records/assertions.jsonl').read_bytes()
         for changes in [{'candidate_key': 'invented-unknown'}, {'candidate_key': ''}, {'position': ''},
@@ -213,12 +253,12 @@ class PilotTests(TestCase):
                         {'target_view_key': 'unknown'}]:
             with self.subTest(changes=changes), self.assertRaises(ReviewError):
                 save_attribution('people', {**data, **changes}, 'operator')
-        with patch('archive_research.web.records.check_sources', side_effect=ReviewError('Source changed')):
+        with patch('archive_research.web.history.records.check_sources', side_effect=ReviewError('Source changed')):
             self.assertEqual(self.client.post('/cases/people/people/', data).status_code, 409)
         self.assertEqual(before, (self.root/'records/assertions.jsonl').read_bytes())
 
     def test_person_attribution_access_and_stale_draft(self):
-        from .people import save_attribution
+        from .research.people import save_attribution
         data = self.prepare_people_case()
         url = '/cases/people/people/'
         self.assertEqual(Client().get(url).status_code, 302)
@@ -237,7 +277,7 @@ class PilotTests(TestCase):
     def test_person_attribution_projection_failure_is_saved_once(self):
         data = self.prepare_people_case()
         before = len(snapshot()[1])
-        with patch('archive_research.web.records._project', side_effect=RuntimeError('test failure')):
+        with patch('archive_research.web.history.records._project', side_effect=RuntimeError('test failure')):
             response = self.client.post('/cases/people/people/', data)
         self.assertContains(response, 'Do not submit again', status_code=503)
         self.assertEqual(len(snapshot()[1]), before+1)
@@ -246,7 +286,7 @@ class PilotTests(TestCase):
         self.assertEqual(len(snapshot()[1]), before+1)
 
     def test_person_attribution_read_only_and_candidate_citation_validation(self):
-        from .people import save_attribution
+        from .research.people import save_attribution
         data = self.prepare_people_case()
         evidence = snapshot()[0]
         evidence['cases'][-1]['read_only'] = True
@@ -377,7 +417,7 @@ class PilotTests(TestCase):
 
     def test_finding_inspection_rejects_unrelated_or_uncited_sources(self):
         from copy import deepcopy
-        from .records import validate_records
+        from .history.records import validate_records
         self.prepare_finding_views()
         evidence = snapshot()[0]
         history = (self.root/'records/assertions.jsonl').read_bytes()
@@ -391,7 +431,7 @@ class PilotTests(TestCase):
                     validate_records(json.dumps(changed).encode(), history)
 
     def test_fixed_question_rejects_arbitrary_report_page(self):
-        from .records import validate_records
+        from .history.records import validate_records
         self.prepare_finding_views()
         evidence = snapshot()[0]
         evidence['cases'][-1]['finding_views']['context']['evidence_pages'] = ['patent-passage']
@@ -572,7 +612,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         response = self.client.post('/cases/people/review/pair-b/', {**data, 'reason': 'My stale comparison note'})
         self.assertContains(response, 'My stale comparison note', status_code=409)
         self.assertContains(response, 'This submission was not saved', status_code=409)
-        with patch('archive_research.web.records.check_sources', side_effect=ReviewError('Source changed')):
+        with patch('archive_research.web.history.records.check_sources', side_effect=ReviewError('Source changed')):
             response = self.client.post('/cases/people/review/pair-b/', {**data, 'revision': snapshot()[3]})
             self.assertEqual(response.status_code, 409)
         self.assertEqual(before, (self.root/'records/assertions.jsonl').read_bytes())
@@ -635,7 +675,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
 
     def test_overview_rejects_unbound_sources_and_counts_without_provenance(self):
         from copy import deepcopy
-        from .records import validate_records
+        from .history.records import validate_records
         self.prepare_documentary_overview()
         evidence = snapshot()[0]
         history = (self.root/'records/assertions.jsonl').read_bytes()
@@ -691,7 +731,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         from dataclasses import asdict
         import hashlib
         from archive_research import Roots, Source
-        from archive_research.search_projection import build_projection
+        from archive_research.legacy_projection import build_projection
         from archive_research.sources import VOLUME
 
         history = self.root / 'records/assertions.jsonl'
@@ -711,12 +751,12 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         return path, settings_override
 
     def assert_save_controls_defer_index(self, form_url, post_url, controls):
-        from .projection_cache import _SETTLE_NS
+        from .research.projection_cache import _SETTLE_NS
 
         path, config = self.prepare_findings_index()
         # Advance only the projection clock past the stable-file admission window.
         settled = path.stat().st_ctime_ns + _SETTLE_NS
-        with config, patch('archive_research.web.projection_cache.time_ns', return_value=settled), \
+        with config, patch('archive_research.web.research.projection_cache.time_ns', return_value=settled), \
                 index_file_operations(path) as operations:
             self.assertEqual(self.client.get('/cases/photo/').status_code, 200)
             self.assertEqual(operations, ['open'], 'The warmup must open the configured index')
@@ -739,7 +779,11 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
                     self.assertEqual(self.client.post(post_url, payload).status_code, 409)
                     self.assertEqual(operations, [], 'Stale replay opened or replaced the index')
                     self.assertEqual(snapshot()[1], saved)
-            self.assertEqual(self.client.get('/research/').status_code, 200)
+            empty = self.client.get('/research/')
+            if settings.PROJECT['mode'] == 'local_review':
+                self.assertRedirects(empty, '/recherche/', fetch_redirect_response=False)
+            else:
+                self.assertEqual(empty.status_code, 200)
             self.assertEqual(operations, [], 'Empty search opened or replaced the index')
 
     def test_case_review_controls_and_redirects_defer_index(self):
@@ -853,7 +897,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             self.assertEqual(self.client.post('/cases/people/review/context/', data).status_code, 302)
             revision = snapshot()[3]
             original_history = (self.root / 'records/assertions.jsonl').read_bytes()
-            with patch('archive_research.web.feedback.staged_write', side_effect=OSError('index unavailable')):
+            with patch('archive_research.web.history.feedback.staged_write', side_effect=OSError('index unavailable')):
                 response = self.client.get('/research/?q=example')
                 self.assertContains(response, 'Could not refresh saved findings', status_code=409)
                 self.assertContains(response, 'Rebuild browsing', status_code=409)
@@ -867,7 +911,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
 
     def test_missing_and_invalid_search_bases_require_restore(self):
         path, config = self.prepare_findings_index()
-        with config, patch('archive_research.web.feedback.staged_write') as publish:
+        with config, patch('archive_research.web.history.feedback.staged_write') as publish:
             for invalid in (None, b'{"invalid":true}'):
                 with self.subTest(invalid=invalid):
                     if invalid is None:
@@ -881,17 +925,17 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             publish.assert_not_called()
 
     def test_changed_search_base_offers_retry_instead_of_restore(self):
-        from .projection_cache import ProjectionChanged
+        from .research.projection_cache import ProjectionChanged
 
         with override_settings(PROJECT={'mode': 'synthetic', 'research_index': 'index.json'}), \
-                patch('archive_research.web.extraction.base_search_projection',
+                patch('archive_research.web.research.extraction.base_search_projection',
                       side_effect=ProjectionChanged('Search projection changed while reading. Run the search again.')):
             response = self.client.get('/research/?q=example')
             self.assertContains(response, 'Run the search again', status_code=409)
             self.assertNotContains(response, 'Restore or regenerate', status_code=409)
 
     def test_unavailable_selected_findings_are_retried_at_the_same_history_stamp(self):
-        from archive_research.search_projection import seal
+        from archive_research.legacy_projection import seal
 
         self.prepare_comparison_case()
         path, config = self.prepare_findings_index()
@@ -923,7 +967,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         self.assertEqual(path.read_bytes(), original)
 
     def test_local_attribution_search_link_keeps_its_revision_through_redirect(self):
-        from .people import save_attribution
+        from .research.people import save_attribution
 
         data = self.prepare_people_case()
         _, config = self.prepare_findings_index()
@@ -989,7 +1033,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         from concurrent.futures import ThreadPoolExecutor
         from contextlib import contextmanager
         from threading import Event, current_thread
-        from . import feedback, records
+        from .history import feedback, records
 
         data = self.prepare_comparison_case()
         path, config = self.prepare_findings_index()
@@ -1140,7 +1184,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         self.assertIs(original['metadata_adopted'], False)
 
     def test_snapshot_revision_uses_captured_bytes(self):
-        from . import records
+        from .history import records
         original_read = records.read_bytes
         captured = []
         def read(path):
@@ -1237,7 +1281,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         self.assertEqual(self.client.get('/export/').status_code, 200)
 
     def test_workspace_has_inline_form_and_bound_text_without_record_writes(self):
-        from .processing import binding
+        from .ingest.processing import binding
         view = snapshot()[0]['cases'][0]['views'][1]
         path = self.root / 'cache' / (view['key'] + '-ocr.json')
         atomic_write(path, json.dumps({'binding': binding(view), 'status': 'ready',
@@ -1257,9 +1301,9 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         self.assertContains(response, 'No transcription is available for this view.')
 
     def test_workspace_existing_catalogue_is_bound_escaped_and_separate_from_findings(self):
-        from archive_research.search_projection import base_entry
-        from .workspace import catalogue_context
-        from archive_research.search_projection import catalogue_lookup
+        from archive_research.legacy_projection import base_entry
+        from .research.workspace import catalogue_context
+        from archive_research.legacy_projection import catalogue_lookup
         views = snapshot()[0]['cases'][0]['views']
         entries = []
         for i, view in enumerate(views[:2]):
@@ -1272,8 +1316,8 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         projection = {'entries': entries}
         lookup = catalogue_lookup(projection)
         self.assertFalse(catalogue_context({'source': {'root': 'wrong-root', 'path': views[0]['source']['path']}}, lookup)['available'])
-        with patch('archive_research.web.workspace.text_projection', return_value=projection), \
-             patch('archive_research.web.workspace.ocr_status', return_value={'status': 'not_generated'}):
+        with patch('archive_research.web.research.workspace.text_projection', return_value=projection), \
+             patch('archive_research.web.research.workspace.ocr_status', return_value={'status': 'not_generated'}):
             response = self.client.get('/cases/photo/')
         self.assertContains(response, 'Existing catalogue')
         self.assertContains(response, '&lt;script&gt;catalogue only&lt;/script&gt;')
@@ -1288,15 +1332,15 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         self.assertEqual(displayed[1]['catalogue']['dates'], ['1956'])
         self.assertEqual((self.root / 'records/assertions.jsonl').read_bytes(), self.original_assertions)
         self.assertEqual((self.root / 'records/evidence.json').read_bytes(), self.original_evidence)
-        with patch('archive_research.web.workspace.text_projection', return_value=projection), \
-             patch('archive_research.web.workspace.check_binding', side_effect=ReviewError('Offline source')):
+        with patch('archive_research.web.research.workspace.text_projection', return_value=projection), \
+             patch('archive_research.web.research.workspace.check_binding', side_effect=ReviewError('Offline source')):
             response = self.client.get('/cases/photo/')
         self.assertFalse(response.context['views'][0]['available'])
         self.assertTrue(response.context['views'][0]['catalogue']['available'])
 
     def test_catalogue_context_retains_conflicting_and_historical_descriptions(self):
-        from archive_research.search_projection import base_entry, catalogue_lookup
-        from .workspace import catalogue_context
+        from archive_research.legacy_projection import base_entry, catalogue_lookup
+        from .research.workspace import catalogue_context
         entries = [base_entry('catalogue:'+str(i), 'catalogue', {'unit': 'invented', 'object_id': 'same'}, {},
                    {'description': description, 'historical_description': 'Earlier bear caption', 'inventory': 'INV-1'},
                    {'catalogue': {'root': 'archive'}, 'catalogue_label': 'Invented catalogue',
@@ -1313,7 +1357,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
     def test_confirm_only_prepares_viewer_on_error(self):
         url = '/cases/photo/review/photo-type/'
         data = {**self.review_data(), 'workspace': '1', 'advance': '1'}
-        with patch('archive_research.web.workspace.text_projection', return_value=None) as project:
+        with patch('archive_research.web.research.workspace.text_projection', return_value=None) as project:
             self.assertEqual(self.client.post(url, data).status_code, 302)
             project.assert_not_called()
             committed = (self.root / 'records/assertions.jsonl').read_bytes()
@@ -1331,14 +1375,14 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         stale = self.client.post(url, data)
         self.assertEqual(stale.status_code, 409)
         self.assertNotContains(stale, 'data-confirmed-draft="' + token + '"', status_code=409)
-        with patch('archive_research.web.records._project', side_effect=RuntimeError('unavailable')):
-            with self.assertLogs('archive_research.web.records', level='ERROR'):
+        with patch('archive_research.web.history.records._project', side_effect=RuntimeError('unavailable')):
+            with self.assertLogs('archive_research.web.history.records', level='ERROR'):
                 saved = self.client.post(url, {**data, 'revision': snapshot()[3]})
         self.assertContains(saved, 'data-confirmed-draft="' + token + '"', status_code=503)
 
     def test_unknown_save_outcome_does_not_invite_a_retry(self):
-        from .records import SaveOutcomeUnknown
-        with patch('archive_research.web.views.save_review', side_effect=SaveOutcomeUnknown('confirmation unavailable')):
+        from .history.records import SaveOutcomeUnknown
+        with patch('archive_research.web.ui.views.save_review', side_effect=SaveOutcomeUnknown('confirmation unavailable')):
             response = self.client.post('/cases/photo/review/photo-type/', self.review_data())
         self.assertContains(response, 'Save outcome unknown', status_code=503)
         self.assertNotContains(response, 'This submission was not saved', status_code=503)
@@ -1386,8 +1430,8 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         self.assertTrue(response.context['queue'][0]['outside_filter'])
 
     def test_workspace_projection_failure_reports_saved_without_advancing(self):
-        with patch('archive_research.web.records._project', side_effect=RuntimeError('test projection failure')):
-            with self.assertLogs('archive_research.web.records', level='ERROR'):
+        with patch('archive_research.web.history.records._project', side_effect=RuntimeError('test projection failure')):
+            with self.assertLogs('archive_research.web.history.records', level='ERROR'):
                 response = self.client.post('/cases/photo/review/photo-type/', {
                     **self.review_data(), 'workspace': '1', 'advance': '1', 'reason': ''})
         self.assertContains(response, 'Review saved; browsing needs rebuilding', status_code=503)
@@ -1395,14 +1439,14 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         self.assertEqual(snapshot()[1][-1]['reason'], '')
 
     def test_workspace_indexed_text_requires_exact_page_source_binding(self):
-        from .workspace import prepared_text
+        from .research.workspace import prepared_text
         view = snapshot()[0]['cases'][0]['views'][1]
         source = {**view['source'], 'root': 'sample'}
         entry = {'kind': 'extraction', 'extractor': 'pdf-text', 'key': 'a'*64, 'availability': 'available',
                  'evidence': {'page': {'kind': 'pdf', 'index': view['page_sequence'], 'source': source}, 'region': None},
                  'fields': {'text': 'Bound native text', 'positioned_lines': 'Bound native text'}}
         projection = {'entries': [entry], 'projection_sha256': 'b'*64}
-        with patch('archive_research.web.workspace.ocr_status', return_value={'status': 'not_generated'}):
+        with patch('archive_research.web.research.workspace.ocr_status', return_value={'status': 'not_generated'}):
             self.assertEqual(prepared_text(view, projection)['text'], 'Bound native text')
             self.assertEqual(prepared_text(view, projection)['label'], 'Extracted PDF text')
             entry['evidence']['page']['index'] += 1
@@ -1412,13 +1456,13 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             self.assertEqual(prepared_text(view, projection)['status'], 'not_generated')
 
     def test_workspace_tiff_text_does_not_borrow_another_frame(self):
-        from .workspace import prepared_text
+        from .research.workspace import prepared_text
         view = snapshot()[0]['cases'][0]['views'][0]
         entry = {'kind': 'extraction', 'extractor': 'ocr', 'key': 'a'*64, 'availability': 'available',
                  'evidence': {'page': {'kind': 'tiff', 'index': 0, 'source': {**view['source'], 'root': 'sample'}}, 'region': None},
                  'fields': {'text': 'Newspaper caption'}}
         projection = {'entries': [entry], 'projection_sha256': 'b'*64}
-        with patch('archive_research.web.workspace.ocr_status', return_value={'status': 'not_generated'}):
+        with patch('archive_research.web.research.workspace.ocr_status', return_value={'status': 'not_generated'}):
             self.assertEqual(prepared_text(view, projection)['text'], 'Newspaper caption')
             entry['evidence']['page']['index'] = 1
             self.assertEqual(prepared_text(view, projection)['status'], 'not_generated')
@@ -1427,14 +1471,14 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             self.assertEqual(prepared_text(view, projection)['status'], 'not_generated')
 
     def test_workspace_assembled_text_keeps_blocks_and_manual_cache_priority(self):
-        from .workspace import prepared_text
+        from .research.workspace import prepared_text
         view=snapshot()[0]['cases'][0]['views'][1]
         entry={'kind':'extraction','extractor':'document-text','key':'a'*64,'availability':'available',
                'evidence':{'page':{'kind':'pdf','index':view['page_sequence'],
                                   'source':{**view['source'],'root':'sample'}},'region':None},
                'fields':{'text':'Title\n\nBody','positioned_lines':'Title\n\nBody'}}
         projection={'entries':[entry],'projection_sha256':'b'*64}
-        with patch('archive_research.web.workspace.ocr_status',return_value={'status':'not_generated'}):
+        with patch('archive_research.web.research.workspace.ocr_status',return_value={'status':'not_generated'}):
             text=prepared_text(view,projection)
             self.assertEqual(text['label'],'Layout-guided OCR')
             self.assertEqual(text['text'],'Title\n\nBody')
@@ -1445,7 +1489,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             self.assertAlmostEqual(block['display_region']['x'],70)
             self.assertAlmostEqual(block['display_region']['y'],10)
             self.assertEqual(prepared_text({**rotated,'preview_crop':True},projection)['status'],'not_generated')
-            with patch('archive_research.web.workspace.text_projection',return_value=projection):
+            with patch('archive_research.web.research.workspace.text_projection',return_value=projection):
                 response=self.client.get('/cases/photo/')
             self.assertContains(response,'data-show-text-region')
             self.assertContains(response,'data-reading-view="1"')
@@ -1453,11 +1497,11 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             self.assertContains(response,'data-reading-side="anchor"')
             self.assertContains(response,'data-reading-side="evidence"')
         saved={'status':'ready','text':'Existing operator-side OCR cache'}
-        with patch('archive_research.web.workspace.ocr_status',return_value=saved):
+        with patch('archive_research.web.research.workspace.ocr_status',return_value=saved):
             self.assertEqual(prepared_text(view,projection),saved)
 
     def test_reused_page_uses_selected_blocks_over_older_index_derived_cache(self):
-        from .workspace import prepared_text
+        from .research.workspace import prepared_text
         view=snapshot()[0]['cases'][0]['views'][1]
         evidence={'page':{'kind':'pdf','index':view['page_sequence'],
                          'source':{**view['source'],'root':'sample'}},'region':None}
@@ -1469,14 +1513,14 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
                   'fields':{'text':'Separated caption'}}
         projection={'entries':[old,selected],'projection_sha256':'c'*64}
         cache={'status':'ready','text':'Interleaved old columns','extraction_key':old['key']}
-        with patch('archive_research.web.workspace.ocr_status',return_value=cache):
+        with patch('archive_research.web.research.workspace.ocr_status',return_value=cache):
             shown=prepared_text(view,projection)
             self.assertEqual(shown['text'],'Separated caption')
             self.assertEqual(len(shown['blocks']),1)
             self.assertEqual(prepared_text(view,None),cache)
             self.assertEqual(prepared_text({**view,'preview_crop':True},projection)['status'],'unavailable')
             self.assertEqual(prepared_text(view,{**projection,'entries':[]}),cache)
-        with patch('archive_research.web.workspace.ocr_status',return_value={'status':'not_generated'}):
+        with patch('archive_research.web.research.workspace.ocr_status',return_value={'status':'not_generated'}):
             self.assertEqual(prepared_text({**view,'key':'another-case-same-page'},projection),shown)
 
     def test_write_permissions_methods_and_csrf(self):
@@ -1502,8 +1546,8 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
 
     def test_saved_but_stale_recovery_never_repeats_review(self):
         data = self.review_data()
-        with patch('archive_research.web.records._project', side_effect=RuntimeError('injected projection failure')):
-            with self.assertLogs('archive_research.web.records', level='ERROR'):
+        with patch('archive_research.web.history.records._project', side_effect=RuntimeError('injected projection failure')):
+            with self.assertLogs('archive_research.web.history.records', level='ERROR'):
                 response = self.client.post('/cases/photo/review/photo-type/', data)
         self.assertContains(response, 'Review saved; browsing needs rebuilding', status_code=503)
         saved = (self.root / 'records/assertions.jsonl').read_bytes()
@@ -1520,7 +1564,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
 
     def test_authority_write_failure_leaves_history_and_projection_unchanged(self):
         previous = ResearchCase.objects.get().payload
-        with patch('archive_research.web.records.atomic_write', side_effect=OSError('injected write failure')):
+        with patch('archive_research.web.history.records.atomic_write', side_effect=OSError('injected write failure')):
             response = self.client.post('/cases/photo/review/photo-type/', self.review_data())
         self.assertContains(response, 'This submission was not saved', status_code=409)
         self.assertEqual((self.root / 'records/assertions.jsonl').read_bytes(), self.original_assertions)
@@ -1530,8 +1574,8 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         def replaced_then_failed(path, data):
             atomic_write(path, data)
             raise OSError('injected directory sync failure')
-        with patch('archive_research.web.records.atomic_write', side_effect=replaced_then_failed):
-            with self.assertLogs('archive_research.web.records', level='ERROR'):
+        with patch('archive_research.web.history.records.atomic_write', side_effect=replaced_then_failed):
+            with self.assertLogs('archive_research.web.history.records', level='ERROR'):
                 result = save_review('photo-type', self.review_data(), 'operator')
         self.assertFalse(result['indexed'])
         self.assertEqual(len(snapshot()[1]), 8)
@@ -1539,7 +1583,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         self.assertEqual(len(checked_cases()[0].payload['history']), 8)
 
     def test_rebuild_and_save_hold_lock_through_projection(self):
-        from . import records
+        from .history import records
         project = records._project
         def check_lock(captured):
             result = subprocess.run([sys.executable, '-c',
@@ -1647,7 +1691,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             self.assertEqual(self.client.get('/sources/photo/report-figure/').status_code, 409)
         record.payload['views'][1]['source'] = original
         record.save()
-        with patch('archive_research.web.views.bound_bytes', return_value=b'<html>unsupported</html>'):
+        with patch('archive_research.web.ui.views.bound_bytes', return_value=b'<html>unsupported</html>'):
             self.assertEqual(self.client.get('/sources/photo/report-figure/').status_code, 409)
 
     def test_empty_and_nonorthogonal_regions_remain_unsupported(self):
@@ -1661,7 +1705,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
 
     def test_rotated_region_mapping_and_actual_pdf_render_dimensions(self):
         from .fixtures import pdf_bytes
-        from .records import display_region
+        from .history.records import display_region
         expected = {0: (10, 20, 70, 50), 90: (30, 10, 50, 70),
                     180: (20, 30, 70, 50), 270: (20, 20, 50, 70)}
         for rotation, region in expected.items():
@@ -1677,7 +1721,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             self.assertEqual((width, height), (500, 600) if rotation in (90, 270) else (600, 500))
 
     def test_ocr_absence_failure_and_regeneration_preserve_citations_and_reviews(self):
-        from .processing import generate_ocr, ocr_status
+        from .ingest.processing import generate_ocr, ocr_status
         save_review('photo-type', self.review_data(), 'operator')
         before = export_bundle()
         view = snapshot()[0]['cases'][0]['views'][1]
@@ -1686,7 +1730,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             self.assertEqual(generate_ocr('report-figure'), 'unavailable')
         self.assertContains(self.client.get('/cases/photo/citations/report-figure/'), 'OCR processor is unavailable')
         for text in ['First synthetic OCR text', 'Regenerated synthetic OCR text']:
-            with patch('archive_research.web.processing.subprocess.run', return_value=subprocess.CompletedProcess([], 0, stdout=text)):
+            with patch('archive_research.web.ingest.processing.subprocess.run', return_value=subprocess.CompletedProcess([], 0, stdout=text)):
                 self.assertEqual(generate_ocr('report-figure'), 'ready')
             response = self.client.get('/cases/photo/citations/report-figure/', {'revision': snapshot()[3]})
             self.assertContains(response, text)
@@ -1808,7 +1852,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
 
     @override_settings(PROJECT={'mode': 'local_review'})
     def test_assessment_navigation_preserves_parked_cases_and_orders_evaluations_last(self):
-        from archive_research.search_projection import FORMAT, base_entry, entry_postings, seal
+        from archive_research.legacy_projection import FORMAT, base_entry, entry_postings, seal
 
         self.add_local_case()
         evidence, history, current, _ = snapshot()
@@ -1860,8 +1904,13 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
         projection = seal({'format': FORMAT, 'metadata_adopted': False, 'entries': entries,
                            'postings': entry_postings(entries), 'coverage': {},
                            'unavailable': [], 'refreshed_at': 'synthetic'})
+        # Local workbenches never consult the pilot index, even with no database alias.
         with override_settings(PROJECT={'mode': 'local_review', 'research_index': 'fixture.json'}), \
-             patch('archive_research.web.extraction.base_search_projection', return_value=(None, projection)):
+             patch('archive_research.web.research.extraction.base_search_projection', side_effect=AssertionError):
+            self.assertRedirects(self.client.get('/research/?q=evidence&revision=expired'),
+                                 '/recherche/?q=evidence', fetch_redirect_response=False)
+        with override_settings(PROJECT={'mode': 'synthetic', 'research_index': 'fixture.json'}), \
+             patch('archive_research.web.research.extraction.base_search_projection', return_value=(None, projection)):
             response = self.client.get('/research/?q=evidence')
         self.assertContains(response, '3 matches')
         self.assertContains(response, 'This finding belongs to a separate history.', count=2)
@@ -1911,7 +1960,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
             self.assertEqual(self.client.get('/cases/').status_code, 409)
 
     def test_external_root_binding_requires_exact_mapping_and_guard(self):
-        from .records import check_binding
+        from .history.records import check_binding
         binding = {'root': 'elements', 'path': 'never-read.pdf', 'size_bytes': 1, 'mtime_ns': 1}
         with override_settings(PROJECT={'mode': 'synthetic'}):
             with self.assertRaises(ReviewError):
@@ -1985,7 +2034,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
 
     @override_settings(PROJECT={'mode': 'local_review'})
     def test_physical_reference_invalid_values_do_not_write(self):
-        from .records import save_physical_object
+        from .history.records import save_physical_object
         self.add_local_case()
         path = self.root / 'records/assertions.jsonl'
         original = path.read_bytes()
@@ -2021,8 +2070,8 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
     @override_settings(PROJECT={'mode': 'local_review'})
     def test_physical_reference_projection_recovery_does_not_repeat_save(self):
         self.add_local_case()
-        with patch('archive_research.web.records._project', side_effect=RuntimeError('forced projection failure')):
-            with self.assertLogs('archive_research.web.records', level='ERROR'):
+        with patch('archive_research.web.history.records._project', side_effect=RuntimeError('forced projection failure')):
+            with self.assertLogs('archive_research.web.history.records', level='ERROR'):
                 response = self.client.post('/cases/P01/physical-object/', self.physical_data())
         self.assertContains(response, 'Your physical-object change is saved', status_code=503)
         path = self.root / 'records/assertions.jsonl'
@@ -2059,7 +2108,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
 
     @override_settings(PROJECT={'mode': 'local_review'})
     def test_sample_additions_preserve_review_history_and_refuse_replay(self):
-        from .load_selection import apply_additions
+        from .ingest.load_selection import apply_additions
         self.prepare_test_addition()
         before = (self.root / 'records/assertions.jsonl').read_bytes()
         existing = snapshot()[0]['cases']
@@ -2077,7 +2126,7 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
 
     @override_settings(PROJECT={'mode': 'local_review'})
     def test_invalid_sample_citations_write_neither_authority_file(self):
-        from .load_selection import apply_additions
+        from .ingest.load_selection import apply_additions
         path, packet = self.prepare_test_addition()
         packet['cases'][0]['prepared_assertions'][0]['citation_keys'] = ['unknown-source']
         path.write_text(json.dumps(packet))
@@ -2088,9 +2137,9 @@ assert.deepEqual(reading.map(p => p.hidden), [false,true,true,true]);
 
     @override_settings(PROJECT={'mode': 'local_review'})
     def test_sample_preparation_refuses_existing_preview_keys_before_rendering(self):
-        from .load_selection import prepare
+        from .ingest.load_selection import prepare
         _, packet = self.prepare_test_addition()
-        with patch('archive_research.web.load_selection.subprocess.run') as render:
+        with patch('archive_research.web.ingest.load_selection.subprocess.run') as render:
             with self.assertRaisesRegex(ReviewError, 'overwrite existing previews'):
                 prepare({'cases': packet['cases']}, additions=True)
             render.assert_not_called()

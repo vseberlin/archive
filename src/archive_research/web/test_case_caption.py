@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 from django.template.loader import render_to_string
 from django.test import SimpleTestCase
 
-from . import case_caption
+from .research import case_caption
 
 
 CAPTION = case_caption.Caption(
@@ -30,7 +30,7 @@ def install_bindings(test, **sections):
     path = root / 'case-bindings.json'
     path.touch(mode=0o600)
     path.write_text(json.dumps({'version': 1, **sections}))
-    test.enterContext(test.settings(PILOT_ROOT=root))
+    test.enterContext(test.settings(RUNTIME_ROOT=root))
     return path
 
 

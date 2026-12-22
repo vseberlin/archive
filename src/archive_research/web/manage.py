@@ -23,7 +23,7 @@ def main(argv=None):
         from .bootstrap import main as bootstrap
         return bootstrap([args.action, *rest])
     if args.action == 'selection':
-        from .load_selection import main as selection
+        from .ingest.load_selection import main as selection
         return selection(rest)
     command = (['runserver', '127.0.0.1:8785', '--noreload'] if args.action == 'serve'
                else rest if args.action == 'manage' else [args.action, *rest])
@@ -32,7 +32,7 @@ def main(argv=None):
     require(command, 'Select a Django management command')
     if command[0] == 'runserver':
         require(command[1:] == ['127.0.0.1:8785', '--noreload'],
-                'Pilot launch requires runserver 127.0.0.1:8785 --noreload')
+                'Workbench launch requires runserver 127.0.0.1:8785 --noreload')
     if command[0] == 'test' and (len(command) == 1 or command[1].startswith('-')):
         command.insert(1, 'archive_research.web')
     from django.core.management import execute_from_command_line

@@ -1,6 +1,6 @@
 {% extends 'research_web/base.html' %}
 {% block language %}de{% endblock %}
-{% block title %}Fotorecherche{% endblock %}
+{% block title %}Archivsuche · Werkbank{% endblock %}
 {% block body_class %}workbench-page{% endblock %}
 {% block extra_head %}
 <style>
@@ -13,10 +13,7 @@
 .prepare .welcome .card{min-width:0;margin:0;padding:20px}
 .prepare .welcome h2{font-size:18px}
 .prepare .welcome form{margin:0}
-.prepare .lookup{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 0}
-.prepare .lookup input{min-width:0;flex:1 1 200px;margin:0}
 .prepare .pick{display:flex;align-items:center;gap:12px;padding:12px 0;text-decoration:none;border-top:1px solid var(--line);line-height:1.35}
-.prepare .pick img{width:84px;height:68px;object-fit:contain;flex:none;background:#f2f3f1;border-radius:5px}
 .prepare .pick span{flex:1;min-width:0}
 .prepare .pick b,.prepare .pick small{display:block}
 .prepare .pick:hover b,.prepare .pick:focus-visible b{text-decoration:underline}
@@ -50,8 +47,8 @@
 {% endblock %}
 {% block content %}
 <div class="prepare">
-  <h1>Fotorecherche</h1>
-  <noscript>Für Bildvergleich und lokale Suche bitte JavaScript einschalten.</noscript>
+  <h1>{% if item %}Fotorecherche{% else %}Archivsuche{% endif %}</h1>
+  <noscript>Für den lokalen Bildvergleich bitte JavaScript einschalten.</noscript>
   {% if item %}
     <a href="{% url 'intake' %}">Anderes Foto wählen</a>
     <p><label>Suchziel <select id="purpose">{% for k,v in purposes.items %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
@@ -60,25 +57,9 @@
     <div id="start">
       <div class="welcome">
         <section class="card">
-          <h2>Archivfoto öffnen</h2>
-          <form action="{% url 'intake' %}" role="search" aria-label="Archivfoto suchen">
-            <label for="photo-query">Bildnummer, Titel oder Beschreibung</label>
-            <div class="lookup">
-              <input id="photo-query" type="search" name="q" value="{{ query }}" required maxlength="160" placeholder="Fotoarchiv durchsuchen">
-              <button>Fotos suchen</button>
-            </div>
-          </form>
-          {% if offline %}<p role="alert">Katalog gerade nicht verfügbar.</p>
-          {% elif query %}
-            <p role="status">{{ photos|length }} Treffer angezeigt · maximal 20</p>
-            {% for photo in photos %}
-              <a class="pick" href="{% url 'intake' %}?item={{ photo.key|urlencode:'' }}">
-                <img loading="lazy" src="{{ photo.thumb }}" alt="">
-                <span><b>{{ photo.payload.metadata.inventory }}</b>{{ photo.payload.metadata.title }}</span>
-              </a>
-            {% endfor %}
-            <p><a href="{% url 'archive_research' %}?q={{ query|urlencode:'' }}">„{{ query }}“ in allen Sammlungen suchen</a></p>
-          {% endif %}
+          {% include 'research_web/archive_query.html' %}
+          {% if offline %}<p role="alert">Katalog gerade nicht verfügbar.</p>{% endif %}
+          <p>Durchsuchen Sie Fotos, Kataloge, OCR, PDF-Texte und Handschriften. Ein Foto lässt sich direkt aus der Trefferliste in der Werkbank öffnen.</p>
           <details class="drawer"><summary>Eigenes Foto untersuchen</summary>
             {% if enabled %}
             <p>JPEG oder PNG bis 16 MiB und 32 Megapixel. Das Bild bleibt auf diesem Rechner und wird nicht gespeichert.</p>
@@ -91,12 +72,6 @@
             {% else %}<p>Lokale Bildverarbeitung ist für diesen Start nicht eingerichtet.</p>{% endif %}
           </details>
         </section>
-        {% if query %}
-          <section class="card"><h2>Weitere Möglichkeiten</h2>
-            <p><a href="{% url 'intake' %}">Gespeicherte Recherchen öffnen</a></p>
-            <a href="{% url 'workbench_catalogue' %}?q={{ query|urlencode:'' }}">Im Bestand suchen</a>
-          </section>
-        {% else %}
           <section class="card resume">
             <h2>Weiterarbeiten</h2>
             {% for entry in recent %}
@@ -108,7 +83,6 @@
             {% if history_unavailable %}<p role="alert">Gespeicherte Recherchen konnten nicht geladen werden.</p>
             {% elif not recent and not show_study %}<p>Keine gespeicherten Recherchen verfügbar.</p>{% endif %}
           </section>
-        {% endif %}
       </div>
       {% if units %}
       <details class="drawer"><summary>Sammlungen im Bestand ({{ units|length }})</summary>
@@ -122,8 +96,9 @@
       {% endif %}
       <details class="drawer"><summary>Weitere Werkzeuge und Testfälle</summary>
         <nav class="tools" aria-label="Weitere Werkzeuge">
+          <a href="{% url 'archive_research' %}?coverage=1">Was ist durchsuchbar?</a>
           <a href="{% url 'workbench_reading' %}">OCR und Handschrift</a>
-          {% if reviewed_enabled %}<a href="{% url 'reviewed_discovery' %}">Bewertete WF-Suchhinweise</a>{% endif %}
+          {% if reviewed_enabled %}<a href="{% url 'reviewed_discovery' %}">Frühere WF-Bewertungen</a>{% endif %}
           {% if reproduction_enabled %}<a href="{% url 'reproduction_panel' %}">Abdrucksuche</a>{% endif %}
           <a href="{% url 'workbench_cases' %}">Testfälle</a>
           {% for slug, entry in incoming_cases.items %}<a href="{% url 'incoming' %}?case={{ slug|urlencode }}">{{ entry.title }}</a>{% endfor %}

@@ -1,4 +1,4 @@
-"""Compatibility import; implementation lives in archive_research.web.processing."""
+"""Compatibility import; implementation lives in archive_research.web.ingest.processing."""
 import sys
 from importlib import import_module
-sys.modules[__name__] = import_module('archive_research.web.processing')
+sys.modules[__name__] = import_module('archive_research.web.ingest.processing')

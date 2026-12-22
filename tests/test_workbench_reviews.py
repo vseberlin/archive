@@ -7,9 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from archive_research.common import ReviewError, atomic_write
-from archive_research.web.workbench_reviews import (
-    HISTORY_NAME, ReviewConflict, ReviewStore, review_root,
-)
+from archive_research.web.history.workbench_reviews import HISTORY_NAME, ReviewConflict, ReviewStore, review_root
 from archive_research.workbench_inputs import _key
 
 
@@ -84,7 +82,7 @@ class WorkbenchReviewTest(unittest.TestCase):
 
         reopened = ReviewStore(self.root)
         self.assertEqual(reopened.match(self.photo, self.crop), match)
-        with patch('archive_research.web.workbench_reviews.atomic_write') as write:
+        with patch('archive_research.web.history.workbench_reviews.atomic_write') as write:
             self.assertEqual(reopened.save_baseline(evidence, **decision), saved)
             with self.assertRaises(ReviewConflict):
                 reopened.save_baseline(evidence, **{**decision, 'author': 'other'})
@@ -232,7 +230,7 @@ class WorkbenchReviewTest(unittest.TestCase):
 
     def test_atomic_save_failure_and_post_replace_retry(self):
         state = self.store.line(self.crop, self.passage)
-        with patch('archive_research.web.workbench_reviews.atomic_write', side_effect=OSError('pre-replacement')):
+        with patch('archive_research.web.history.workbench_reviews.atomic_write', side_effect=OSError('pre-replacement')):
             with self.assertRaisesRegex(OSError, 'pre-replacement'):
                 self._line(state, 'caption', 'Montage')
         self.assertFalse(self.path.exists())
@@ -241,7 +239,7 @@ class WorkbenchReviewTest(unittest.TestCase):
             atomic_write(path, data)
             raise OSError('post-replacement')
 
-        with patch('archive_research.web.workbench_reviews.atomic_write', side_effect=fail_after_replacement):
+        with patch('archive_research.web.history.workbench_reviews.atomic_write', side_effect=fail_after_replacement):
             with self.assertRaisesRegex(OSError, 'post-replacement'):
                 self._line(state, 'caption', 'Montage')
         self.assertEqual(self._line(state, 'caption', 'Montage')['transcription']['revision'], 1)

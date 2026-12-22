@@ -1,6 +1,6 @@
 from django import forms
 
-from .records import PHYSICAL_LIMITS, PHYSICAL_RELATIONSHIPS, REVIEW_STATES, TEXT_LIMITS
+from .history.records import PHYSICAL_LIMITS, PHYSICAL_RELATIONSHIPS, REVIEW_STATES, TEXT_LIMITS
 
 
 class PhysicalObjectForm(forms.Form):

@@ -12,7 +12,8 @@ try:
 except ModuleNotFoundError:
     raise unittest.SkipTest('requires the workbench web extra')
 
-from archive_research.web import workbench_media as media
+from archive_research.evidence_files import open_evidence, verify_evidence
+from archive_research.web.ui import workbench_media as media
 
 
 # A complete one-pixel PNG, with GD colour channels.
@@ -52,18 +53,18 @@ class WorkbenchEvidenceTest(unittest.TestCase):
         (base / 'other').symlink_to(self.root, target_is_directory=True)
         for path in ('units/tfa/linked.jpg', 'units/tfa/other/outside', 'units/tfa/../outside', 'outside'):
             with self.subTest(path=path), self.assertRaises((ValueError, OSError)):
-                media._open(self.root, path, 'units/tfa')
+                open_evidence(self.root, path, 'units/tfa')
 
     def test_verified_inode_does_not_bypass_tamper_detection(self):
         path = self.root / 'item'
         path.write_bytes(b'matching')
         expected = sha256(b'matching').hexdigest()
         with path.open('rb') as handle:
-            media._verify(handle, expected)
+            verify_evidence(handle, expected)
             self.assertEqual(handle.read(), b'matching')
         path.write_bytes(b'modified')
         with path.open('rb') as handle, self.assertRaisesRegex(ValueError, 'digest mismatch'):
-            media._verify(handle, expected)
+            verify_evidence(handle, expected)
 
     def test_master_format_matches_verified_representation(self):
         directory = self.root / 'units/tfa/masters'

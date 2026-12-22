@@ -133,9 +133,9 @@ def main():
     if args.build_archive:
         if args.reverse:
             parser.error('--build-archive includes all other units in both directions')
-        search.build(search.archive_gallery(), search.archive_cache_path(settings.PILOT_ROOT))
+        search.build(search.archive_gallery(), search.archive_cache_path(settings.RUNTIME_ROOT))
         return
-    cache = search.cache_path(settings.PILOT_ROOT, reverse)
+    cache = search.cache_path(settings.RUNTIME_ROOT, reverse)
     rows = search.photo_gallery() if reverse else search.gallery()
     if args.build:
         search.build(rows, cache)

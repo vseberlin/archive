@@ -4,7 +4,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase
 
 from archive_research.workbench_inputs import _key
-from . import visual_context as context
+from .search import visual_context as context
 
 
 PHOTO = _key('tfa', 'catalogue.objects', 'photo')

@@ -5,7 +5,8 @@ from django.test import SimpleTestCase
 
 from archive_research import sift_retrieval as sift
 from archive_research.workbench_inputs import _key
-from . import visual_search as visual, reproduction_search
+from .search import visual_search as visual
+from .search import reproduction_search
 
 
 def record(i):
@@ -22,6 +23,48 @@ def binding(i):
 
 
 class VisualSearchTests(SimpleTestCase):
+    def test_newspaper_keeps_dino_rank_when_photo_has_no_sift_binding(self):
+        key = 'tfa:catalogue.objects:photo'
+        warnings = []
+        hit = record(2)
+        with (patch.object(visual.neighbors, 'visual_neighbors', return_value=[hit]) as find,
+              patch.object(visual, '_display_rows', return_value={}),
+              patch.object(visual, '_local') as sift_search):
+            matches = visual.newspaper(key, 'probe', warnings)
+        find.assert_called_once_with(key, space=visual.BATCH_SPACE, unit='probe', limit=10)
+        sift_search.assert_not_called()
+        self.assertEqual(matches, [dict(hit, reason='DINOv3 Rang 1 · ohne SIFT')])
+        self.assertEqual(warnings, [])
+
+    def test_archive_and_study_share_method_resolution_and_revision_checks(self):
+        seed = dict(record(1), target_revision='photo')
+        option = dict(space=seed['space'], key=seed['key'])
+        with (patch.object(visual.neighbors, 'visual_spaces', return_value=[option]),
+              patch.object(visual.neighbors, 'get_vector', return_value=seed),
+              patch.object(visual, 'search', return_value=([record(2)], [])) as run):
+            for method in visual.METHODS:
+                archive = visual.for_record(seed['key'], method, 'trafo')
+                study = visual.for_record('photo', method, 'trafo', target_revision='photo')
+                self.assertEqual(archive, study)
+                run.assert_called_with(seed, method, 'trafo', 20)
+            run.reset_mock()
+            for params in (dict(target_revision='expired'), dict(vector_revision='expired'),
+                           dict(method='unknown'), dict(limit=1000)):
+                with self.assertRaises(ValueError):
+                    visual.for_record('photo', **params)
+            run.assert_not_called()
+
+    def test_clip_only_record_keeps_its_own_space(self):
+        seed = dict(record(1), space=visual.CLIP_SPACE)
+        option = dict(space=seed['space'], key=seed['key'])
+        with (patch.object(visual.neighbors, 'visual_spaces', return_value=[option]),
+              patch.object(visual.neighbors, 'get_vector', return_value=seed),
+              patch.object(visual.neighbors, 'visual_neighbors', return_value=[]) as run):
+            visual.for_record('photo', 'CLIP')
+            run.assert_called_once_with(seed['key'], unit='', limit=20, revision='v')
+            with self.assertRaises(ValueError):
+                visual.for_record('photo', 'Kombiniert')
+
     def test_exact_page_and_member_are_both_required(self):
         row = record(1)
         item = binding(1)

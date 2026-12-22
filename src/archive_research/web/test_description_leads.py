@@ -8,7 +8,8 @@ from django.template.loader import render_to_string
 from django.test import SimpleTestCase, override_settings
 
 from archive_research import unit_config
-from . import description_leads as dl, research
+from .research import description_leads as dl
+from .ui import archive_view as research
 
 
 def photo(text, revision='a' * 64):

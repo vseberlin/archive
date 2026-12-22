@@ -6,7 +6,8 @@ from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
-from . import description_leads, research_links, reviewed_discovery as reviewed, wf_directory as wf
+from .research import description_leads, research_links, wf_directory as wf
+from .ui import reviewed_discovery as reviewed
 
 
 class ResearchLinkTests(SimpleTestCase):

@@ -7,7 +7,8 @@ from django.http import Http404
 from django.template.loader import render_to_string
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
-from . import wf_directory as wf, workbench
+from .research import wf_directory as wf
+from .ui import workbench
 
 
 class DirectoryTests(SimpleTestCase):

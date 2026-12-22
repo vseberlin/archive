@@ -15,7 +15,7 @@ from django.middleware.csrf import CsrfViewMiddleware
 from django.test import RequestFactory, SimpleTestCase
 from django.urls import resolve, reverse
 
-from . import roof_trace
+from .ui import roof_trace
 
 
 class RoofTraceTests(SimpleTestCase):

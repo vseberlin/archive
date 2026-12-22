@@ -2,7 +2,7 @@
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connections, transaction
 
-from archive_research.web.vector_index import SPACES, create_sql
+from archive_research.web.search.vector_index import SPACES, create_sql
 
 
 class Command(BaseCommand):

@@ -19,9 +19,12 @@ from django.db import connections, transaction
 
 from archive_research.extract_import import iter_extract_rows
 from archive_research.workbench_inputs import _Holdings, _catalogue
-from archive_research.web import baseline, baseline_evidence, caption_review, entities, reproduction
-from archive_research.web import postgres_projection, workbench_media
-from archive_research.web.workbench_reviews import ReviewConflict
+from archive_research.web.ui import baseline
+from archive_research.web.research import baseline_evidence, entities, reproduction
+from archive_research.web.history import caption_review
+from archive_research.web.ingest import postgres_projection
+from archive_research.web.ui import workbench_media
+from archive_research.web.history.workbench_reviews import ReviewConflict
 
 BIN = Path('/usr/lib/postgresql/17/bin')
 SOURCE = 'archive_workbench_test_finding'
@@ -403,7 +406,7 @@ def run(root, sample, config):
 
 def main():
     config = settings.PROJECT['reproduction_example']
-    paths = [caption_review.configured_store().path, settings.PILOT_ROOT / 'records/assertions.jsonl']
+    paths = [caption_review.configured_store().path, settings.RUNTIME_ROOT / 'records/assertions.jsonl']
     before = [digest(p.read_bytes()) for p in paths]
     sample = evidence(config)
     connections['workbench'].close()

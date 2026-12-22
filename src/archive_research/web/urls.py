@@ -3,8 +3,8 @@ from django.contrib.auth import views as auth
 from django.contrib.staticfiles.views import serve
 from django.urls import path
 
-from . import newspaper_evaluation, roof_trace, views
-from .workbench import workbench_routes
+from .ui import newspaper_evaluation, roof_trace, views
+from .ui.workbench import workbench_routes
 
 urlpatterns = [
     *workbench_routes(views.index),

@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from unittest.mock import patch
 
 import test_research_evidence as fixtures
-from archive_research.search_projection import build_projection, query, visual_query, validate, seal
+from archive_research.legacy_projection import build_projection, query, visual_query, validate, seal
 from archive_research import Source
 
 
@@ -19,7 +19,7 @@ class SearchProjectionTests(unittest.TestCase):
 
     def text_projection(self, *fields):
         value = build_projection(self.roots, 'artifacts', {'keys': []})
-        from archive_research.search_projection import base_entry, tokens
+        from archive_research.legacy_projection import base_entry, tokens
         postings = defaultdict(list)
         for i, row in enumerate(fields):
             entry = base_entry(str(i), 'extraction', {'unit': 'synthetic', 'object_id': str(i)}, {}, row, {})
@@ -156,7 +156,7 @@ class SearchProjectionTests(unittest.TestCase):
                 'path_fields': ['path'], 'group_objects': True, 'label': 'Invented catalogue'}
 
     def test_catalogue_pages_share_metadata_but_keep_exact_file_links(self):
-        from archive_research.search_projection import catalogue_lookup
+        from archive_research.legacy_projection import catalogue_lookup
         spec = self.linked_catalogue('id,title,creator,description,path\nobj1,Report,Ada Example,Recorded context,masters/page1.tif\nobj1,Report,Ada Example,Recorded context,masters/page2.tif\n')
         value = build_projection(self.roots, 'artifacts', {'keys': [], 'catalogues': [spec]})
         self.assertEqual(len(value['entries']), 1)
@@ -171,7 +171,7 @@ class SearchProjectionTests(unittest.TestCase):
         self.assertFalse(hit['identity_confirmed'])
 
     def test_conflicting_catalogue_descriptions_and_unassigned_rows_are_not_merged(self):
-        from archive_research.search_projection import catalogue_lookup
+        from archive_research.legacy_projection import catalogue_lookup
         spec = self.linked_catalogue('id,title,creator,description,path\nobj1,First title,Ada,First account,masters/a.tif\nobj1,Other title,Ada,Conflicting account,access/a.jpg\n,Unassigned,,Unknown,documents/one.pdf\n,Unassigned,,Unknown,documents/two.pdf\n')
         value = build_projection(self.roots, 'artifacts', {'keys': [], 'catalogues': [spec]})
         self.assertEqual(len(value['entries']), 4)
@@ -191,7 +191,7 @@ class SearchProjectionTests(unittest.TestCase):
         self.assertFalse(query(value, 'Must leak')['hits'])
 
     def test_catalogue_refresh_preserves_extractions_findings_and_fails_before_partial_update(self):
-        from archive_research.search_projection import refresh_catalogues
+        from archive_research.legacy_projection import refresh_catalogues
         value = build_projection(self.roots, 'artifacts', {'keys': [self.key], 'catalogues': [self.catalogue()]})
         before = deepcopy(value)
         spec = self.linked_catalogue('id,title,creator,description,path\nobj1,Report,Ada,Recorded context,masters/a.tif\n')
@@ -206,7 +206,7 @@ class SearchProjectionTests(unittest.TestCase):
         self.assertEqual(value, before)
 
     def test_catalogue_representation_traversal_and_ambiguous_metadata_are_refused(self):
-        from archive_research.search_projection import refresh_catalogues
+        from archive_research.legacy_projection import refresh_catalogues
         value = build_projection(self.roots, 'artifacts', {'keys': []})
         spec = self.linked_catalogue('id,title,creator,description,path\nobj1,Report,Ada,Context,../other/a.tif\n')
         with self.assertRaisesRegex(ValueError, 'within its unit'):
@@ -334,7 +334,7 @@ class SearchProjectionTests(unittest.TestCase):
                          {(local['path'], 'inside'), (foreign['path'], 'outside')})
 
     def test_review_refresh_reuses_sources_and_keeps_rejection_feedback(self):
-        from archive_research.search_projection import refresh_findings
+        from archive_research.legacy_projection import refresh_findings
         from archive_research.review_feedback import entry_locator
         row = {'case_key': 'case', 'key': 'reproduction', 'revision': 0, 'supersedes_revision': None,
                'subject': 'archive-photo', 'value': 'Distinctive reproduction proposal', 'review': 'unreviewed',
@@ -357,7 +357,7 @@ class SearchProjectionTests(unittest.TestCase):
         self.assertEqual(updated['review_feedback'][0]['review'], 'accepted')
 
     def test_refresh_remaps_multiple_histories_like_a_full_rebuild(self):
-        from archive_research.search_projection import refresh_findings, tokens
+        from archive_research.legacy_projection import refresh_findings, tokens
         from archive_research.review_feedback import entry_locator
 
         def history(name, records):
@@ -391,7 +391,7 @@ class SearchProjectionTests(unittest.TestCase):
                 records.extend(append)
                 updated_source = history('first.jsonl', records)
                 original = deepcopy(value)
-                with patch('archive_research.search_projection.tokens', wraps=tokens) as tokenize:
+                with patch('archive_research.legacy_projection.tokens', wraps=tokens) as tokenize:
                     updated = refresh_findings(value, updated_source, current)
                 tokenize.assert_called_once()
                 self.assertIn(changed['value'], tokenize.call_args.args[0])

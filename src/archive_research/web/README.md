@@ -1,10 +1,10 @@
-# Local WF research pilot
+# Archive research workbench
 
-The approved pilot provides local login and the original 16 real photograph,
+The workbench provides local login and the original 16 real photograph,
 report and relationship review cases, plus three connected research baseline jobs.
 These include published book and patent material, publication photographs,
 caption-based names, Brigadebuch events and cross-unit photographic evidence.
-The local archive opens [Fotorecherche](#local-photo-intake). Develop photo
+The local archive opens [Archivsuche](#local-photo-intake). Develop photo
 search, comparison, questions and the description draft together in the
 single study view. The assessment queue is available under **Weitere
 Werkzeuge und Testfälle**. Existing cases retain their direct evidence
@@ -19,6 +19,25 @@ neither adopts catalogue metadata nor authorizes changes to archive holdings.
 See the application's [design contracts](../README.md#design-contracts) for
 identity, evidence and storage boundaries. Private operating approvals and case
 records are not distributed with the application.
+
+## Source layout
+
+Django loads one application. Keep configuration, URL registration, models,
+templates and management commands at its root. The five packages share the
+same unit definitions, record keys and history.
+
+| Package | Responsibility |
+| --- | --- |
+| `ingest/` | Import verified records and retained extraction results |
+| `search/` | Retrieve text, catalogue entries, similar images and reproductions |
+| `research/` | Resolve evidence, prepare photo suggestions and study sources |
+| `history/` | Validate and save decisions, findings and their revisions |
+| `ui/` | Handle staff requests, navigation, display and media |
+
+Archive and study queries use `search.archive_search.result_page` and
+`search.visual_search.for_record`. Photo suggestions can combine several
+clues and have their own explanation and order. The study keeps intentional
+exclusions and groups repeated source evidence.
 
 ## Run with explicit configuration
 
@@ -42,9 +61,11 @@ Check port 8785 before starting one manually owned process. The launcher refuses
 other runserver arguments. Stop the owned foreground process with Ctrl-C.
 Open <http://127.0.0.1:8785/> and read credentials locally from
 the configured runtime's `operator-login.txt` (mode 0600 on Linux).
-`archive-research web init` initializes an explicitly configured fresh runtime;
-it is not part of the normal launch of this existing pilot. This is a local
-development process; there is no service or startup automation.
+Use `archive-research web init` only for a fresh synthetic project.
+The installed workbench runs on demand. Its private Python environment loads
+the maintained checkout through a `.pth` file. For local review, set
+`workbench.django_runtime` in the private machine file to the absolute runtime
+root. This binds the project to the existing PostgreSQL account and case tables.
 
 ## Unified review workspace
 
@@ -216,10 +237,9 @@ feedback applies to the selected search projection's visual query in either
 direction, before pagination. Contradictory reviews remain visible. Raw similarity
 scores are unchanged; no retraining or new extraction occurs.
 
-Confirm saves the readable decision and updates the SQLite case view. The next
-workbench search that needs findings brings the selected search index up to date
-from the latest saved history. Several decisions can share one refresh. The
-explicit rebuild action also refreshes search. Tools that read the durable index
+The operational workbench uses the current reviewed cases and their revision
+links directly. Searching does not rebuild the file index. Synthetic fixtures
+retain their own index refresh tests. Tools that read the durable index
 file directly see its most recently published snapshot.
 
 Case pages use verified catalogue and OCR data from the selected base index.
@@ -234,14 +254,11 @@ The project may explicitly select `extraction_roots`, `extraction_plan` and
 shared [extraction package](../README.md) must be importable
 for these optional routes. No extra Python dependency or database is introduced.
 
-`/research/` searches existing page receipts across units and opens exact word
-regions on bound processed pages. Source role, representation member, physical
-page/frame and printed label stay distinct. No-text, failed and offline results
-remain explicit. Search covers only the selected trial, not the entire archive.
-Existing comparison links preserve the case's review/correction workflow; search
-never edits assertions or adopts machine text. Native PDF text and new OCR remain
-separate results. Image/source links carry a snapshot revision and withhold stale
-or changed bindings. HTTP requests never render, extract or rerun a model.
+In local review, `/research/` forwards queries to `/recherche/`. The archive
+and photo studies share `archive_search.result_page` for ranked results.
+`workbench_records` resolves photos, pages and linked crops. `extract_detail`
+opens existing source links. The file projection still supplies bound citations
+and synthetic test searches.
 
 `/research/leads/` shows a bounded projection of retained visual neighbours.
 Similarity remains a lead. Each side requires its original source to be available;
@@ -322,7 +339,7 @@ Generated citation, image and source links carry the displayed record revision.
 A later change withholds the old link instead of silently displaying a new
 snapshot; reload the comparison to get current links. Canonical URLs without a
 revision open the current snapshot. History links explicitly resolve current
-bound evidence; the pilot does not store past source-file versions. The unified workspace
+bound evidence; the workbench does not store past source-file versions. The unified workspace
 switches bound evidence and text in place, retaining the draft. Full-source and
 standalone citation links open another tab. Citation browsing
 does not alter evidence, history or exports.
@@ -343,11 +360,17 @@ form and direct review saves. There is no new workflow/role or completion button
 
 ## Record and projection authority
 
-`pilot.sqlite3` contains one rebuildable `ResearchCase` projection table plus
-Django account/session support tables. The projection table uses `--run-syncdb`;
-only built-in apps use migrations. There is no custom migration history or
-automatic schema upgrade. A later projection schema change needs an explicit
-recreation step; ordinary rebuild only refreshes rows and preserves accounts.
+Local review uses one PostgreSQL database. The `default` connection selects
+the `workbench` schema for Django accounts, permissions, sessions, migration
+history, admin log and `research_web_researchcase`. The `workbench` connection
+runs search, import and authored queries with their own transaction boundaries.
+A read-only search transaction therefore leaves the login connection independent.
+Only the case table is rebuildable from the evidence and assertion history.
+Django manages the built-in tables through migrations and creates the case
+table with `--run-syncdb`. Ordinary rebuilds refresh cases and preserve accounts.
+The [operations guide](../../../docs/architecture/archive-workbench-operations.md#django-accounts-and-cases)
+describes the separate recovery copies. Standalone synthetic projects keep
+their own SQLite database and cannot share a live workbench configuration.
 
 The shared file lock captures evidence and assertion bytes together. The same
 captured bytes produce the revision token. Stale projections withhold browsing
@@ -357,7 +380,7 @@ roots are accepted only in local-review mode with the exact machine mappings;
 protected-media access first requires the exact device, mount and read-only
 filesystem options enforced by the deployment guard. Keep those values in private
 operator configuration; generic examples do not override the guard.
-SQLite never becomes the authority for research assertions.
+The live assertion history resides in PostgreSQL’s authored tables.
 
 Each comparison includes the review form for its existing assertion, beside the
 source and selected evidence. It allows finding wording, scope, uncertainty,
@@ -368,7 +391,7 @@ unchanged source/preview bindings. Earlier JSONL bytes are retained; a new recor
 names its superseded revision. A stale form is refused with entered text intact.
 
 A successful workspace save computes its destination from the case queue and selected finding.
-A single review updates the changed SQLite case payload and stamps the other
+A single review updates the changed case payload and stamps the other
 cases with the shared revision under the research lock. Search-index publication
 takes place on demand as described above.
 
@@ -444,7 +467,7 @@ currently describe whole pages/images, not inferred figure crops.
 
 ## Rebuild and verify
 
-With the environment variables above:
+For an isolated synthetic project with the environment variables above, run
 
 ```sh
 archive-research web rebuild
@@ -455,7 +478,7 @@ archive-research web test -v1
 ```
 
 Storage checks exercise cross-process lock exclusion, atomic replacement and
-SQLite rollback on the actual runtime filesystem. Application tests use isolated
+transaction rollback on the selected database. Application tests use isolated
 synthetic files and a test database. Private browser screenshots and receipts
 live in `cache/`; they are not catalogue evidence. Restart does not reset records.
 
@@ -490,15 +513,15 @@ Click along the visible edge, adding corners around vertical chimney sides. Use 
 
 Comparison measures the arc length of the human’s visible lines within or beyond the tolerance, and the horizontal width of predicted edges across explicitly marked hidden spans. Mean distance samples along the human line and uses the nearest predicted edge in native pixels. The comparison highlights out-of-tolerance and hidden-span claims. Selecting a mismatch zooms to its image location.
 
-Each manifest case specifies its id, role, title, native width and height, tolerance in native pixels, Master SHA-256, and the flat names and SHA-256 digests of its prepared full-size JPEG and frozen profile JSON. Use `python -m archive_research.web.roof_trace_profile MASK NATIVE_WIDTH NATIVE_HEIGHT PROFILE_JSON` in the existing image-processing environment to prepare the sky-facing profile of a registered, full-frame binary mask. The web request only needs the prepared files.
+Each manifest case specifies its id, role, title, native width and height, tolerance in native pixels, Master SHA-256, and the flat names and SHA-256 digests of its prepared full-size JPEG and frozen profile JSON. Use `python -m archive_research.web.research.roof_trace_profile MASK NATIVE_WIDTH NATIVE_HEIGHT PROFILE_JSON` in the existing image-processing environment to prepare the sky-facing profile of a registered, full-frame binary mask. The web request only needs the prepared files.
 
 For a focused follow-up on a reviewed practice photograph, set `ARCHIVE_ROOF_TRACE_OCCLUSION` to its case id at launch. The additional case accepts a separate pair of endpoints for each hidden span and reports the horizontal width claimed by the frozen prediction within their union. Reappearing roof between pairs is excluded from that measurement. Its case id and receipt name use the suffix `-hidden`. Existing references retain their original bindings.
 
 ## PostgreSQL workbench and retrieval checks
 
-Install the `web` and `postgres` extras in the local pilot environment. The
+Install the `web` and `postgres` extras in the local runtime environment. The
 private machine configuration supplies `workbench.database`, `socket_directory`,
-`port` and `research_root`, plus `source_roots.archive` for holdings. The staff
+`port`, `research_root` and `django_runtime`, plus `source_roots.archive` for holdings. The staff
 interface shares catalogue lookup, comparison, case review and extract search.
 Unit catalogues and portable research files supply the read-only inputs.
 The PostgreSQL database needs the `vector` and `pg_trgm` extensions and
@@ -512,7 +535,7 @@ unit keeps its preceding projection. The import does not populate or replace
 the authored tables. Restore those from their own backup before resuming reviews.
 
 A site can optionally supply source-verified case readings through
-`case-bindings.json` in its private pilot runtime root (owner access only).
+`case-bindings.json` in its private runtime root (owner access only).
 The caption and handwriting tests illustrate the binding format with synthetic
 sources. Without a local binding, ordinary case and catalogue views remain available.
 
@@ -599,7 +622,7 @@ Exact queries ran first in this single pass, so cache warming can affect the
 timings. Image rendering, SIFT and geometry are separate costs.
 
 The photo and WF-Sender SIFT caches are reused. The third cache is
-`cache/archive-sift-signatures.npz` in the private pilot root. To rebuild
+`cache/archive-sift-signatures.npz` in the private runtime root. To rebuild
 it in the configured Django environment, use the existing guarded
 `tools/workbench-sift.py` entry point with `--build-archive`. This reads
 retained NPZ members, checks hashes and counts, then atomically replaces the
@@ -623,7 +646,7 @@ the same. The NumPy implementation handles missing builds, large batches
 and requests with progress callbacks. Geometry still uses the original
 arrays. Neither implementation uses a DINOv3 or CLIP shortlist.
 
-For a fresh local checkout, build once with the pilot Python headers and
+For a fresh local checkout, build once with the runtime Python headers and
 system compiler. Run from the checkout on the qualified workstation with
 the existing private cache directory. Restart the manual workbench after
 building. The Python ABI-specific binary stays local.
@@ -631,9 +654,9 @@ building. The Python ABI-specific binary stays local.
 ```sh
 sudo -n /usr/local/libexec/iss-archive-job-guard launch --cwd "$PWD" -- /bin/bash -ec '
   umask 077
-  pilot=/home/vladimir/archive-local/research-pilot
-  export TMPDIR="$pilot/cache" PYTHONDONTWRITEBYTECODE=1
-  py="$pilot/.venv/bin/python"
+  runtime=/home/vladimir/archive-local/runtime
+  export TMPDIR="$runtime/cache" PYTHONDONTWRITEBYTECODE=1
+  py="$runtime/.venv/bin/python"
   src=src/archive_research/_sift_scan
   suffix=$("$py" -c "import sysconfig;print(sysconfig.get_config_var(\"EXT_SUFFIX\"))")
   inc=$("$py" -c "import sysconfig;print(sysconfig.get_path(\"include\"))")
@@ -754,10 +777,10 @@ their existing timeout.
 
 ## Local photo intake
 
-**Fotorecherche** is the start page. Open a saved study under
-**Weiterarbeiten** or search by title, number or description. Choose
-**Archivsuche** for a search across all collections or **Bestand** to
-browse the catalogue. Photograph results link to the same study view.
+**Archivsuche** is the start page. Search across all imported collections
+by default or choose **Katalog und Findmittel** for catalogue entries.
+**Bestand** opens catalogue browsing. **Weiterarbeiten** reopens saved studies.
+Photograph results link to the same study view.
 The photograph opens directly in **Einzelrecherche**. Click a thumbnail to
 add or remove a comparison. The questions, description draft and current
 selection remain available during searches. **Zusammenhänge** shows the
@@ -788,7 +811,7 @@ reproduction. A person or department in an order can lead to related
 records without identifying the person or equipment in the photograph.
 
 Choose **Suchziel** to prioritize comparison photos, use and publication,
-or people and departments. For a catalogue photo, use **Lokal suchen**
+or people and departments. For a catalogue photo, use **Spuren vorschlagen**
 after changing the goal. The study and preparation share a metadata parser.
 The optional operator phrase stays literal. Up to three distinct searches
 draw from the complete list before the compact display limit. Uncertain
@@ -804,8 +827,10 @@ ten photographs citing that page. Check the scan before confirming a print. One
 further search can use a different code near the match in a displayed
 passage. Repeated pages and returns to the starting photo are suppressed.
 
-The study ranks within each search page. Current confirmed links and cited
-answer keywords may help identify comparisons. The clue list reuses
+The study follows the archive result order. It groups duplicate evidence and
+hides ignored revisions. Confirmed links and cited answer keywords explain
+possible comparisons. Open the archive results to include saved readings and
+earlier case findings. The clue list reuses
 searches attached to saved evidence and distinguishes open keywords.
 Unsaved search history lasts only until reload. Ignored revisions remain
 hidden. No automatic search runs when a decision is saved.

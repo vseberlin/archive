@@ -12,7 +12,9 @@ from django.template.loader import render_to_string
 from django.test import Client, RequestFactory, SimpleTestCase, override_settings
 from django.urls import reverse
 
-from . import archive_neighbors, case_preparation as cp, intake
+from .search import archive_neighbors
+from .research import photo_suggestions as cp
+from .ui import intake
 
 
 def hit(key, text, page='one'):
@@ -52,7 +54,7 @@ class PrepareTests(SimpleTestCase):
             self.assertEqual(intake.intake(self.request(b'123456')).status_code, 413)
         self.assertEqual(intake.intake(self.request(b'')).status_code, 400)
         self.assertEqual(intake.intake(self.request(b'file', 'tfa:catalogue.objects:1')).status_code, 400)
-        with (patch('archive_research.web.workbench_catalogue._units',return_value=[]),
+        with (patch('archive_research.web.ui.workbench_catalogue._units',return_value=[]),
               patch.object(intake.authored.Journal, 'read', return_value=b'')):
             self.assertContains(intake.intake(self.request()), 'Eigenes Foto')
         with patch.object(intake, '_process', side_effect=ValueError):
@@ -116,7 +118,7 @@ class PrepareTests(SimpleTestCase):
                               hit('near', 'TT 14'), hit('other', 'TT 1', 'two')]
         self.assertEqual([h['key'] for h in cp._hits('TT 1', None, {'seed'})], ['other'])
 
-    @patch.object(cp.workbench_search, 'get_passage', return_value={'key': 'cap'})
+    @patch.object(cp.workbench_records, 'get_passage', return_value={'key': 'cap'})
     @patch.object(cp.search, 'text_hits')
     def test_correction_replaces_obsolete_code_or_suppresses_stale_line(self, query, passage):
         store = Mock()
@@ -223,7 +225,7 @@ class PrepareTests(SimpleTestCase):
 @override_settings(PROJECT={'mode': 'local_review'}, MACHINE={})
 class PhotoEntryTests(SimpleTestCase):
     def setUp(self):
-        from . import workbench_catalogue
+        from .ui import workbench_catalogue
         self.enterContext(patch.object(intake, 'shell_context',return_value={'workbench_enabled':True}))
         self.enterContext(patch.object(workbench_catalogue,'_units',return_value=[]))
         self.enterContext(patch.object(intake.authored, 'enabled',return_value=True))
@@ -232,16 +234,30 @@ class PhotoEntryTests(SimpleTestCase):
         self.key = 'tfa:catalogue.objects:["test-a"]'
         self.user = SimpleNamespace(is_staff=True,is_authenticated=True,username='Anna')
 
-    def test_picker_links_directly_to_the_study_with_thumbnail(self):
-        photo = dict(key=self.key,digest='abc',payload={'metadata':dict(inventory='F-7',title='Messgerät')})
-        request = RequestFactory().get(reverse('intake'),{'q':'F-7'})
-        request.user = self.user
-        with patch.object(intake.workbench_search,'search_photos',return_value=[photo]):
-            response = intake.intake(request)
-        self.assertContains(response,'photo-thumb')
-        self.assertContains(response,reverse('intake')+'?item=tfa%3A')
-        self.assertContains(response,'Messgerät')
+    @override_settings(PROJECT={'mode':'local_review'})
+    def test_bookmarked_queries_all_open_the_same_search(self):
+        from .ui import workbench_catalogue, extract_detail, views, workbench
+        q = {'q':'Bild & Gerät', 'unit':'paragon'}
+        for view in (workbench_catalogue.workbench_home, intake.intake, workbench_catalogue.workbench_catalogue,
+                     extract_detail.workbench_extracts, views.page_search):
+            request = RequestFactory().get('/', q)
+            request.user = self.user
+            with (self.subTest(view=view.__name__),
+                  patch.object(workbench_catalogue, 'shell_context',return_value={'workbench_enabled':True}),
+                  patch.object(workbench, 'shell_context',return_value={'workbench_enabled':True}),
+                  patch.object(extract_detail, 'shell_context',return_value={'workbench_enabled':True})):
+                response = view(request)
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(response.url, reverse('archive_research') + '?q=Bild+%26+Ger%C3%A4t&unit=paragon')
         self.journal.append.assert_not_called()
+
+    def test_archive_photo_keeps_direct_study_link_and_thumbnail(self):
+        photo = dict(unit='tfa', kind='catalogue.objects', key=self.key, revision_hash='abc', text='Messgerät',
+                     payload={'metadata':dict(inventory='F-7',title='Messgerät',master_relative_path='a.tif')})
+        html = render_to_string('research_web/research_hit.html', {'hit':intake.archive_search.describe(photo)})
+        self.assertIn('photo-thumb', html)
+        self.assertIn(reverse('intake')+'?item=tfa%3A', html)
+        self.assertIn('Messgerät', html)
 
     def test_obsolete_catalogue_stream_is_rejected(self):
         request = RequestFactory().post(reverse('intake')+'?item='+self.key,b'',content_type='application/octet-stream')
@@ -251,14 +267,16 @@ class PhotoEntryTests(SimpleTestCase):
         self.journal.append.assert_not_called()
 
     def test_bookmarked_home_and_picker_share_one_entry_screen(self):
-        from . import workbench_catalogue
+        from .ui import workbench_catalogue
         for view in (workbench_catalogue.workbench_home, intake.intake):
             request = RequestFactory().get('/')
             request.user = self.user
             with patch.object(workbench_catalogue, 'shell_context',return_value={'workbench_enabled':True}):
                 response = view(request)
             self.assertContains(response,'Weiterarbeiten')
-            self.assertContains(response,'id="photo-query"',count=1)
+            self.assertContains(response,'id="archive-query"',count=1)
+            self.assertContains(response,'action="' + reverse('archive_research') + '"')
+            self.assertContains(response,'Gesamtes Archiv')
             self.assertContains(response,'href="#wb-main"')
             self.assertNotContains(response,'Aktuelle Testfälle öffnen')
         self.journal.append.assert_not_called()

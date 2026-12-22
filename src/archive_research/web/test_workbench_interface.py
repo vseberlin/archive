@@ -6,7 +6,7 @@ from django.http import Http404
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.urls import reverse
 
-from . import workbench, workbench_catalogue
+from .ui import workbench, workbench_catalogue
 
 
 class WorkbenchNavigationTests(SimpleTestCase):
@@ -34,7 +34,7 @@ class WorkbenchNavigationTests(SimpleTestCase):
                 workbench._comparison(self.request({'photo': 'missing'}))
 
     def test_test_completion_includes_unresolved_observations(self):
-        from .baseline import _recorded
+        from .ui.baseline import _recorded
         row = dict(C='nein', D='0.5', E='1', F='0', G='0', H='offen', I='Quelle nicht auffindbar')
         self.assertTrue(_recorded(row))
         self.assertFalse(_recorded({**row, 'D': ''}))
@@ -51,7 +51,8 @@ class WorkbenchNavigationTests(SimpleTestCase):
 
     def test_backup_failure_warns_only_the_saving_request(self):
         from django.http import HttpResponseRedirect
-        from . import authored, views
+        from .history import authored
+        from .ui import views
         def respond(request):
             if request.method == 'POST':
                 authored.backup_after_save()
@@ -70,7 +71,7 @@ class WorkbenchNavigationTests(SimpleTestCase):
         from contextlib import contextmanager
         from django.db import DatabaseError
         from unittest.mock import Mock
-        from . import authored
+        from .history import authored
 
         @contextmanager
         def disconnected(**kwargs):
@@ -128,7 +129,7 @@ class VisualSuggestionTests(SimpleTestCase):
         self.store.match.side_effect = match
 
     def comparison(self, selected='selected'):
-        from . import visual_review
+        from .search import visual_review
 
         request = RequestFactory().get('/pruefen/', {'photo': 'photo', 'crop': selected})
         crop = {'key': selected, 'payload': {'page_key': selected}}
@@ -195,7 +196,7 @@ class BaselineDecisionTests(SimpleTestCase):
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from django.contrib.messages.storage.cookie import CookieStorage
-        from . import baseline
+        from .ui import baseline
         self.baseline = baseline
         self.factory = RequestFactory()
         self.user = SimpleNamespace(is_authenticated=True, is_staff=True, get_username=lambda: 'fixture')
@@ -206,7 +207,7 @@ class BaselineDecisionTests(SimpleTestCase):
         self.case = dict(id=1, title='Versuch', question='Was steht im Text?', locator='Blatt 1',
                          source='/archive/units/demo/masters/source.pdf', page='1', row={})
         self.project = {'mode': 'local_review', 'manual_baseline': {'workbook': 'fixture'}}
-        self.enterContext(override_settings(PROJECT=self.project, PILOT_ROOT=self.root,
+        self.enterContext(override_settings(PROJECT=self.project, RUNTIME_ROOT=self.root,
             DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}, 'workbench': {}},
             MACHINE={'source_roots': {'archive': '/archive'}, 'workbench': {'review_root': str(self.root)}}))
         self.enterContext(patch.object(baseline, 'workbook_cases', side_effect=lambda path: [dict(self.case)]))
@@ -218,7 +219,7 @@ class BaselineDecisionTests(SimpleTestCase):
         return request
 
     def test_save_reload_edit_conflict_and_validation(self):
-        from .caption_review import configured_store
+        from .history.caption_review import configured_store
         evidence = self.baseline._evidence(self.case)
         state = configured_store().baseline(evidence)
         from html.parser import HTMLParser
@@ -250,6 +251,19 @@ class BaselineDecisionTests(SimpleTestCase):
         self.assertContains(self.baseline.decision(self.request(data), 1), 'Eine Rückfrage', status_code=409)
         self.assertEqual(self.baseline.decision(self.request({**data, 'revision': '1'}), 1).status_code, 302)
         self.assertEqual(configured_store().baseline(evidence)['current']['status'], 'offen')
+
+    def test_workbook_maps_only_the_original_intake_path(self):
+        old = '/old/intake/source.jpg'
+        new = '/new/intake/source.jpg'
+        self.project['manual_baseline'].update(workbook_intake_source=old, intake_source=new)
+        self.case['source'] = old
+        case, = self.baseline._assignments(self.request())
+        self.assertEqual(self.baseline._evidence(case)['source'], 'intake/source.jpg')
+        self.assertEqual(self.case['source'], old)
+        self.case['source'] = '/elsewhere/source.jpg'
+        foreign, = self.baseline._assignments(self.request())
+        with self.assertRaises(ValueError):
+            self.baseline._evidence(foreign)
 
     def test_legacy_observation_and_access(self):
         from django.core.exceptions import PermissionDenied
@@ -300,7 +314,7 @@ class BaselineDecisionTests(SimpleTestCase):
 
     def test_failed_write_preserves_caption_note_and_citation_without_claiming_success(self):
         from django.db import DatabaseError
-        from .workbench_reviews import ReviewStore
+        from .history.workbench_reviews import ReviewStore
         self.caption_fixture()
         data = dict(self.caption_data(), finding='Testentwurf', citation='Blatt drei')
         with patch.object(ReviewStore, 'save_baseline', side_effect=DatabaseError('test disconnect')):
@@ -310,7 +324,7 @@ class BaselineDecisionTests(SimpleTestCase):
 
     def test_missing_passages_do_not_hide_current_captions(self):
         from archive_research.workbench_inputs import _key
-        from . import caption_review
+        from .history import caption_review
         crop, line = self.caption_fixture()
         store = caption_review.configured_store()
         for i in range(11):
@@ -326,7 +340,7 @@ class BaselineDecisionTests(SimpleTestCase):
         self.assertEqual([hit['text'] for hit in hits], ['Werk 10'])
 
     def test_caption_comparison_reopens_shared_reading_and_keeps_raw_ocr(self):
-        from .caption_review import configured_store
+        from .history.caption_review import configured_store
         crop, line = self.caption_fixture()
         self.assertNotContains(self.baseline.current_tests(self.request()), 'Was steht im Text?')
         detail = self.baseline.decision(self.request(), 1)
@@ -352,8 +366,9 @@ class BaselineDecisionTests(SimpleTestCase):
 
     def test_caption_search_reuses_only_current_line_and_photo_review(self):
         import json
-        from . import archive_search, research
-        from .caption_review import configured_store
+        from .search import archive_search
+        from .ui import archive_view as research
+        from .history.caption_review import configured_store
         crop, line = self.caption_fixture()
         data = self.caption_data()
         self.assertEqual(self.baseline.decision(self.request(data), 1).status_code, 302)
@@ -395,8 +410,9 @@ class BaselineDecisionTests(SimpleTestCase):
         import json
         from urllib.parse import parse_qs, urlsplit
         from archive_research.workbench_inputs import _key
-        from . import archive_search, research
-        from .caption_review import configured_store
+        from .search import archive_search
+        from .ui import archive_view as research
+        from .history.caption_review import configured_store
 
         crop, line = self.caption_fixture()
         crop['digest'] = 'f' * 64
@@ -495,7 +511,7 @@ class BaselineDecisionTests(SimpleTestCase):
         self.assertEqual(matches('seitenverkehrt'), [])
 
     def test_unchanged_multiline_ocr_in_both_editors(self):
-        from .caption_review import configured_store
+        from .history.caption_review import configured_store
         crop, line = self.caption_fixture()
         line['text'] = ' Am Werk\noben '
         data = dict(self.caption_data(), reading=' Am Werk\r\noben ')
@@ -510,7 +526,7 @@ class BaselineDecisionTests(SimpleTestCase):
         self.assertEqual(configured_store().line(crop, line)['transcription']['revision'], 0)
 
     def test_caption_conflict_does_not_save_partial_answer(self):
-        from .caption_review import configured_store
+        from .history.caption_review import configured_store
         crop, line = self.caption_fixture()
         data = self.caption_data()
         store = configured_store()
@@ -529,7 +545,7 @@ class BaselineDecisionTests(SimpleTestCase):
         self.assertEqual(before, store.path.read_bytes())
 
     def test_caption_concurrent_edit_after_form_validation_preserves_both_revisions(self):
-        from .caption_review import configured_store
+        from .history.caption_review import configured_store
         crop, line = self.caption_fixture()
         data = self.caption_data()
         self.assertEqual(self.baseline.decision(self.request(data), 1).status_code, 302)
@@ -557,7 +573,7 @@ class BaselineDecisionTests(SimpleTestCase):
         return image, target
 
     def test_comparison_reopen_change_and_preserve_original(self):
-        from .caption_review import configured_store
+        from .history.caption_review import configured_store
         image, target = self.example_fixture()
         detail = self.baseline.decision(self.request(), 1)
         for text in ('Stimmen die Daten?', 'Juli 196l', 'Passen die Angaben?', '?view=0', 'Vorschlag prüfen'):
@@ -585,7 +601,7 @@ class BaselineDecisionTests(SimpleTestCase):
         self.assertEqual(image.read_bytes(), b'example source')
 
     def test_replaced_intake_scan_cannot_supply_a_current_reading(self):
-        from . import archive_search
+        from .search import archive_search
         image, _ = self.example_fixture()
         data = dict(self.caption_data(), verdict='partial', reading='Juli 1961', finding='Ziffer geprüft')
         self.assertEqual(self.baseline.decision(self.request(data), 1).status_code, 302)
@@ -597,7 +613,7 @@ class BaselineDecisionTests(SimpleTestCase):
         self.assertFalse(archive_search.readings(self.request(), 'Ziffer geprüft', ''))
 
     def test_changed_proposal_or_source_refuses_old_form(self):
-        from .caption_review import configured_store
+        from .history.caption_review import configured_store
         image, target = self.example_fixture()
         data = dict(self.caption_data(), verdict='yes', reading='Juli 196l')
         target['proposal'] = 'Change'
@@ -621,8 +637,8 @@ class BaselineDecisionTests(SimpleTestCase):
             self.baseline.current_tests(self.request(), 1)
 
     def test_same_pdf_different_leaf_or_mismatched_parent_is_not_the_example(self):
-        from .baseline_evidence import _reference
-        from .workbench_reviews import ReviewError
+        from .research.baseline_evidence import _reference
+        from .history.workbench_reviews import ReviewError
         source = dict(sha256='a' * 64, page=2)
         view = dict(kind='line', key='demo', sha256=source['sha256'], page=2, line_box=[1, 2, 3, 4])
         line = dict(payload=dict(source=source, method='caption', box_pdf_pt_xyxy=view['line_box']),

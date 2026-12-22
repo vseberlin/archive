@@ -1,8 +1,8 @@
 """Printed captions and adjoining headlines have different roles on a newspaper page."""
 from django.http import Http404
 from django.test import SimpleTestCase
-from .caption_review import crop_review
-from .workbench import _media_url
+from .history.caption_review import crop_review
+from .links import _media_url
 
 
 class CaptionSelectionTests(SimpleTestCase):

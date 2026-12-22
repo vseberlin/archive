@@ -2,7 +2,11 @@
   <small>{{ hit.unit_label|default:hit.unit }} · {{ hit.label }}{% if hit.payload.method %} · {{ hit.payload.method }}{% endif %}</small>
   <h3><a href="{{ hit.url }}">{{ hit.title }}{% if hit.page %} · Blatt {{ hit.page }}{% endif %}</a></h3>
   {% if hit.filename and hit.title != hit.filename and hit.kind != 'catalogue.objects' %}<small>{{ hit.filename }}</small>{% endif %}
+  {% if hit.photo_thumb %}
+    <a href="{% url 'intake' %}?item={{ hit.key|urlencode:'' }}"><img loading="lazy" src="{{ hit.photo_thumb }}" alt="{{ hit.title }} in der Werkbank öffnen" style="max-width:100%;max-height:160px"></a>
+  {% endif %}
   {% if hit.snippet %}<p>{{ hit.snippet }}</p>{% endif %}
+  {% if hit.excerpt %}<a href="{{ hit.excerpt }}">Unsichere OCR · Bildlesung prüfen</a> · {% endif %}
   {% include 'research_web/research_links.html' with links=hit.research_links photo=hit.citation_photo only %}
   {% include 'research_web/wf_directory.html' with groups=hit.directory only %}
   {% if hit.reading %}<a href="{{ hit.reading }}">Lesungen vergleichen und korrigieren</a> · {% endif %}

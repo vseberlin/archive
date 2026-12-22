@@ -203,8 +203,23 @@ def _supplementary_evidence(unit, research):
                 yield _positioned_xml(unit, research, name, page_xml)
 
 
-def iter_extract_rows(unit, *, holdings_root, research_root):
+def _primary_results(unit, research, holdings_root, research_root):
     from .retained_extracts import RETAINED_LOOKUP_UNITS, iter_retained_extracts
+    yield from _supplementary_indexes(unit, research)
+    yield from _supplementary_evidence(unit, research)
+    if unit in RETAINED_LOOKUP_UNITS:
+        yield from iter_retained_extracts(unit, holdings_root=holdings_root, research_root=research_root)
+    elif unit in ('aeb', 'trafo'):
+        from .packet_extracts import iter_packet_extracts
+        yield from iter_packet_extracts(unit, research)
+    elif unit == 'tfa':
+        yield from _ancillary_documents(research)
+
+
+def iter_extract_rows(unit, *, holdings_root, research_root):
+    from .research_supplement import iter_supplement_rows
+    from .runpod_returns import iter_runpod_rows
+    from .work_recovery import iter_recovered_rows
     if unit not in UNIT_FOLDERS:
         raise ValueError(f'Unknown extract unit: {unit}')
     try:
@@ -219,15 +234,16 @@ def iter_extract_rows(unit, *, holdings_root, research_root):
                        'manifest_sha256': research.checksum_file_sha256})
         for i, record in enumerate(research.records(inventory)):
             yield _row(unit, 'extract.inventory', (i,), {'content': record, 'result': research.locator(inventory, row=i)})
-        yield from _supplementary_indexes(unit, research)
-        yield from _supplementary_evidence(unit, research)
-        if unit in RETAINED_LOOKUP_UNITS:
-            yield from iter_retained_extracts(unit, holdings_root=holdings_root, research_root=research_root)
-        elif unit in ('aeb', 'trafo'):
-            from .packet_extracts import iter_packet_extracts
-            yield from iter_packet_extracts(unit, research)
-        elif unit == 'tfa':
-            yield from _ancillary_documents(research)
+        # Recovered material must never mask a missing primary projection.
+        produced = False
+        for row in _primary_results(unit, research, holdings_root, research_root):
+            produced = True
+            yield row
+        if not produced:
+            raise InputIntegrityError(f'{unit} contained no primary extract results')
+        yield from iter_supplement_rows(unit, holdings_root=holdings_root, research_root=research_root)
+        yield from iter_recovered_rows(unit, holdings_root=holdings_root, research_root=research_root)
+        yield from iter_runpod_rows(unit, holdings_root=holdings_root, research_root=research_root)
         research.verify_indexes()
     except OSError as error:
         if isinstance(error, FileNotFoundError) or error.errno in OFFLINE_ERRNOS:

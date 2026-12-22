@@ -6,7 +6,7 @@ import tarfile
 from django.conf import settings
 
 from archive_research.common import atomic_write, file_lock, read_bytes, require
-from .records import _snapshot, bound_bytes
+from .history.records import _snapshot, bound_bytes
 
 
 README = '''# Portable synthetic research pilot
@@ -59,7 +59,7 @@ mutation, migration and catalogue adoption are outside this package.
 
 
 def build_package():
-    root = settings.PILOT_ROOT
+    root = settings.RUNTIME_ROOT
     source = Path(__file__).resolve().parent.parent
     stream = io.BytesIO()
     def add(archive, name, data, mtime_ns=0):
