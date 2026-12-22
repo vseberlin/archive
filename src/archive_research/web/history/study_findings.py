@@ -158,6 +158,13 @@ def questions(case, state):
     return {**{q['id']: q for q in case['questions']}, **state['custom']}
 
 
+def answer_tags(question, answer):
+    # Older one-click confirmations saved an empty list even for a tagged proposal.
+    if answer.get('tags') or answer.get('tags_edited') or answer.get('text') != question.get('answer'):
+        return answer.get('tags', [])
+    return question.get('tags', [])
+
+
 def draft(case, state):
     title, date, lines, tags = case['label'], '', [], []
     for key, q in questions(case, state).items():
@@ -169,8 +176,7 @@ def draft(case, state):
         if a['text'] == q['answer']:
             title = q.get('name', title)
             date = q.get('date', date)
-            tags.extend(q.get('tags', []))
-        tags.extend(a['tags'])
+        tags.extend(answer_tags(q, a))
     for link in state['links'].values():
         confirmed = [r for r,status in link['meanings'].items() if status == 'supported']
         if confirmed:
@@ -224,7 +230,11 @@ def change(case, rows, cmd, sources):
             tags = [s.strip() for s in clean(cmd.get('tags', ''), 240, True).split(',') if s.strip()]
             refs = choices(cmd['refs'], sources, 12)
             require(refs, 'Missing citation')
-            state['answers'][key] = dict(status=status, text=text, tags=tags, refs=refs, origin=len(rows)+1)
+            edited = cmd.get('tags_edited', state['answers'].get(key, {}).get('tags_edited', False))
+            require(type(edited) is bool, 'Invalid tag edit')
+            answer = dict(status=status, text=text, tags=tags, refs=refs, origin=len(rows)+1,
+                          tags_edited=edited or bool(tags and tags != q.get('tags')))
+            state['answers'][key] = dict(answer, tags=answer_tags(q, answer))
     elif action == 'ignore':
         require(key in sources and key != root, 'Invalid endpoint')
         item = sources[key]
@@ -335,7 +345,9 @@ def detail(row):
 
 def snapshot(case, rows):
     state = rows[-1]['state'] if rows else initial()
-    state = {'ignored':{}, **state}
+    qs = questions(case, state)
+    answers = {k:dict(a, tags=answer_tags(qs[k], a)) for k, a in state['answers'].items()}
+    state = {'ignored':{}, **state, 'answers': answers}
     auto = draft(case, state)
     versions = [dict(revision=0, label='Ausgangsentwurf', fields=draft(case, initial()))]
     for row in rows:
@@ -456,7 +468,7 @@ def _matches(rows, entity, query, record, resolve):
                 continue
             a = dict(status='open', text='', refs=q['refs'], tags=[], origin=q['origin'])
         if a['status'] != 'deferred':
-            found.append((q['title']+' '+a['text'], a['status'], a['refs'], a['tags'], a['origin']))
+            found.append((q['title']+' '+a['text'], a['status'], a['refs'], answer_tags(q, a), a['origin']))
     for k, link in state['links'].items():
         for meaning, status in link['meanings'].items():
             found.append((link['label']+' · '+meaning, status, [root,k], [], link['origin']))

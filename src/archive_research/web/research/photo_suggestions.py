@@ -5,7 +5,6 @@ from threading import Lock
 from django.db import DatabaseError, transaction
 
 from archive_research.vocabulary import key as normalized
-from archive_research.workbench_inputs import _key
 from ..search import archive_neighbors, visual_search, archive_search as search
 from ..history import caption_review
 from . import description_leads
@@ -19,19 +18,7 @@ BUSY = Lock()
 
 def _photo_ocr(photo):
     """Use the indexed passage key range, then verify the object and the actual Master."""
-    meta = photo['payload']['metadata']
-    prefix = _key('tfa', 'passage', meta['record_key'])[:-1]
-    digest = (meta.get('master_sha256') or '').removeprefix('sha256:')
-    if not digest:
-        return []
-    return workbench_records._rows('workbench', """
-        SELECT record_key AS key, payload::text, left(search_text, 4000) AS text,
-               content_sha256 AS revision_hash
-        FROM workbench.record WHERE unit='tfa' AND kind='passage'
-          AND record_key >= %s AND record_key < %s AND payload->>'object_key'=%s
-          AND payload#>>'{source,sha256}'=%s AND payload#>>'{source,path}'=%s
-        ORDER BY record_key LIMIT 8
-    """, [prefix + ',', prefix + ']', photo['key'], digest, 'units/tfa/' + meta['master_relative_path']])
+    return workbench_records.photo_ocr_batch([photo]).get(photo['key'], [])
 
 
 def _literal(phrase):
@@ -133,33 +120,63 @@ def _focused_match(text, pattern, anchor):
                 return candidate
 
 
-def _hits(phrase, store, seen, role='', seed=None, *, anchor=''):
+def _hits(phrase, store, seen, role='', seed=None, *, anchor='', exclude=None, eligible=None):
     query, pattern, forms = _forms(phrase, role)
     if anchor:
         query = _focused_query(anchor, query)
+    checked = {}
+
+    def match_text(text):
+        if anchor:
+            return _focused_match(text, pattern, anchor)
+        return (_literal(phrase).search(text) if query == phrase else None) or pattern.search(text)
+
+    def candidate(row):
+        if _leaf(row) in seen or (exclude and exclude(row)):
+            return None
+        key = row['key']
+        if key not in checked:
+            hit = _current(row, store)
+            if hit and hit.get('correction') and not match_text(' '.join(hit['text'].split())):
+                hit = None
+            checked[key] = hit if hit and (not eligible or eligible(hit)) else None
+        current = checked[key]
+        if current and current.get('correction'):
+            return dict(row, text=current['text'], correction=current['correction'], original_text=row['text'])
+        return row if current else None
+
     corrected = {}
+
+    def corrected_candidate(key):
+        if key in corrected:
+            return True
+        if (row := search.lookup(key)) and candidate(row):
+            corrected[key] = search.describe(row)
+            return True
+        return False
+
+    options = {'exclude': lambda row: not candidate(row)} if exclude or eligible else {}
     if store:
         for form in forms:
-            keys = [line['key'] for line in caption_review.enrichment_hits(form, store)]
+            # Count current, eligible corrected readings against the existing lookup budget.
+            correction_options = {'exclude': lambda line: not corrected_candidate(line['key'])} if options else {}
+            lines = caption_review.enrichment_hits(form, store, **correction_options)
+            keys = [line['key'] for line in lines if corrected_candidate(line['key'])]
             for record in store.iter_page_hits(form):
-                keys.append(record['evidence']['key'])
+                key = record['evidence']['key']
+                if corrected_candidate(key):
+                    keys.append(key)
                 if len(keys) >= 12:
                     break
-            for key in keys:
-                if key not in corrected and (row := search.lookup(key)):
-                    corrected[key] = search.describe(row)
     hits = {}
-    for row in [*corrected.values(), *search.text_hits(query, limit=40)]:
+    for row in [*corrected.values(), *search.text_hits(query, limit=40, **options)]:
         if row['kind'].startswith('extract.') and not row.get('path'):
             continue
         leaf = _leaf(row)
-        if leaf in seen or not (hit := _current(row, store)):
+        if not (hit := candidate(row)):
             continue
         text = ' '.join(hit['text'].split())
-        if anchor:
-            match = _focused_match(text, pattern, anchor)
-        else:
-            match = (_literal(phrase).search(text) if query == phrase else None) or pattern.search(text)
+        match = match_text(text)
         if not match:
             continue
         # Show the spelling on the current page, never a reconstructed citation.
@@ -284,12 +301,12 @@ def _branch(groups, used):
         return max(candidates,key=lambda pair: (pair[1].get('rank',(0,False)),len(pair[0].replace(' ',''))))
 
 
-def _search(phrase, role, seen, store, warnings, seed=None, *, anchor=''):
+def _search(phrase, role, seen, store, warnings, seed=None, *, anchor='', exclude=None, eligible=None):
     hits = []
     incomplete = False
     try:
         with transaction.atomic(using='workbench'):
-            hits = _hits(phrase, store, seen, role, seed, anchor=anchor)
+            hits = _hits(phrase, store, seen, role, seed, anchor=anchor, exclude=exclude, eligible=eligible)
     except (DatabaseError, OSError, ValueError, KeyError, TypeError):
         incomplete = True
         warnings.append(f'Suche nach „{phrase}“ unvollständig.')
@@ -320,20 +337,51 @@ def _choose(groups, seen, purpose):
             hit['also'] = [term for term in support[leaf] if term != group['phrase']]
 
 
-def _visual(source, upload):
+def _visual_candidates(source, filtered):
+    # The normal indexed shortlist often suffices. If exclusions consume it,
+    # extend the same pinned vector query and recheck any newly encountered views.
+    limit = 20 if filtered else 6
+    _, rows, _, _ = visual_search.for_record(source['key'], vector_revision=source['vector_revision'], limit=limit)
+    seen = set()
+    while True:
+        for row in rows:
+            if row['key'] not in seen:
+                seen.add(row['key'])
+                yield row
+        if not filtered or len(rows) < limit:
+            return
+        limit *= 2
+        rows = archive_neighbors.visual_neighbors(source['key'], revision=source['vector_revision'], limit=limit)
+
+
+def _visual(source, upload, *, exclude=None, eligible=None):
     if upload is not None:
-        return archive_neighbors.incoming_neighbors(upload['vector']) if upload['vector'] else []
-    if not source:
+        rows = archive_neighbors.incoming_neighbors(upload['vector']) if upload['vector'] else []
+    elif not source:
         return []
-    _, rows, _, _ = visual_search.for_record(source['key'], vector_revision=source['vector_revision'], limit=6)
+    else:
+        rows = _visual_candidates(source, bool(exclude or eligible))
+    selected = []
     for row in rows:
+        if exclude and exclude(row):
+            continue
+        if exclude and search.catalogue(row['unit']) == 'photo' and row['payload'].get('object_key'):
+            # A different access derivative may have its own source digest despite an identical Master.
+            target = search.lookup(row['payload']['object_key'])
+            if not target or target['revision_hash'] != row.get('target_revision') or exclude(target):
+                continue
+        if eligible and not eligible(search.describe(dict(row)), visual=True):
+            continue
         crop = row['payload'].get('region_key')
-        photo = source['payload'].get('object_key')
-        if (search.catalogue(source['unit']) == 'photo' and search.catalogue(row['unit']) == 'issue' and photo and crop
+        photo = source['payload'].get('object_key') if source else None
+        if (source and search.catalogue(source['unit']) == 'photo' and search.catalogue(row['unit']) == 'issue' and photo and crop
                 and source.get('target_revision') and row.get('target_revision')):
             row['compare'] = _url('workbench_compare', photo=photo, crop=crop,
                                   photo_revision=source['target_revision'], crop_revision=row['target_revision'])
-    return rows
+        selected.append(row)
+        if len(selected) == 6:
+            break
+    return selected
 
 
 def prepare(case, item, upload=None, note='', purpose='compare'):
@@ -341,7 +389,8 @@ def prepare(case, item, upload=None, note='', purpose='compare'):
     warnings, groups, seen = [], [], set()
     case.update(warnings=warnings, groups=groups, upload=upload, note=note)
     store = caption_review.configured_store()
-    source = description = None
+    source = description = exclude = None
+    eligible = case.get('eligible')
     readings = []
     if upload is not None:
         if upload['ocr']:
@@ -365,6 +414,7 @@ def prepare(case, item, upload=None, note='', purpose='compare'):
                 raise ValueError('Missing Master')
             case.update(meta=meta, image=_media_url('photo', row['key'], row['revision_hash']),
                         compare=_url('workbench_compare', photo=row['key'], photo_revision=row['revision_hash']))
+            exclude = search._photo_filter(row['key'], seed=row)
             description = description_leads.panel(row)
             readings = _photo_ocr(row)
             for reading in readings:
@@ -389,7 +439,7 @@ def prepare(case, item, upload=None, note='', purpose='compare'):
     yield 'Bildvergleich in allen Sammlungen'
     try:
         with transaction.atomic(using='workbench'):
-            case['images'] = [search.describe(hit) for hit in _visual(source, upload)]
+            case['images'] = [search.describe(hit) for hit in _visual(source, upload, exclude=exclude, eligible=eligible)]
     except (DatabaseError, ValueError):
         warnings.append('Bildvergleich unvollständig.')
     leads = list(_phrases(description, readings))
@@ -401,7 +451,7 @@ def prepare(case, item, upload=None, note='', purpose='compare'):
     seed = photo_ranking.subject(case['meta']) if case.get('meta') else None
     for role, phrase in _select(leads,purpose):
         yield 'Archivsuche · ' + phrase
-        group = _search(phrase, role, seen, store, warnings, seed)
+        group = _search(phrase, role, seen, store, warnings, seed, exclude=exclude, eligible=eligible)
         if role == 'Seitenverweis':
             group['hits'] = [h for h in group['hits'] if h['photo'] and h['kind']=='catalogue.objects'
                              and _literal(phrase).search(' '.join((h['payload']['metadata'].get('description') or '').split()))]
@@ -416,5 +466,5 @@ def prepare(case, item, upload=None, note='', purpose='compare'):
             return
         yield 'Einmalige Folgesuche · ' + anchor + ' + ' + code
         case['follow'] = dict(_search(code, 'Kennung im Texttreffer', seen, store, warnings, seed,
-                                      anchor=anchor), origin=origin)
+                                      anchor=anchor, exclude=exclude, eligible=eligible), origin=origin)
         _choose([case['follow']], seen, purpose)

@@ -78,6 +78,34 @@ class SearchRecallTests(SimpleTestCase):
         _, params = rows.call_args.args[1:]
         self.assertEqual(params[:2], list(text_evidence.code_queries('Z573S')[0]))
 
+    def test_organisation_year_query_keeps_unquoted_words_independent(self):
+        for query in ('WF 1949', 'wf 1949'):
+            self.assertEqual(text_evidence.code_queries(query), [])
+            self.assertEqual(text_evidence.terms(query), (query, ''))
+            self.assertEqual(text_evidence.catalogue_pattern(query),
+                             r'^(?=.*\m' + query.split()[0] + r'\M)(?=.*\m1949\M)')
+        for query in ('WF1949', '"WF 1949"'):
+            self.assertIn(r'\mWF[[:space:]]*1949\M', text_evidence.code_queries(query)[0][1])
+            self.assertFalse(text_evidence.spans('WF im April 1949', query))
+
+    def test_inventory_spellings_share_full_text_and_exact_lookup(self):
+        from .search.inventory import inventory_pattern
+        variants = ('TFA 495878', 'TFA495878', 'TFA-495878')
+        for query in variants:
+            self.assertEqual(archive_search._terms(query), archive_search._terms(variants[0]))
+            with patch.object(archive_search.search, '_rows', return_value=[]) as rows:
+                archive_search.text_hits(query)
+            self.assertEqual(rows.call_args_list[0].args[2][:4], ['', '', 'TFA-495878', 'TFA-495878'])
+            self.assertEqual(rows.call_args_list[0].args[2][4], '^' + inventory_pattern(query, postgres=True) + '$')
+            self.assertEqual(rows.call_args_list[-1].args[2], ['', '', '%TFA-495878%', 'TFA-495878', 80])
+        text = 'TFA495878, TFA 495878, TFA-495878-01, TFA-495878-010, TFA-495878'
+        self.assertEqual([text[a:b] for a,b in text_evidence.spans(text, variants[0])],
+                         ['TFA495878', 'TFA 495878', 'TFA-495878'])
+        self.assertEqual([text[a:b] for a,b in text_evidence.spans(text, 'TFA 495878-01')],
+                         ['TFA-495878-01'])
+        self.assertTrue(inventory_pattern('12 34 567'))
+        self.assertFalse(inventory_pattern('TFA 1963'))
+
     def test_other_websearch_syntax_remains_available(self):
         for query in ('Pumpgestell OR Kolben', 'TFA-7328944', 'G944 -TAM2', '"Haupttechnologie Werk"'):
             self.assertEqual(text_evidence.code_queries(query), [])

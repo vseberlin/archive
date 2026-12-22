@@ -58,11 +58,12 @@ def study(request, *, photo_key=None, photo_only=False):
             cur.execute("SET LOCAL statement_timeout = '30s'")
             if 'marks' in request.GET:
                 return photo_study._positions(request)
-            case = photo_study._case_for(root)
+            journal = authored.Journal('entities').read()
+            case = photo_study._case_for(root, journal)
             if request.GET.get('method') == 'Lokal':
                 cur.execute("SET LOCAL statement_timeout = '12s'")
             if 'method' in request.GET or 'candidate' in request.GET:
-                rows = findings.history(authored.Journal('entities').read(), case)
+                rows = findings.history(journal, case)
                 state = rows[-1]['state'] if rows else findings.initial()
                 if 'candidate' in request.GET:
                     # Reopen one excluded result on demand, even after a reload.
@@ -82,7 +83,7 @@ def study(request, *, photo_key=None, photo_only=False):
                                    request.GET.get('unit',''),int(request.GET.get('offset',0)),state=state)
                 research_links.study(result.get('items', []))
                 return JsonResponse(result)
-            data = photo_study.workspace(case)
+            data = photo_study.workspace(case, journal)
             research_links.study(data['items'])
             return render(request, 'research_web/photo_study.html', {'study':data})
     except ReviewConflict:

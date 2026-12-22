@@ -44,15 +44,70 @@ def current(state):
     return state.get('current') or {}
 
 
-def enrichment_hits(query, store):
+def pair_state(store, photo, crop):
+    if not store or not photo:
+        return {}
+    try:
+        return store.match(photo, crop)
+    except ReviewError:
+        return {'stale': True}
+
+
+def line_state(store, crop, line):
+    if not store:
+        return {}
+    try:
+        return store.line(crop, line)
+    except ReviewError:
+        return {'relationship': {'stale': True}}
+
+
+def _version(state):
+    """Bind the saved decision, including a superseded source, without display fields."""
+    latest = (state.get('history') or [{}])[-1]
+    return [state.get('revision', 0), latest.get('binding'), bool(state.get('stale'))]
+
+
+def resolve_crop(store, photo, crop):
+    """Resolve the exact pair and the independent role and reading of each line."""
+    pair = pair_state(store, photo, crop)
+    status = current(pair).get('status')
+    blocked = bool(pair.get('stale') or status == 'rejected')
+    versions, lines = [], []
+    for line in crop.get('captions', []):
+        state = line_state(store, crop, line)
+        relation, reading = state.get('relationship', {}), state.get('transcription', {})
+        role = current(relation).get('role')
+        relevant = not blocked and not relation.get('stale') and role in (None, 'caption')
+        if relation.get('revision') or relation.get('stale') or (
+                relevant and (reading.get('revision') or reading.get('stale'))):
+            versions.append([line['key'], line['digest'], state.get('binding'), _version(relation),
+                             role, _version(reading) if relevant else None])
+        if not relevant or reading.get('stale'):
+            continue
+        text = current(reading).get('text', line.get('text', ''))
+        if text:
+            lines.append(dict(key=line['key'], text=text, unchecked=role is None))
+    binding = [photo and [photo['key'], photo['digest']], crop['key'], pair.get('binding'),
+               _version(pair), status, versions]
+    # Legacy citations used an empty object for a crop with no decisions.
+    # Only retain that revision when no applicable review exists.
+    reviewed = versions or pair.get('revision') or pair.get('stale')
+    return pair, lines, binding if reviewed else {}
+
+
+def enrichment_hits(query, store, *, exclude=None):
     hits = []
     for item in store.iter_transcriptions(query) if store and query else ():
         line = search.get_passage(item['passage_key'])
         if line:
             state = store.transcription(line)
             if state['revision'] == item['revision'] and current(state).get('text') == item['text']:
-                hits.append({'key': line['key'], 'page': line['payload']['page_key'], 'text': item['text'],
-                             'saved': current(state), 'digest': line['digest']})
+                hit = dict(key=line['key'], page=line['payload']['page_key'], text=item['text'],
+                           saved=current(state), digest=line['digest'])
+                if exclude and exclude(hit):
+                    continue
+                hits.append(hit)
                 if len(hits) == 10:
                     break
     return hits
@@ -74,17 +129,11 @@ def passage_review_links(passage, link):
 
 def crop_review(photo, crop, line_key, link, media_url, store):
     prior = prior_review(photo, crop) if photo else None
-    try:
-        match = store.match(photo, crop) if store and photo and crop.get('page') else {}
-    except ReviewError:
-        match = {}
+    match = pair_state(store, photo, crop)
     rows = []
     for line in crop['captions']:
         line = {**line, 'page': crop.get('page')}
-        try:
-            state = store.line(crop, line) if store and line.get('payload') and crop.get('page') else {}
-        except ReviewError:
-            state = {}
+        state = line_state(store, crop, line)
         relation = current(state.get('relationship'))
         transcription = current(state.get('transcription'))
         historic = prior and line['key'] == prior['passage_key']
@@ -94,7 +143,7 @@ def crop_review(photo, crop, line_key, link, media_url, store):
         label = ROLES.get(role) or ('Bildunterschrift · Fallbeleg' if printed else '')
         if not label and loc:
             label = ('Direkt unter dem Foto', 'Direkt über dem Foto')[loc[0]]
-        text = transcription.get('text') or printed or line.get('text', '')
+        text = transcription.get('text', printed or line.get('text', ''))
         priority = (0 if role == 'caption' or (printed and not role) else
                     3 if role in ('unrelated', 'unsure') else 1 if loc else 2)
         row = dict(key=line['key'], digest=line.get('digest'), raw=line.get('text', ''), display=text, role=role,

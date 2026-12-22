@@ -34,7 +34,8 @@
       <div class="ranks"><b>DINOv3 · {{ hit.dino|default:"–" }}</b><b>SIFT · {{ hit.sift|default:"–" }}</b></div>
       {% include 'research_web/reproduction_geometry.html' with evidence=hit.evidence only %}
       <strong>{{ hit.label }}</strong>{% if hit.title %}<span>{{ hit.title }}</span>{% endif %}
-      <a href="{{ hit.compare }}">Paar prüfen</a>
+      {% if hit.review %}<strong>{{ hit.review }}</strong>{% endif %}
+      <a href="{{ hit.compare }}">{% if hit.review %}Entscheidung ansehen{% else %}Paar prüfen{% endif %}</a>
     </article>
   {% endfor %}</div>
 </div>

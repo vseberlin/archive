@@ -38,6 +38,36 @@ def get_photo(photo_key, *, alias='workbench'):
     return next(iter(matches), None)
 
 
+def photo_ocr_batch(photos, *, alias='workbench'):
+    """Bound each photograph independently to its own record range and master bytes."""
+    wanted = []
+    for photo in photos:
+        meta = photo['payload']['metadata']
+        if not all(meta.get(k) for k in ('record_key', 'master_sha256', 'master_relative_path')):
+            continue
+        prefix = _key('tfa', 'passage', meta['record_key'])[:-1]
+        wanted.append((photo['key'], prefix + ',', prefix + ']', meta['master_sha256'].removeprefix('sha256:'),
+                       'units/tfa/' + meta['master_relative_path']))
+    results = {}
+    if wanted:
+        for row in _rows(alias, """
+            SELECT want.photo_key, hit.*
+            FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], %s::text[])
+              AS want(photo_key, lo, hi, digest, path)
+            CROSS JOIN LATERAL (
+                SELECT record_key AS key, payload::text, left(search_text, 4000) AS text,
+                       content_sha256 AS revision_hash
+                FROM workbench.record
+                WHERE unit='tfa' AND kind='passage' AND record_key >= want.lo AND record_key < want.hi
+                  AND payload->>'object_key'=want.photo_key
+                  AND payload#>>'{source,sha256}'=want.digest AND payload#>>'{source,path}'=want.path
+                ORDER BY record_key LIMIT 8
+            ) AS hit ORDER BY want.photo_key, hit.key
+        """, [list(column) for column in zip(*wanted)]):
+            results.setdefault(row.pop('photo_key'), []).append(row)
+    return results
+
+
 def visual_neighbors(photo_key, *, alias='workbench'):
     """Rank WF crop regions by exact cosine distance in the configured visual space."""
     if not photo_key:

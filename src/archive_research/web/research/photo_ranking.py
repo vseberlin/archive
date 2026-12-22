@@ -78,6 +78,9 @@ def annotate_study(items, sources, terms):
     if not seeds and not terms:
         return items
     def annotate(i):
+        if i.get('crop') and not i.get('reviewed'):
+            return
+        nearby = i['reviewed'] if i.get('crop') else i.get('snippet') or i.get('text') or ''
         if i.get('kind') == 'Foto':
             other = subject(dict(description=i['text'], title=i.get('caption'), date_text=i.get('date_text')))
             _, reasons, source = max(((*compare(s,other), source) for source,s in seeds
@@ -86,9 +89,8 @@ def annotate_study(items, sources, terms):
             if reasons:
                 reasons.insert(0,'Vergleich mit '+source['title'])
         else:
-            common = context(seeds[0][1], i.get('snippet',''),i.get('query','')) if seeds else []
+            common = context(seeds[0][1], nearby, i.get('query','')) if seeds else []
             reasons = ['Kontext · ' + ', '.join(common[:2])] if common else []
-        nearby = i.get('snippet') or i.get('text') or ''
         extra = [t for t in terms if re.search(r'(?<!\w)' + re.escape(t) + r'(?!\w)',nearby,re.I)]
         if extra:
             reasons.append('Weitere Spur · ' + extra[0])

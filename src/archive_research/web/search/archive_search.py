@@ -14,7 +14,7 @@ from ..ui import baseline
 from ..history import caption_review
 from . import workbench_records as search
 from .archive_neighbors import get_vector
-from .inventory import photo_number
+from .inventory import inventory_pattern, inventory_term, photo_number
 from ..research import page_readings
 from . import text_evidence
 from .vector_bindings import vector_is_current, vector_target_join
@@ -75,8 +75,17 @@ def coverage(*, details=True):
 
 
 # The collection menu, result list and file links must group the same records.
-_FINDING_ID = """CASE WHEN btrim(meta->>'record_key') <> '' THEN 'object:'||(meta->>'record_key')
+_FINDING_KINDS = "kind IN ('extract.catalogue_paths','extract.catalogue_record')"
+_FINDING_ID = """CASE WHEN meta->>'record_key' ~ '[^[:space:]]' THEN 'object:'||(meta->>'record_key')
                       ELSE 'row:'||record_key END"""
+_TEXT_ID = f"""CASE WHEN {_FINDING_KINDS} THEN
+    {_FINDING_ID.replace("meta->", "payload->'content'->")}
+    ELSE 'row:'||record_key END"""
+
+
+def _finding_identity(row):
+    key = row['payload']['content'].get('record_key') or ''
+    return 'object:'+key if key.strip() else 'row:'+row['key']
 
 
 def finding_counts(units):
@@ -97,9 +106,7 @@ def finding_files(rows):
     wanted = {}
     for row in rows:
         if row['kind'] in ('extract.catalogue_paths', 'extract.catalogue_record'):
-            meta = row['payload']['content']
-            key = meta.get('record_key') or ''
-            identity = 'object:'+key if key.strip(' ') else 'row:'+row['key']
+            identity = _finding_identity(row)
             wanted[(row['unit'],identity)] = row
             row['files'] = []
     if not wanted:
@@ -120,9 +127,12 @@ def finding_files(rows):
 
 def catalogue_hits(query, unit='', limit=40, offset=0):
     """One finding-aid result per object, alongside full catalogue descriptions."""
-    number = photo_number(query)
-    term = 'TFA-' + number if number else query
-    code = text_evidence.catalogue_pattern(query)
+    parsed = inventory_term(query)
+    pattern = inventory_pattern(parsed, postgres=True)
+    term = parsed if pattern or query.upper().startswith('TFA') and parsed else query
+    code = pattern or text_evidence.catalogue_pattern(term)
+    exact_pattern = f'^{pattern}$' if pattern else None
+    partial = not code or bool(re.fullmatch(r'TFA-[0-9]{2,6}', term))
     return search._rows('workbench', f"""
         WITH entries AS (
             SELECT records.unit, kind, record_key, search_text,
@@ -135,26 +145,32 @@ def catalogue_hits(query, unit='', limit=40, offset=0):
             ) records WHERE (%s='' OR u.unit=%s)
         ), found AS (
             SELECT DISTINCT ON (unit,identity) unit,kind,record_key,
-                CASE WHEN kind='catalogue.objects' THEN record_key ELSE
+                CASE WHEN kind='catalogue.objects' THEN 'row:'||record_key ELSE
                     {_FINDING_ID}
                 END AS identity, meta->>'inventory' AS inventory
             FROM entries WHERE %s='' OR (unit='tfa' AND upper(meta->>'inventory')=%s)
-                OR CASE WHEN %s='' THEN strpos(lower(meta->>'inventory'),lower(%s))>0
+                OR (%s AND (strpos(lower(meta->>'inventory'),lower(%s))>0
                         OR strpos(lower(meta->>'record_key'),lower(%s))>0
-                        OR strpos(lower(search_text),lower(%s))>0
-                    ELSE search_text ~* %s OR meta->>'inventory' ~* %s OR meta->>'record_key' ~* %s END
-            ORDER BY unit,identity,(kind='extract.catalogue_paths') DESC,
+                        OR strpos(lower(search_text),lower(%s))>0))
+                OR (%s<>'' AND (search_text ~* %s OR meta->>'inventory' ~* %s OR meta->>'record_key' ~* %s))
+            ORDER BY unit,identity,coalesce(lower(meta->>'inventory')=lower(%s)
+                                           OR meta->>'inventory' ~* %s,false) DESC,
+                     (kind='extract.catalogue_paths') DESC,
                      (meta->>'role'='preservation_master') DESC,record_key
+        ), ordered AS (
+            SELECT *, coalesce(lower(inventory)=lower(%s) OR inventory ~* %s,false) AS exact
+            FROM found
         ), chosen AS (
             SELECT *, row_number() OVER (PARTITION BY unit ORDER BY
-                (lower(inventory)=lower(%s)) DESC NULLS LAST,inventory,kind,record_key) AS n
-            FROM found
+                exact DESC,inventory,kind,record_key) AS n
+            FROM ordered
         )
         SELECT r.unit,r.kind,r.record_key AS key,r.search_text AS text,r.payload::text,r.content_sha256 AS revision_hash
-        FROM (SELECT * FROM chosen ORDER BY n,unit LIMIT %s OFFSET %s) AS hit
+        FROM (SELECT * FROM chosen ORDER BY exact DESC,n,unit LIMIT %s OFFSET %s) AS hit
         JOIN workbench.record r USING(unit,kind,record_key)
-        ORDER BY hit.n,r.unit
-    """, [unit,unit,query,term if number else None,code,query,query,query,code,code,code,term,limit,offset])
+        ORDER BY hit.exact DESC,hit.n,r.unit
+    """, [unit,unit,query,term if parsed else None,partial,term,term,term,code,code,code,code,
+          term,exact_pattern,term,exact_pattern,limit,offset])
 
 
 def lookup(key):
@@ -176,7 +192,16 @@ def _terms(term, prefix=False):
         clauses = [(f'{term}:* & !{term}', rf'\m{term}[[:alpha:]]+')]
         converter = 'to_tsquery'
     else:
-        clauses = text_evidence.code_queries(term) or [text_evidence.terms(term)]
+        inventory = inventory_term(term.strip('"'))
+        pattern = inventory_pattern(inventory, postgres=True)
+        if pattern:
+            number = inventory[4:]
+            alternatives = [f'"{inventory}"', f'TFA{number}', f'"{number}"']
+            if re.fullmatch(r'[0-9]{7}(?:-[0-9]+)*', number):
+                alternatives.append(f'"{number[:2]} {number[2:4]} {number[4:]}"')
+            clauses = [(' OR '.join(alternatives), pattern)]
+        else:
+            clauses = text_evidence.code_queries(term) or [text_evidence.terms(term)]
         converter = 'websearch_to_tsquery'
     values = ', '.join(['(%s, %s)'] * len(clauses))
     sql = f"SELECT {converter}('german', value) AS q, pattern FROM (VALUES {values}) AS clauses(value, pattern)"
@@ -190,27 +215,30 @@ def _ranked_text_rows(term, unit, limit, *, prefix=False, passages_only=False):
     group = ''
     if len(params) > 2:
         score = f'max({score})'
-        group = 'GROUP BY unit, kind, record_key'
+        group = 'GROUP BY unit, kind, record_key, identity'
     # A phrase like WF-Sender can make PostgreSQL recheck every newspaper
     # page before filtering to a small photo collection. Bound the text first
     # for these scoped phrase searches. Keep the shared index for broad searches.
     scoped = unit in UNITS and UNITS[unit].lookups == ('photo',) and ('-' in term or ' ' in term)
-    records = ("(SELECT unit, kind, record_key, search_text FROM workbench.record "
+    records = ("(SELECT unit, kind, record_key, search_text, payload FROM workbench.record "
                "WHERE unit=%s AND search_text<>'' OFFSET 0) AS scoped" if scoped else 'workbench.record')
     if scoped:
         params.append(unit)
     return search._rows('workbench', f"""
         WITH term AS ({terms}), ranked AS (
-            SELECT unit, kind, record_key, {score} AS score
+            SELECT unit, kind, record_key, {_TEXT_ID} AS identity, {score} AS score
             FROM {records}, term
             WHERE {kinds}
               AND (%s='' OR unit=%s) AND search_text <> '' AND querytree(q) <> 'T'
               AND to_tsvector('german',search_text) @@ q
               AND (pattern = '' OR search_text ~* pattern)
             {group}
+        ), distinct_hits AS (
+            SELECT DISTINCT ON (unit,identity) unit,kind,record_key,score
+            FROM ranked ORDER BY unit,identity,score DESC,record_key
         ), chosen AS (
             SELECT *, row_number() OVER (PARTITION BY unit ORDER BY score DESC,record_key) AS n
-            FROM ranked
+            FROM distinct_hits
         )
         SELECT r.unit, r.kind, r.record_key AS key, r.search_text AS text, r.payload::text, r.content_sha256 AS revision_hash
         FROM (SELECT * FROM chosen ORDER BY n, score DESC, unit, record_key LIMIT %s) AS hit
@@ -234,14 +262,14 @@ def can_search_part(query):
 def _compound_rows(query, unit, limit):
     # Incomplete photo numbers used to be available only in the picker.
     # An unqualified year should still search text, not partial inventories.
-    if re.fullmatch(r'(?:TFA[- ]?[0-9]{2,6}|[0-9]{5,6})', query, re.I):
-        inventory = re.sub(r'^TFA[- ]?', 'TFA-', query, flags=re.I)
+    inventory = inventory_term(query)
+    if inventory and re.fullmatch(r'TFA-[0-9]{2,6}', inventory):
         yield from search._rows('workbench', f"""
             SELECT {FIELDS}, content_sha256 AS revision_hash FROM workbench.record
             WHERE kind='catalogue.objects' AND (%s='' OR unit=%s)
               AND payload->'metadata'->>'inventory' ILIKE %s
-            ORDER BY unit, record_key LIMIT %s
-        """, [unit, unit, f'%{inventory}%', limit])
+            ORDER BY (lower(payload->'metadata'->>'inventory')=lower(%s)) DESC, unit, record_key LIMIT %s
+        """, [unit, unit, f'%{inventory}%', inventory, limit])
         return
     if not can_search_part(query):
         return
@@ -284,10 +312,11 @@ def photo_eligible(row):
                 and row['payload'].get('metadata', {}).get('master_relative_path'))
 
 
-def _photo_filter(key):
+def _photo_filter(key, *, seed=None):
     """Exclude the starting object, its readings and exact copies, never a shared title."""
-    seed = search.get_photo(key)
-    if not photo_eligible(seed):
+    if seed is None:
+        seed = search.get_photo(key)
+    if not photo_eligible(seed) or seed['key'] != key:
         raise ValueError('Missing source photograph')
     meta = seed['payload']['metadata']
     hashes = {(meta.get(field) or '').removeprefix('sha256:') for field in ('master_sha256', 'access_sha256')}
@@ -337,28 +366,22 @@ def _ranked_stream(fetch, initial):
 
 
 def _word_part_rows(query, unit, limit):
-    """Collapse identical path hits before the limit, without loading OCR payloads to sort."""
+    """Keep distinct finding-aid objects within the literal match window."""
     return search._rows('workbench', f"""
         WITH matches AS (
-            (SELECT unit, kind, record_key FROM workbench.record
-             WHERE (starts_with(kind,'extract.') OR kind IN ('passage','catalogue.objects'))
-               AND kind <> 'extract.catalogue_paths'
-               AND (%s='' OR unit=%s) AND search_text ILIKE %s
-             ORDER BY unit,kind,record_key LIMIT %s)
-            UNION ALL
-            SELECT u.unit, 'extract.catalogue_paths', min(p.record_key)
-            FROM workbench.unit_import u CROSS JOIN LATERAL (
-                SELECT record_key, search_text, payload->'content' AS meta FROM workbench.record
-                WHERE unit=u.unit AND kind='extract.catalogue_paths' AND search_text ILIKE %s OFFSET 0
-            ) p WHERE (%s='' OR u.unit=%s)
-            GROUP BY u.unit, COALESCE(NULLIF(meta->>'record_key',''),NULLIF(meta->>'inventory',''),p.record_key),
-                     p.search_text
+            SELECT unit, kind, record_key, {_TEXT_ID} AS identity
+            FROM workbench.record
+            WHERE (starts_with(kind,'extract.') OR kind IN ('passage','catalogue.objects'))
+              AND (%s='' OR unit=%s) AND search_text ILIKE %s
+        ), distinct_hits AS (
+            SELECT DISTINCT ON (unit,identity) unit,kind,record_key
+            FROM matches ORDER BY unit,identity,kind,record_key
         )
         SELECT r.unit,r.kind,r.record_key AS key,r.search_text AS text,r.payload::text,r.content_sha256 AS revision_hash
-        FROM (SELECT * FROM matches ORDER BY unit,kind,record_key LIMIT %s) AS hit
+        FROM (SELECT * FROM distinct_hits ORDER BY unit,kind,record_key LIMIT %s) AS hit
         JOIN workbench.record r USING(unit,kind,record_key)
         ORDER BY r.unit,r.kind,r.record_key
-    """, [unit, unit, f'%{query}%', limit, f'%{query}%', unit, unit, limit])
+    """, [unit, unit, f'%{query}%', limit])
 
 
 def _batch_excerpts(rows, size):
@@ -373,11 +396,12 @@ def text_hits(query, unit='', limit=40, *, word_part=False, passages_only=False,
         return []
     if passages_only and (unit != 'wf-sender' or word_part):
         raise ValueError('Passage comparison requires WF-Sender full text')
-    number = None if passages_only else photo_number(query)
-    term = f'"TFA-{number}" OR "{number}"' if number else query
-    identifier = bool(re.fullmatch(r'[\w.-]+[-:]\d[\w.-]*', query))
-    if identifier and not number:
-        term = '"' + query + '"'
+    inventory = '' if passages_only else inventory_term(query)
+    pattern = inventory_pattern(inventory, postgres=True)
+    term = inventory if pattern else query
+    identifier = bool(re.fullmatch(r'[\w.-]+[-:]\d[\w.-]*', term))
+    if identifier:
+        term = '"' + term + '"'
     if word_part:
         # Only the title has a trigram index. Search OCR literally on explicit
         # request, within the research view's existing statement timeout.
@@ -386,28 +410,33 @@ def text_hits(query, unit='', limit=40, *, word_part=False, passages_only=False,
         rows = _ranked_stream(lambda n: _word_part_rows(query, unit, n), limit * 2)
     else:
         rows = _ranked_stream(lambda n: _ranked_text_rows(term, unit, n, passages_only=passages_only), limit * 2)
-    if not passages_only and (identifier or number):
-        inventory = 'TFA-' + number if number else query
+    if not passages_only and (identifier or pattern):
         exact = search._rows('workbench', f"""
-            SELECT found.* FROM workbench.unit_import u
-            CROSS JOIN LATERAL (
-                SELECT {FIELDS}, content_sha256 AS revision_hash FROM workbench.record
-                WHERE unit=u.unit AND kind='extract.catalogue_paths' AND
-                      (lower(payload->'content'->>'inventory')=lower(%s)
-                       OR lower(payload->'content'->>'record_key')=lower(%s))
-                ORDER BY CASE WHEN payload->'content'->>'role'='preservation_master' THEN 0 ELSE 1 END,
-                         record_key LIMIT 12
-            ) AS found WHERE (%s='' OR u.unit=%s)
-            UNION ALL
-            SELECT found.* FROM workbench.unit_import u
-            CROSS JOIN LATERAL (
-                SELECT {FIELDS}, content_sha256 AS revision_hash FROM workbench.record
-                WHERE unit=u.unit AND kind='catalogue.objects'
-                  AND (lower(payload->'metadata'->>'inventory')=lower(%s)
-                       OR lower(payload->'metadata'->>'record_key')=lower(%s))
-                ORDER BY record_key LIMIT 12
-            ) AS found WHERE (%s='' OR u.unit=%s)
-        """, [inventory,query,unit,unit]*2)
+            WITH entries AS (
+                SELECT records.unit,kind,record_key,
+                    CASE WHEN kind='catalogue.objects' THEN payload->'metadata'
+                         ELSE payload->'content' END AS meta
+                FROM workbench.unit_import u CROSS JOIN LATERAL (
+                    SELECT unit,kind,record_key,payload FROM workbench.record
+                    WHERE unit=u.unit AND (kind='catalogue.objects' OR {_FINDING_KINDS})
+                    OFFSET 0
+                ) records WHERE (%s='' OR u.unit=%s)
+            ), distinct_hits AS (
+                SELECT DISTINCT ON (unit,identity) unit,kind,record_key,
+                    CASE WHEN kind='catalogue.objects' THEN 'row:'||record_key ELSE
+                        {_FINDING_ID} END AS identity
+                FROM entries
+                WHERE lower(meta->>'inventory')=lower(%s)
+                   OR lower(meta->>'record_key')=lower(%s)
+                   OR meta->>'inventory' ~* %s
+                ORDER BY unit,identity,(kind='extract.catalogue_paths') DESC,
+                    (meta->>'role'='preservation_master') DESC NULLS LAST,record_key
+            )
+            SELECT r.unit,r.kind,r.record_key AS key,r.search_text AS text,r.payload::text,
+                   r.content_sha256 AS revision_hash
+            FROM distinct_hits hit JOIN workbench.record r USING(unit,kind,record_key)
+            ORDER BY (r.kind='catalogue.objects') DESC,r.unit,r.record_key
+        """, [unit,unit,inventory or query,inventory or query,f'^{pattern}$' if pattern else None])
         rows = chain(exact, rows)
     seen, hits = set(), []
     if not word_part and 8 <= len(query) <= 40 and query.isalpha():
@@ -431,9 +460,8 @@ def text_hits(query, unit='', limit=40, *, word_part=False, passages_only=False,
                                        and query.casefold() not in cleaned.casefold()):
                 continue
             row['text'] = cleaned
-        if row['kind'] == 'extract.catalogue_paths':
-            c = row['payload']['content']
-            identity = (row['unit'], c.get('record_key') or c.get('inventory') or identity, row['text'])
+        if row['kind'] in ('extract.catalogue_paths', 'extract.catalogue_record'):
+            identity = (row['unit'], _finding_identity(row))
         if identity not in seen:
             hits.append(describe(row, query))
             seen.add(identity)
@@ -576,16 +604,13 @@ def _caption_evidence(store, photo, crop, key):
 
 
 def _inventory_photos(term, number):
-    # The normalized number also matches grouped digits in older catalogue rows.
-    space = '[ \u00a0]?'
-    pattern = (f'^(tfa[- ]?)?{number[:2]}{space}{number[2:4]}{space}{number[4:]}$'
-               if number else None)
+    pattern = inventory_pattern(number or term, postgres=True)
     rows = search._rows('workbench', f"""
         SELECT record_key AS key, payload::text, content_sha256 AS digest
         FROM workbench.record WHERE {search.PHOTO_FILTER}
           AND (lower(payload->'metadata'->>'inventory')=ANY(%s)
-               OR lower(payload->'metadata'->>'inventory') ~ %s)
-    """, [[term, 'tfa-' + term], pattern])
+               OR payload->'metadata'->>'inventory' ~* %s)
+    """, [[term, 'tfa-' + term], f'^{pattern}$' if pattern else None])
     return {row['key']: row for row in rows}
 
 

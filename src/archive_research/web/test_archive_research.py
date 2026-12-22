@@ -33,6 +33,39 @@ class ResearchTests(SimpleTestCase):
         self.assertEqual(first[-1]['key'], second[0]['key'])
         self.assertEqual([r['key'] for r in first[:40] + second], [f'path{i}' for i in range(0, 150, 3)])
 
+    def test_search_pages_keep_anonymous_rows_and_group_keyed_paths_and_records(self):
+        def row(index, object_key, kind):
+            return dict(unit='aeb', kind=kind, key=f'row{index}', text='Brigadebuch ' + str(index % 2),
+                        payload=dict(content=dict(record_key=object_key, inventory='same')))
+        rows = [row(i, ['','  ','\t',None][i % 4], 'extract.catalogue_paths') for i in range(150)]
+        rows += [row(i+150, f'object{i // 3}',
+                     'extract.catalogue_record' if i % 3 == 2 else 'extract.catalogue_paths')
+                 for i in range(150)]
+        expected = [r['key'] for r in rows[:150] + rows[150::3]]
+        def ranked(term, unit, limit, **kwargs):
+            return rows[:limit]
+        for word_part in (False, True):
+            with (patch.object(archive_search, '_ranked_text_rows', side_effect=ranked),
+                  patch.object(archive_search, '_prefix_rows', return_value=[]),
+                  patch.object(archive_search, '_word_part_rows', side_effect=ranked),
+                  patch.object(archive_search, '_compound_rows', return_value=[])):
+                pages = [archive_search.result_page('Brigadebuch', offset=offset, word_part=word_part)
+                         for offset in range(0, 200, 40)]
+                self.assertEqual([len(page) for page in pages], [41, 41, 41, 41, 40])
+                self.assertEqual([r['key'] for page in pages for r in page[:40]], expected)
+
+    def test_sql_groups_finding_aids_before_text_limits(self):
+        with patch.object(archive_search.search, '_rows', return_value=[]) as rows:
+            archive_search._ranked_text_rows('Brigadebuch', '', 40)
+            list(archive_search._prefix_rows('Brigadebuch', '', 40))
+            archive_search._word_part_rows('Brigadebuch', '', 40)
+        for call in rows.call_args_list:
+            sql = call.args[1]
+            self.assertIn("kind IN ('extract.catalogue_paths','extract.catalogue_record')", sql)
+            self.assertIn("payload->'content'->>'record_key'", sql)
+            self.assertIn("SELECT DISTINCT ON (unit,identity)", sql)
+            self.assertLess(sql.index('SELECT DISTINCT ON'), sql.index('LIMIT %s'))
+
     def test_seed_and_verified_copies_are_removed_before_both_page_limits(self):
         key = 'tfa:catalogue.objects:seed'
         seed = dict(key=key, unit='tfa', kind='catalogue.objects', text='Röhrenaufbau',
@@ -258,15 +291,15 @@ class ResearchTests(SimpleTestCase):
             list(archive_search._compound_rows('1963', '', 10))
             rows.assert_not_called()
             list(archive_search._compound_rows('TFA 1963', 'tfa', 10))
-            self.assertEqual(rows.call_args.args[2], ['tfa', 'tfa', '%TFA-1963%', 10])
+            self.assertEqual(rows.call_args.args[2], ['tfa', 'tfa', '%TFA-1963%', 'TFA-1963', 10])
 
     def test_exact_inventory_projections_have_matching_revision_columns(self):
         with patch.object(archive_search.search, '_rows', return_value=[]) as rows:
             archive_search.text_hits('TFA-1234567')
-        sql, = [call.args[1] for call in rows.call_args_list if 'UNION ALL' in call.args[1]]
-        left, right = sql.split('UNION ALL')
-        for branch in (left, right):
-            self.assertIn(f'SELECT {archive_search.FIELDS}, content_sha256 AS revision_hash', branch)
+        sql, = [call.args[1] for call in rows.call_args_list if 'FROM distinct_hits hit' in call.args[1]]
+        self.assertIn('r.content_sha256 AS revision_hash', sql)
+        self.assertIn('SELECT DISTINCT ON (unit,identity)', sql)
+        self.assertIn('extract.catalogue_record', sql)
 
     def test_saved_case_results_keep_current_links_and_skip_ineligible_reviews(self):
         from .history import records
@@ -330,7 +363,7 @@ class ResearchTests(SimpleTestCase):
             hit, = archive_search.text_hits('Röhre', 'aeb', word_part=True)
             self.assertEqual(hit['snippet'], 'Bildröhrenfertigung')
             self.assertIn('search_text ILIKE %s', rows.call_args.args[1])
-            self.assertEqual(rows.call_args.args[2], ['aeb', 'aeb', '%Röhre%', 80, '%Röhre%', 'aeb', 'aeb', 80])
+            self.assertEqual(rows.call_args.args[2], ['aeb', 'aeb', '%Röhre%', 80])
             self.assertFalse(archive_search.text_hits('Röhre%', word_part=True))
             rows.assert_called_once()
 
@@ -354,8 +387,17 @@ class ResearchTests(SimpleTestCase):
             hits = archive_search.photo_matches('12 34 567', '', store)
         self.assertEqual([hit['inventory'] for hit in hits], ['TFA-1234567', '12 34 567', 'TFA-0000000'])
         batch.assert_called_once()
-        self.assertRegex('TFA-12\u00a034 567'.lower(), batch.call_args.args[2][1])
+        expected = archive_search.inventory_pattern('TFA-1234567', postgres=True)
+        self.assertEqual(batch.call_args.args[2][1], '^'+expected+'$')
+        self.assertIn('\u00a0', expected)
         single.assert_called_once_with('c')
+
+    def test_inventory_review_lookup_accepts_six_digit_spellings(self):
+        for term in ('tfa495878', 'tfa 495878', 'tfa-495878'):
+            with patch.object(archive_search.search, '_rows', return_value=[]) as batch:
+                archive_search._inventory_photos(term, '')
+            expected = archive_search.inventory_pattern('TFA-495878', postgres=True)
+            self.assertEqual(batch.call_args.args[2][1], '^'+expected+'$')
 
     def test_full_number_line_and_late_conflict(self):
         self.assertTrue(reproduction._number_agrees('1234567\nBlatt Nr.', '1234567'))

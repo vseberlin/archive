@@ -8,6 +8,8 @@ from math import isclose, isfinite
 
 from django.conf import settings
 
+from .inventory import inventory_pattern
+
 
 # A complete model code may end in a single variant letter. Keep leading
 # zeroes and the suffix when generating alternate index spellings.
@@ -33,24 +35,32 @@ def code_pattern(parts, *, postgres=False):
     return left + letters + gap + digits + (gap + suffix if suffix else '') + right
 
 
-def _search_code(phrase):
+def _organisation_year(phrase):
+    match = re.fullmatch(r'([^\W\d_]+)\s+(\d{4})', phrase)
+    return match.groups() if match and 1800 <= int(match[2]) <= 2099 else None
+
+
+def _search_code(phrase, *, quoted=False):
     parts = full_code(phrase)
     # Avoid interpreting ordinary words followed by years as equipment codes.
+    if not quoted and _organisation_year(phrase):
+        return None
     if parts and (len(parts[0]) <= 6 and len(parts[1]) <= 3
-                  or parts[0].isupper()):
+                  or parts[0].isupper() or quoted):
         return parts
 
 
 def code_parts(query):
     # Preserve the old single-code query with an optional preceding phrase.
     stripped = query.strip()
-    if re.fullmatch(r'"[^" ]+(?: [^" ]+)*"', stripped):
+    quoted = bool(re.fullmatch(r'"[^" ]+(?: [^" ]+)*"', stripped))
+    if quoted:
         stripped = stripped[1:-1]
     for match in re.finditer(r'(?<!\S)[^\s]+', stripped):
         prefix = stripped[:match.start()]
         if prefix and not re.fullmatch(r'(?:[^\W\d_]+\s+)+', prefix):
             continue
-        parts = _search_code(stripped[match.start():])
+        parts = _search_code(stripped[match.start():], quoted=quoted)
         if parts and ' OR ' not in query:
             return (prefix, *parts)
 
@@ -82,7 +92,7 @@ def _code_clauses(query):
             return []
         # Quoted phrases are indivisible. For unquoted terms try the longest
         # complete code, including a separated suffix, before a shorter form.
-        match = _search_code(token.strip('"'))
+        match = _search_code(token.strip('"'), quoted=token.startswith('"'))
         if not token.startswith('"'):
             for count in (3, 2):
                 chunk = tokens[i:i+count]
@@ -128,6 +138,8 @@ def code_queries(query):
 
 
 def catalogue_pattern(query):
+    if organisation := _organisation_year(query):
+        return '^' + ''.join(r'(?=.*\m' + word + r'\M)' for word in organisation)
     parts = code_parts(query)
     if not parts:
         return ''
@@ -137,6 +149,9 @@ def catalogue_pattern(query):
 
 
 def spans(text, query):
+    inventory = inventory_pattern(query.strip('"'))
+    if inventory:
+        return [match.span() for match in re.finditer(inventory, text, re.I)][:100]
     clauses = _code_clauses(query)
     if clauses:
         patterns = []

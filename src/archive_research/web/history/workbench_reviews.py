@@ -357,6 +357,10 @@ class ReviewStore:
         evidence = {'line': _line_evidence(passage, passage.get('page'))}
         return _state(self._index, 'transcription', [passage['key']], evidence)
 
+    def reviewed_crops(self, photo_key):
+        """Return keys only. Revalidate each pair against the actual source records."""
+        return [keys[1] for kind, keys in self._index if kind == 'match' and keys[0] == photo_key]
+
     def reviewed_pairs(self):
         """Candidates only. Callers must recheck the photo, clipping and each line."""
         captions = {}

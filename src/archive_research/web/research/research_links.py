@@ -137,7 +137,8 @@ def study(items):
         # A crop may contain several automatic caption candidates. Never join
         # these texts into a name or treat them as one corrected caption.
         if item.get('crop'):
-            sources = (item.get('reviewed') or '').split(' · ')
+            lines = item.get('captionLines', [dict(text=item.get('reviewed', ''), unchecked=False)])
+            sources = [line['text'] for line in lines if not line['unchecked']] or ['']
         else:
             sources = [item.get('snippet') or item.get('text', '')[:640]]
         links = case_links(cases, key, sources[0])

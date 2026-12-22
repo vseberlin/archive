@@ -71,20 +71,25 @@ def _context(row, item):
         yield dict(id=bound['key'],revision=bound['revision_hash'],input=field,text=bound['text'][:4000])
 
 
-def annotate(items):
+def annotate(items, *, photos=None):
     """Enrich GET results only. Saving a decision does not initiate lead discovery."""
+    photos = photos or {}
+    batch = workbench_records.photo_ocr_batch(
+        photos[i['id']] for i in items if i.get('id') in photos and not i.get('stale')
+        and photos[i['id']]['digest'] == i['revision'])
     for item in items:
         if item.get('stale'):
             continue
         kind = item.get('kind')
         readings = []
         if kind=='Foto':
-            photo = workbench_records.get_photo(item['id'])
+            photo = photos.get(item['id']) or workbench_records.get_photo(item['id'])
             if not photo or photo['digest']!=item['revision']:
                 continue
             meta = photo['payload']['metadata']
+            rows = batch.get(item['id'], []) if item['id'] in photos else photo_suggestions._photo_ocr(photo)
             readings = [dict(id=r['key'],text=r['text'],revision=r['revision_hash'],input='ocr')
-                        for r in photo_suggestions._photo_ocr(photo)]
+                        for r in rows]
         elif kind=='Bild':
             row = archive_neighbors.get_vector(item['id'])
             if not row or row['vector_revision']!=item['revision']:
@@ -95,7 +100,14 @@ def annotate(items):
                 item['newspaper'] = True
             readings = list(_context(row,item))
         elif kind=='Zeitung' and item.get('crop'):
-            meta = {'caption':item.get('reviewed') or item['text']}
+            lines = item.get('captionLines', [dict(text=item.get('reviewed', ''), unchecked=False)])
+            item.update(ocr=[], leads=[], brief='')
+            for line in lines:
+                for lead in extract({'caption': line['text']}):
+                    if line['unchecked']:
+                        lead.update(unchecked=True, asserted=False, field='Bildunterschrift · ungeprüft')
+                    item['leads'].append(lead)
+            continue
         else:
             continue
         item['ocr'] = readings

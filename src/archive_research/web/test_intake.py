@@ -224,6 +224,137 @@ class PrepareTests(SimpleTestCase):
         self.assertIn('01.01.1960',top['reasons'])
         self.assertEqual(len({h['key'] for g in groups for h in g['hits']}),6)
 
+    def test_seed_copies_and_ignored_revisions_do_not_fill_text_candidates(self):
+        def photo(name, digest, text):
+            return dict(key=f'tfa:catalogue.objects:{name}', unit='tfa', kind='catalogue.objects',
+                        revision_hash=name, text=text, title=name, payload={'metadata': dict(
+                            record_key=name, inventory=name, master_relative_path=f'masters/{name}.tif',
+                            master_sha256=digest, description=text)})
+
+        seed = photo('seed', 'a' * 64, 'Quarzresonator')
+        copies = [photo(f'copy{i}', 'a' * 64, 'Quarzresonator SRS 461') for i in range(40)]
+        ignored = photo('ignore', 'b' * 64, 'Quarzresonator SRS 461')
+        changed = photo('changed', 'c' * 64, 'Quarzresonator')
+        peers = [photo(str(i), str(i) * 64, 'Quarzresonator') for i in range(1, 5)]
+        rows = [seed, *copies, ignored, changed, *peers]
+        state = {ignored['key']: ignored['revision_hash'], changed['key']: 'previous'}
+
+        def eligible(row, *, visual=False):
+            return state.get(row['key']) != row['revision_hash']
+
+        def ranked(query, limit=40, exclude=None):
+            return [r for r in rows if not exclude or not exclude(r)][:limit]
+
+        exclude = cp.search._photo_filter(seed['key'], seed=seed)
+        with patch.object(cp.search, 'text_hits', side_effect=ranked):
+            groups = [dict(phrase='Quarzresonator', role='Textanfang', hits=cp._hits(
+                'Quarzresonator', None, set(), 'Textanfang', exclude=exclude, eligible=eligible))]
+        cp._choose(groups, set(), 'compare')
+        self.assertEqual([h['key'] for h in groups[0]['hits']], [changed['key'], peers[0]['key'], peers[1]['key']])
+        self.assertIsNone(cp._branch(groups, set()))
+
+    def test_ignored_corrected_hit_cannot_branch_but_independent_reading_can(self):
+        row = hit('corrected', 'Quarzresonator TT 1')
+        row['payload']['method'] = 'caption'
+        alternate = hit('other', 'Quarzresonator TT 2', 'two')
+        store = Mock()
+        store.iter_transcriptions.return_value = store.iter_page_hits.return_value = []
+        store.transcription.return_value = dict(current=dict(text='Quarzresonator TT 2', revision=3))
+
+        def eligible(hit, *, visual=False):
+            return not (hit['key'] == 'corrected' and hit.get('correction') == 3)
+
+        with (patch.object(cp.workbench_records, 'get_passage', return_value={'key': 'corrected'}),
+              patch.object(cp.search, 'text_hits', return_value=[row])):
+            self.assertFalse(cp._hits('Quarzresonator', store, set(), eligible=eligible))
+            store.transcription.return_value['current']['revision'] = 4
+            group = dict(hits=cp._hits('Quarzresonator', store, set(), eligible=eligible))
+            self.assertEqual(cp._branch([group], set())[0], 'TT 2')
+        store.transcription.return_value['current']['revision'] = 3
+        with (patch.object(cp.workbench_records, 'get_passage', return_value={'key': 'corrected'}),
+              patch.object(cp.search, 'text_hits', return_value=[row, alternate])):
+            group = dict(hits=cp._hits('Quarzresonator', store, set(), eligible=eligible))
+            code, origin = cp._branch([group], set())
+            self.assertEqual((code, origin['key']), ('TT 2', 'other'))
+
+    def test_corrected_caption_lookup_refills_after_ignored_readings(self):
+        rows = [dict(hit(f'cap{i}', 'Gerät TT 1', f'page{i}'), digest=f'digest{i}') for i in range(11)]
+        for row in rows:
+            row['payload']['method'] = 'caption'
+        by_key = {row['key']: row for row in rows}
+        store = Mock()
+        store.iter_page_hits.return_value = []
+        store.iter_transcriptions.return_value = [dict(passage_key=r['key'], revision=3, text='Quarzresonator TT 2')
+                                                  for r in rows]
+        store.transcription.return_value = dict(revision=3, current=dict(text='Quarzresonator TT 2', revision=3))
+
+        def eligible(row, *, visual=False):
+            self.assertEqual(row['correction'], 3)
+            return row['key'] == 'cap10'
+
+        with (patch.object(cp.workbench_records, 'get_passage', side_effect=by_key.get),
+              patch.object(cp.search, 'lookup', side_effect=by_key.get),
+              patch.object(cp.search, 'text_hits', return_value=[])):
+            result = cp._hits('Quarzresonator', store, set(), eligible=eligible)
+        self.assertEqual([r['key'] for r in result], ['cap10'])
+        self.assertEqual(cp._branch([dict(hits=result)], set())[0], 'TT 2')
+
+    def test_replaced_raw_matches_do_not_consume_the_text_window(self):
+        rows = [hit(f'cap{i}', 'Quarzresonator TT 1', f'page{i}') for i in range(41)]
+        for row in rows[:-1]:
+            row['payload']['method'] = 'caption'
+        store = Mock()
+        store.iter_page_hits.return_value = store.iter_transcriptions.return_value = []
+        store.transcription.return_value = dict(current=dict(text='Something else', revision=1))
+
+        def ranked(query, limit, exclude):
+            return [r for r in rows if not exclude(r)][:limit]
+
+        with (patch.object(cp.workbench_records, 'get_passage', return_value=rows[0]),
+              patch.object(cp.search, 'text_hits', side_effect=ranked)):
+            result = cp._hits('Quarzresonator', store, set(), eligible=lambda row: True)
+        self.assertEqual([r['key'] for r in result], ['cap40'])
+
+    def test_refill_past_twenty_skipped_images(self):
+        rows = [dict(key=f'tfa:embedding:{i}', unit='tfa', kind='embedding', text='fixture',
+                     vector_revision='v', payload={}) for i in range(26)]
+        with (patch.object(cp.visual_search, 'for_record', return_value=(None, rows[:20], [], {})),
+              patch.object(cp.archive_neighbors, 'visual_neighbors', return_value=rows) as refill):
+            selected = cp._visual(rows[0], None, exclude=lambda row: row in rows[:20])
+        self.assertEqual(selected, rows[20:])
+        refill.assert_called_once_with(rows[0]['key'], revision='v', limit=40)
+
+    def test_images_refill_after_ignoring_current_source_and_copy_with_different_access(self):
+        def photo(name, digest):
+            return dict(key=f'tfa:catalogue.objects:{name}', unit='tfa', kind='catalogue.objects',
+                        revision_hash=name, text=name, payload={'metadata': dict(
+                            record_key=name, inventory=name, master_relative_path=f'masters/{name}.tif',
+                            master_sha256=digest)})
+
+        def image(photo):
+            name = photo['revision_hash']
+            return dict(key=f'tfa:embedding:{name}', unit='tfa', kind='embedding', text=name,
+                        vector_revision=f'vector-{name}', target_revision=name,
+                        payload=dict(object_key=photo['key'], source=dict(sha256='f' * 64)))
+
+        seed = photo('seed', 'a' * 64)
+        copy = photo('copy', 'a' * 64)
+        ignored = photo('ignore', 'b' * 64)
+        others = [photo(str(i), str(i) * 64) for i in range(1, 8)]
+        records = {row['key']: row for row in [seed, copy, ignored, *others]}
+        matches = [image(row) for row in records.values()]
+        exclude = cp.search._photo_filter(seed['key'], seed=seed)
+
+        def eligible(row, *, visual=False):
+            self.assertTrue(visual)
+            return row['payload']['object_key'] != ignored['key']
+
+        with (patch.object(cp.search, 'lookup', side_effect=records.get),
+              patch.object(cp.visual_search, 'for_record', return_value=(None, matches, [], {})) as search):
+            selected = cp._visual(image(seed), None, exclude=exclude, eligible=eligible)
+        self.assertEqual(search.call_args.kwargs['limit'], 20)
+        self.assertEqual([row['payload']['object_key'] for row in selected], [r['key'] for r in others[:6]])
+
     def test_follow_up_skips_unrelated_sentence_year_and_code_alias(self):
         item = dict(hit('p',''),excerpt='XX 12 und XX12. DDR 1984. Neue Notiz AB 44.',
                     matched='XX 12',before='')

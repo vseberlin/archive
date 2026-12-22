@@ -7,8 +7,23 @@ from django.shortcuts import render
 from django.views.decorators.http import require_GET
 
 from ..access import operator
-from ..search import reproduction_search
+from ..history import caption_review
+from ..search import reproduction_search, workbench_records
 from .workbench import shell_context
+
+
+def _label_reviews(context, seed):
+    store = caption_review.configured_store()
+    if not store:
+        return
+    for hit in context['hits']:
+        photo, crop = (hit['key'], seed) if context['reverse'] else (seed, hit['key'])
+        if crop not in store.reviewed_crops(photo):
+            continue
+        obj = workbench_records.get_photo(photo)
+        region = workbench_records.get_crop(crop)
+        match = caption_review.pair_state(store, obj, region) if obj and region else {}
+        hit['review'] = caption_review.MATCHES.get(caption_review.current(match).get('status'), 'Belegstand geändert')
 
 
 @login_required
@@ -27,6 +42,7 @@ def search(request):
         return HttpResponse('Eine Bildsuche läuft bereits. Bitte gleich erneut versuchen.', status=429)
     try:
         context = reproduction_search._results(key, key.startswith('wf-sender:'))
+        _label_reviews(context, key)
         panel = settings.PROJECT.get('reproduction_panel') or {}
         context.update(has_panel=bool(panel), has_reverse=bool(panel.get('reverse_report')))
     except (ValueError, DatabaseError):

@@ -6,6 +6,7 @@ import re
 from django.http import Http404
 
 from archive_research.workbench_inputs import InputIntegrityError, _key
+from ..history import caption_review
 from ..research import wf_directory
 from ..links import _url
 from .workbench_records import _rows
@@ -67,15 +68,13 @@ def _same_source(a, b):
 
 def _caption_keys(row):
     p = row['payload']
-    # Ambiguous caption assignments are excluded from corroboration. Even the
-    # one remaining caption is still a machine-proposed text association.
-    captions = p.get('caption_candidates', [])
-    if p.get('method') == 'wf-figure' and len(captions) == 1 and p.get('page_key'):
-        return [_key('wf-sender', 'passage', 'caption', p['page_key'], captions[0])]
+    if p.get('method') == 'wf-figure' and p.get('page_key'):
+        return [_key('wf-sender', 'passage', 'caption', p['page_key'], key)
+                for key in p.get('caption_candidates', [])]
     return []
 
 
-def _evidence(row, target, captions):
+def _evidence(row, target, store):
     """Return the record, its source kind label and the text suitable for matching."""
     if not target:
         return None
@@ -91,12 +90,11 @@ def _evidence(row, target, captions):
     if row['unit'] == 'wf-sender':
         if not _same_source(row['payload'].get('source', {}), p.get('source', {})):
             return None
-        for key in _caption_keys(target):
-            caption = captions.get(key)
-            if (caption and caption['payload'].get('method') == 'caption'
-                    and caption['payload'].get('source') == p.get('source')
-                    and caption['payload'].get('page_key') == p['page_key']):
-                return caption, 'Bildunterschrift (Vorschlag)', caption['text']
+        _, lines, _ = caption_review.resolve_crop(store, None, target)
+        for line in lines:
+            if not line['unchecked'] or len(_caption_keys(target)) == 1:
+                label = 'Bildunterschrift (Vorschlag)' if line['unchecked'] else 'Bildunterschrift (geprüft)'
+                return line, label, line['text']
     if row['unit'] == 'trafo':
         src = row['payload'].get('source', {})
         if src.get('page') is not None and _same_source(src, p.get('source', {})):
@@ -121,11 +119,33 @@ def corroborate(seed, rows):
         return
     refs = [_reference(row) for row in rows]
     targets = _lookup([seed_ref, *refs])
-    captions = _lookup([key for target in targets.values() for key in _caption_keys(target)])
-    start = _evidence(seed, targets.get(seed_ref), captions)
+    store = caption_review.configured_store()
+    crops = [t for t in targets.values() if t['payload'].get('method') == 'wf-figure']
+    captions = _lookup([key for crop in crops for key in _caption_keys(crop)])
+    pages = _lookup([_key('wf-sender', 'page', c['payload']['page_key'])
+                     for c in crops if not c.get('page') and c['payload'].get('page_key')]) if store else {}
+    for crop in crops:
+        p = crop['payload']
+        page = crop.get('page') or pages.get(_key('wf-sender', 'page', p.get('page_key')))
+        lines = [captions[k] for k in _caption_keys(crop) if k in captions
+                 and captions[k]['payload'].get('method') == 'caption'
+                 and captions[k]['payload'].get('source') == p.get('source')
+                 and captions[k]['payload'].get('page_key') == p['page_key']]
+        targets[crop['key']] = dict(crop, page=page, captions=lines)
+    root = targets.get(seed_ref)
+    start = _evidence(seed, root, store)
     if not start or not start[2].strip():
         return
-    evidence = [_evidence(row, targets.get(ref), captions) for row, ref in zip(rows, refs, strict=True)]
+
+    def candidate(row, target):
+        if target and {seed['unit'], row['unit']} == {'wf-sender', 'tfa'}:
+            photo, crop = (root, target) if seed['unit'] == 'tfa' else (target, root)
+            pair = caption_review.pair_state(store, photo, crop)
+            if pair.get('stale') or caption_review.current(pair).get('status') == 'rejected':
+                return None
+        return _evidence(row, target, store)
+
+    evidence = [candidate(row, targets.get(ref)) for row, ref in zip(rows, refs, strict=True)]
     if not any(item and item[2].strip() for item in evidence):
         return
 

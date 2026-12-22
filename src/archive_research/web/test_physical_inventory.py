@@ -11,7 +11,7 @@ from .ui import workbench_catalogue
 
 
 class PhysicalInventoryTests(SimpleTestCase):
-    def test_bestand_normalizes_only_the_complete_tfa_number(self):
+    def test_bestand_normalizes_complete_tfa_numbers_and_retains_suffixes(self):
         select = self.enterContext(patch.object(workbench_catalogue.archive_search.search,'_rows'))
         select.return_value = [dict(unit='tfa',kind='catalogue.objects',key='internal-key',text='Foto',
                                     payload={'metadata':{'inventory':'TFA-1234567','title':'Foto'}})]
@@ -22,11 +22,17 @@ class PhysicalInventoryTests(SimpleTestCase):
         self.assertTrue(row['physical_inventory'])
         self.assertIsNone(row['uid'])
 
-        workbench_catalogue._objects('', 'TFA-1234567-02', 0)
-        params = select.call_args.args[2]
-        self.assertIsNone(params[3])
-        self.assertEqual(params[4], '')  # No equipment-code filter for a partial inventory.
-        self.assertEqual(params[5], 'TFA-1234567-02')
+        for query in ('TFA 495878', 'TFA495878', 'TFA-495878'):
+            workbench_catalogue._objects('', query, 0)
+            params = select.call_args.args[2]
+            self.assertEqual(params[3], 'TFA-495878')
+            self.assertEqual(params[5:8], ['TFA-495878'] * 3)
+        for query in ('TFA1234567-02', 'TFA 1234567-02', 'TFA-1234567-02'):
+            workbench_catalogue._objects('', query, 0)
+            params = select.call_args.args[2]
+            self.assertEqual(params[3], 'TFA-1234567-02')
+            self.assertFalse(params[4])
+            self.assertEqual(params[5], 'TFA-1234567-02')
 
     def test_bestand_uses_valid_payload_uid_and_never_uses_record_key_as_uid(self):
         cursor = Mock()

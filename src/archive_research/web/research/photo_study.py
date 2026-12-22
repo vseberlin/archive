@@ -2,7 +2,6 @@
 import re
 from hashlib import sha256
 from pathlib import PurePosixPath
-from urllib.parse import parse_qs, urlsplit
 
 from django.http import Http404, JsonResponse
 
@@ -78,19 +77,35 @@ def _document(key, store=None):
     return item
 
 
-def evidence(key, reviews=None, store=None):
+def _photo_item(key, meta, rev):
+    prefix = UNITS[key.partition(':')[0]].inventory_prefix
+    return dict(id=key, title=meta['inventory'], shortTitle=meta['inventory'].removeprefix(prefix+'-'),
+                caption=meta['title'], text=meta.get('description') or '', date_text=meta.get('date_text',''),
+                kind='Foto', revision=rev, image=_media_url('photo', key, rev),
+                thumb=_media_url('photo-thumb', key, rev))
+
+
+def _crop_decisions(store, photo, crop):
+    pair, lines, binding = caption_review.resolve_crop(store, photo, crop)
+    status = caption_review.current(pair).get('status')
+    fields = dict(confirmedPrint=status == 'accepted', rejected=status == 'rejected', reviewStale=bool(pair.get('stale')),
+                  captionLines=lines, reviewed=' · '.join(l['text'] for l in lines if not l['unchecked']))
+    if status or pair.get('stale'):
+        label = caption_review.MATCHES.get(status, 'Quellen geändert')
+        fields.update(group='Geprüft · '+label, review=label, pairRevision=pair.get('revision'),
+                      compare=_url('workbench_compare', photo=photo['key'], crop=crop['key'],
+                                   photo_revision=photo['digest'], crop_revision=crop['digest']))
+    return fields, binding
+
+
+def evidence(key, *, photo=None, store=None):
     require(isinstance(key, str) and 0 < len(key) <= 1024 and '\x00' not in key, 'Invalid record')
     profile, kind = record_type(key)
     if (profile,kind) == ('photo','catalogue.objects'):
         row = search.get_photo(key)
         if not row:
             return _document(key, store)
-        meta, rev = row['payload']['metadata'], row['digest']
-        prefix = UNITS[key.partition(':')[0]].inventory_prefix
-        return dict(id=key, title=meta['inventory'], shortTitle=meta['inventory'].removeprefix(prefix+'-'),
-                    caption=meta['title'], text=meta.get('description') or '', date_text=meta.get('date_text',''),
-                    kind='Foto', revision=rev, image=_media_url('photo', key, rev),
-                    thumb=_media_url('photo-thumb', key, rev))
+        return _photo_item(key, row['payload']['metadata'], row['digest'])
     if profile == 'issue' and kind in ('region','passage'):
         crop = kind == 'region'
         row = search.get_crop(key) if crop else search.get_passage(key)
@@ -99,12 +114,11 @@ def evidence(key, reviews=None, store=None):
         image = _media_url('crop' if crop else 'passage-page', key, rev)
         captions = row.get('captions', [])
         binding = [rev, page['digest'], *[c['digest'] for c in captions]]
-        review = (reviews or {}).get(key, {})
-        binding.append(review)
+        review, decisions = _crop_decisions(store, photo, row) if crop else ({}, {})
+        binding.append(decisions)
         reading = {'native-pdf-text':'PDF-Text', 'pdf-text':'PDF-Text', 'ocr':'OCR',
                    'caption':'Mögliche Bildunterschrift'}.get(row['payload'].get('method'))
         item = dict(**review, id=key, kind='Zeitung', title=row['payload']['page_key'],
-                    confirmedPrint=review.get('review') == caption_review.MATCHES['accepted'],
                     caption='Ausschnitt' if crop else reading or 'Zeitungsseite', image=image, thumb=image,
                     page=_media_url('leaf', page['key'], page['digest']), crop=crop, markable=not crop, digest=rev,
                     revision=sha256(findings.line(binding)).hexdigest(),
@@ -210,7 +224,7 @@ def _shorter_queries(query):
     return list(dict.fromkeys(t for t in terms if len(t.strip('"')) >= 3 and not t.isdecimal()))[:6]
 
 
-def comparison_context(original, sources, state, query):
+def comparison_context(original, sources, state, query, case=None):
     def current(k):
         source = sources.get(k)
         return source and not source.get('stale') and not findings.ignored(state,k,source['revision'])
@@ -220,9 +234,10 @@ def comparison_context(original, sources, state, query):
         if current(k) and 'supported' in link.get('meanings',{}).values() and sources[k].get('kind')=='Foto':
             peers.append(sources[k])
     terms = {}
-    for answer in state.get('answers',{}).values():
+    questions = findings.questions(case, state) if case and state.get('answers') else {}
+    for key, answer in state.get('answers',{}).items():
         if (answer['status']=='supported' and answer['refs'] and all(current(k) for k in answer['refs'])):
-            for tag in answer.get('tags',[]):
+            for tag in findings.answer_tags(questions.get(key, {}), answer):
                 if 3 <= len(tag) <= 80 and tag.casefold() != query.strip('"').casefold():
                     terms.setdefault(tag.casefold(),tag)
     return peers, list(terms.values())[:40]
@@ -264,16 +279,23 @@ def _photo_case(row):
                 photos=[dict(key=key, revision=row['digest'], group='Ausgangsfoto')])
 
 
-def _case_for(key):
+def _case_for(key, journal=None):
     if not key or findings.is_study_photo(key):
         return findings.plan()
     require(record_type(key)==('photo','catalogue.objects'), 'Invalid photograph')
     row = search.get_photo(key)
     require(archive_search.photo_eligible(row), 'Missing photograph')
-    saved = findings.saved_case(authored.Journal('entities').read(),key)
+    saved = findings.saved_case(authored.Journal('entities').read() if journal is None else journal, key)
     if saved and saved['photos'][0]['revision'] != row['digest']:
         raise ReviewConflict('Changed photograph')
     return saved or _photo_case(row)
+
+
+def _image_target(hit):
+    payload = hit['payload']
+    key = (payload.get('object_key') if hit['profile']=='photo' else
+           payload.get('region_key') if hit['profile']=='issue' else None)
+    return key or hit['key']
 
 
 def _suggestions(key, purpose, resolve, state):
@@ -281,7 +303,32 @@ def _suggestions(key, purpose, resolve, state):
     if not photo_suggestions.BUSY.acquire(blocking=False):
         return dict(error='Lokale Suche läuft bereits. Bitte gleich erneut versuchen.')
     try:
-        bundle = {}
+        resolved = {}
+
+        def fetch(target):
+            if target not in resolved:
+                resolved[target] = resolve(target)
+            return resolved[target]
+
+        def allowed(item):
+            return (not item.get('rejected') and not item.get('reviewStale')
+                    and not findings.ignored(state, item['id'], item['revision']))
+
+        def eligible(hit, *, visual=False):
+            if visual:
+                target = _image_target(hit)
+            else:
+                target = hit['key'] if hit.get('correction') else _passage_key(hit)
+            if target == key:
+                return False
+            if target not in state.get('ignored', {}) and record_type(target) != ('issue', 'region'):
+                return True
+            try:
+                return allowed(fetch(target))
+            except (ValueError, KeyError, OSError, Http404):
+                return False
+
+        bundle = {'eligible': eligible}
         for _ in photo_suggestions.prepare(bundle,key,purpose=purpose):
             pass
         items, seen = [], {key}
@@ -291,7 +338,9 @@ def _suggestions(key, purpose, resolve, state):
             if target in seen:
                 return
             try:
-                item = dict(resolve(target), reason=reason, unit=target.partition(':')[0])
+                item = dict(fetch(target), reason=reason, unit=target.partition(':')[0])
+                if not allowed(item):
+                    return
             except (ValueError, KeyError, OSError, Http404):
                 warnings.append('Ein Beleg ist derzeit nicht verfügbar.')
                 return
@@ -317,10 +366,7 @@ def _suggestions(key, purpose, resolve, state):
                 reason = ' · '.join([group['role'], group['phrase'], *hit['reasons']])
                 add(hit['key'] if hit.get('correction') else _passage_key(hit),reason,hit)
         for rank, hit in enumerate(bundle.get('images', []),1):
-            payload = hit['payload']
-            target = (payload.get('object_key') if hit['profile']=='photo' else
-                      payload.get('region_key') if hit['profile']=='issue' else None)
-            add(target or hit['key'],f'Bildähnlichkeit · Rang {rank}')
+            add(_image_target(hit),f'Bildähnlichkeit · Rang {rank}')
         return dict(items=photo_leads.annotate(_visible(items,state)), missing=[],
                     warnings=list(dict.fromkeys(warnings)), terms=[g['phrase'] for g in groups])
     finally:
@@ -365,13 +411,17 @@ def discovery(case, method, query, unit='', offset=0, *, state=None):
         require(0 <= offset <= archive_search.MAX_OFFSET and offset % size == 0, 'Invalid offset')
         rows = archive_search.result_page(term, unit, offset, catalogue_only=method == 'Katalog',
                                           exclude_photo=key)
-        seen = set()
+        seen, photos = set(), {}
         for row in rows[:size]:
             target = _passage_key(row)
             if target == key or target in seen:
                 continue
             seen.add(target)
-            item = resolve(target)
+            if target == row['key'] and row.get('revision_hash') and archive_search.photo_eligible(row):
+                photos[target] = dict(row, digest=row['revision_hash'])
+                item = _photo_item(target, row['payload']['metadata'], row['revision_hash'])
+            else:
+                item = resolve(target)
             kind = row['kind'] if target==row['key'] else 'passage'
             item.update(unit=row['unit'],reason=label(row['unit'])+' · '+archive_search.LABELS.get(kind,item['caption']))
             _highlight(item,term,row['text'] if target==row['key'] and not item.get('correction') else item['text'])
@@ -383,9 +433,9 @@ def discovery(case, method, query, unit='', offset=0, *, state=None):
             sources = {key:original}
             if state.get('links') or state.get('answers'):
                 sources = findings.load_sources(case,state,resolve)
-            peers, terms = comparison_context(original, sources, state, term)
+            peers, terms = comparison_context(original, sources, state, term, case)
             hits = photo_ranking.annotate_study(hits, peers, terms)
-        return dict(items=photo_leads.annotate(hits),missing=missing,
+        return dict(items=photo_leads.annotate(hits, photos=photos),missing=missing,
                     alternatives=_shorter_queries(term) if not rows and not offset else [],
                     more=len(rows)>size,offset=offset,unit=unit,
                     archive_url=_url('archive_research', q=term, unit=unit,
@@ -396,40 +446,36 @@ def discovery(case, method, query, unit='', offset=0, *, state=None):
 
 
 def resolver(case):
-    root = case['photos'][0]['key']
     store = caption_review.configured_store()
-    reviews = {}
-    for pair in archive_search.photo_matches('', '', store, record_key=root):
-        key = parse_qs(urlsplit(pair['crop']).query)['key'][0]
-        reviews[key] = dict(group='Prüfen · '+pair['label'], review=pair['label'],
-                            reviewed=' · '.join(l['text'] for l in pair['lines']), compare=pair['comparison'],
-                            pairRevision=pair['revision'])
-    return lambda key: evidence(key, reviews, store), reviews
+    keys = store.reviewed_crops(case['photos'][0]['key']) if store else ()
+    return current_evidence(case, store=store), keys
 
 
-def current_evidence(case=None):
-    # Resolve reviewed newspaper bindings only when a crop is actually cited.
-    resolve = store = None
+def current_evidence(case=None, *, store=None):
+    # For saves, take the snapshot lazily inside the journal lock.
+    photo = None
+
     def get(key):
-        nonlocal resolve, store
-        if record_type(key) == ('issue','region'):
-            if resolve is None:
-                resolve, _ = resolver(case or findings.plan())
-            return resolve(key)
+        nonlocal store, photo
         profile, kind = record_type(key)
-        if kind in page_readings.KINDS or (profile,kind)==('issue','passage'):
+        if kind in page_readings.KINDS or (profile == 'issue' and kind in ('region', 'passage')):
             if store is None:
                 store = caption_review.configured_store()
-            return evidence(key, store=store)
+            if profile == 'issue' and kind == 'region' and photo is None:
+                root = (case or findings.plan())['photos'][0]
+                photo = search.get_photo(root['key'])
+                if not photo or photo['key'] != root['key'] or photo['digest'] != root.get('revision', photo['digest']):
+                    raise ReviewConflict('Changed photograph')
+            return evidence(key, photo=photo, store=store)
         return evidence(key)
     return get
 
 
-def workspace(case=None):
+def workspace(case=None, journal=None):
     case = case or findings.plan()
     require(all(rule['group'] in findings.GOALS for rule in lead_rules.RULES)
             and set(lead_rules.IMAGE_SEARCH)<=set(findings.GOALS), 'Unknown research direction')
-    rows = findings.history(authored.Journal('entities').read(), case)
+    rows = findings.history(authored.Journal('entities').read() if journal is None else journal, case)
     snap = findings.snapshot(case, rows)
     state = snap['state']
     root = case['photos'][0]['key']
@@ -440,7 +486,11 @@ def workspace(case=None):
             _highlight(sources[k],saved['query'])
     for key in reviews:
         if key not in sources:
-            sources[key] = resolve(key)
+            try:
+                sources[key] = resolve(key)
+            except (ValueError, KeyError, OSError, Http404):
+                # A missing uncited clipping cannot prevent opening the photograph.
+                continue
     cited = None
     if case.get('photo_study'):
         page = description_leads._page(sources[root]['text'][:12000])

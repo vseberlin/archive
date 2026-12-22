@@ -50,6 +50,22 @@ class StudyTests(SimpleTestCase):
     def hits(self, term='', key=''):
         return study.matches(self.data,term,key,self.items.__getitem__)
 
+    def test_default_tags_match_comparison_and_deliberate_removal_survives_reload(self):
+        self.case['questions'][0]['tags'] = ['SRS 461']
+
+        def check(snapshot, expected):
+            self.assertEqual(snapshot['auto']['tags'], ', '.join(expected))
+            _, terms = photo_study.comparison_context(self.items['a'], self.items, snapshot['state'], '', self.case)
+            self.assertEqual(terms, expected)
+
+        check(self.answer(tags=''), ['SRS 461'])
+        self.assertTrue(self.hits('SRS 461'))
+        check(self.answer(tags='TT 9', tags_edited=True), ['TT 9'])
+        check(self.answer(tags='', tags_edited=True), [])
+        check(study.snapshot(self.case, study.history(self.data)), [])
+        self.assertFalse(self.hits('SRS 461'))
+        check(self.answer(tags=''), [])
+
     def test_staff_and_csrf(self):
         url = reverse('study')
         req = RequestFactory().get(url)
@@ -124,13 +140,15 @@ class StudyTests(SimpleTestCase):
         self.assertFalse(self.hits(key='a'))
         self.assertEqual(before,self.data)
 
-    def test_reviewed_caption_change_invalidates_comparison(self):
+    def test_caption_source_change_invalidates_comparison(self):
         key='wf-sender:region:example'
-        row=dict(digest='one',page=dict(key='page',digest='two'),payload={'page_key':'Nr. 1'})
+        line=dict(key='line', digest='three', text='Raw')
+        row=dict(digest='one',key=key,page=dict(key='page',digest='two'),payload={'page_key':'Nr. 1'},
+                 captions=[line])
         with patch.object(photo_study.search,'get_crop',return_value=row):
-            previous=photo_study.evidence(key,{key:{'reviewed':'Korrektur'}})
+            previous=photo_study.evidence(key)
+            line['digest']='four'
             self.assertNotEqual(previous['revision'],photo_study.evidence(key)['revision'])
-            self.assertNotEqual(previous['revision'],photo_study.evidence(key,{key:{'reviewed':'Neue Lesung'}})['revision'])
 
     def test_goals_and_pins_are_not_findings(self):
         self.save('direction',goals=['Personen'],roles=['Besteller'])
@@ -285,6 +303,28 @@ class PhotoLeadTests(SimpleTestCase):
         data['rule'][0]['search']='external'
         with self.assertRaises(ValueError):
             lead_rules.load(data)
+
+    def test_batch_uses_only_visible_bound_photographs_and_keeps_each_reading_separate(self):
+        items = [dict(kind='Foto', id=k, revision='rev') for k in ('a', 'b', 'c', 'd')]
+        items[2]['stale'] = True
+        items[3]['revision'] = 'old'
+        photos = {k:dict(key=k, digest='rev', payload=dict(metadata=dict(
+            record_key=k, master_relative_path=k+'.tif', master_sha256='sha256:'+k*64)))
+                  for k in 'abcd'}
+        rows = [dict(photo_key=k, key='ocr-'+k, text='TT 1', revision_hash='rev-'+k) for k in 'ba']
+        with (patch.object(photo_leads.workbench_records, '_rows', return_value=rows) as query,
+              patch.object(photo_leads.workbench_records, 'get_photo') as get):
+            photo_leads.annotate(items, photos=photos)
+        get.assert_not_called()
+        query.assert_called_once()
+        alias, sql, args = query.call_args.args
+        self.assertEqual(alias, 'workbench')
+        self.assertEqual(args[0], ['a', 'b'])
+        self.assertEqual(args[3:], [['a'*64, 'b'*64], ['units/tfa/a.tif', 'units/tfa/b.tif']])
+        for condition in ('LIMIT 8', 'want.photo_key', 'want.digest', 'want.path'):
+            self.assertIn(condition, sql)
+        self.assertEqual([i['ocr'][0]['revision'] for i in items[:2]], ['rev-a', 'rev-b'])
+        self.assertTrue(all('ocr' not in i for i in items[2:]))
 
     def test_annotates_all_proposals_and_keeps_each_source(self):
         def photo(k):

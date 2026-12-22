@@ -475,21 +475,25 @@
       }
       if(points.children.length>1)body.append(points);
     }
-    const answer=(status,value,ids,tags)=>save({action:'answer',key:q.id,status,text:value,refs:ids,tags});
+    const currentTags=(a?.tags??q.tags??[]).join(', ');
+    const answer=(status,value,ids,tags,edited=a?.tags_edited||false)=>
+      save({action:'answer',key:q.id,status,text:value,refs:ids,tags,tags_edited:edited});
     const actions=row();
-    if(!incomplete&&wording&&refs.length&&a?.status!=='supported')actions.append(button('Bestätigen',()=>answer('supported',wording,refs,(a?.tags||[]).join(', ')),'primary'));
+    if(!incomplete&&wording&&refs.length&&a?.status!=='supported')actions.append(button('Bestätigen',()=>answer('supported',wording,refs,currentTags),'primary'));
     actions.append(button(wording?'Korrigieren':'Antwort hinzufügen',()=>{
-      const val=input('Antwort',wording,4), tags=input('Schlagwörter',(a?.tags||[]).join(', ')), citing=citations(refs);
+      const val=input('Antwort',wording,4), tags=input('Schlagwörter',currentTags), citing=citations(refs);
       function submit(status){
         if(!citing.values().length)return error('Bitte mindestens einen Beleg auswählen.');
         if(status==='supported'&&!val.value.trim())return error('Bitte eine Antwort eintragen.');
-        answer(status,val.value,citing.values(),tags.value);
+        const edited=!!a?.tags_edited||tags.value!==currentTags;
+        const changed=!edited&&val.value.trim()!==q.answer&&currentTags===(q.tags||[]).join(', ');
+        answer(status,val.value,citing.values(),changed?'':tags.value,edited);
       }
       edit(q.title,val,note('Schlagwörter ergänzen, durch Komma getrennt'),tags,note('Belege auswählen'),citing,
         row(button('Bestätigen',()=>submit('supported'),'primary'),button('Als offene Antwort behalten',()=>submit('open'))));
     }));
     if(!incomplete&&refs.length)actions.append(button(a&&a.status!=='open'?'Wieder öffnen':'Zurückstellen',
-      ()=>answer(a&&a.status!=='open'?'open':'deferred',wording,refs,(a?.tags||[]).join(', '))));
+      ()=>answer(a&&a.status!=='open'?'open':'deferred',wording,refs,currentTags)));
     if(q.id in state().custom)actions.append(button('Spur entfernen',()=>save({action:'remove',key:q.id}),'plain'));
     for(const method of study.imageSearch?.[q.group]||[]){
       actions.append(button(method==='Abdruck'?'Abdrucksuche':'Ähnliche Bilder · '+method,()=>discover(method)));
@@ -644,6 +648,7 @@
     const tests={
       'Alle':()=>true,'Belegt':confirmed,'Verknüpft':i=>i.id in s.links,'Merkliste':i=>s.pins.includes(i.id),
       'Bilder':i=>['Bild','Foto'].includes(i.kind),'Zeitungen':i=>i.kind==='Zeitung'||i.newspaper,'Texte':i=>i.kind==='Text',
+      'Kein Abdruck':i=>i.rejected,
       'Vorschläge':i=>i.id!==root&&!s.links[i.id]&&!i.review,
       'Suchergebnis':i=>results.includes(i.id)
     };
