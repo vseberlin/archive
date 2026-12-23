@@ -1,5 +1,7 @@
 """Run the pre-graph rehearsal on a local archive copy. No network or live workbench writes."""
 import argparse
+import json
+import runpy
 import os
 from pathlib import Path
 
@@ -12,7 +14,21 @@ def main():
     parser.add_argument('--panel', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--run', action='store_true', help='Also collect unscored A traces for every question')
+    parser.add_argument('--reference', type=Path, help='Require identical ordered evidence to this complete replay')
+    parser.add_argument('--requests-output', type=Path, help='Also exercise staff GETs against the disposable copy')
+    parser.add_argument('--case-snapshot', type=Path, help='Private read-only SQLite case snapshot for staff GETs')
     args = parser.parse_args()
+    if args.reference and (not args.run or args.reference == args.output):
+        parser.error('Comparison needs --run and a separate reference')
+    if args.requests_output and (not args.reference or args.requests_output in
+                                 (args.output, args.reference, args.dump, args.panel)):
+        parser.error('Request tests need --reference and a separate output')
+    if bool(args.requests_output) != bool(args.case_snapshot):
+        parser.error('Use --case-snapshot and --requests-output together')
+    if args.case_snapshot and (args.case_snapshot.parent != args.dump.parent or
+                               args.case_snapshot in (args.output, args.requests_output, args.reference,
+                                                      args.dump, args.panel)):
+        parser.error('Choose a distinct case snapshot alongside the index dump')
     os.umask(0o077)
     if args.output.parent != args.dump.parent or args.output == args.dump or args.output.is_symlink():
         parser.error('Choose a separate private output alongside the input dump')
@@ -23,9 +39,17 @@ def main():
     django.setup()
     from workbench_offline import restored_index
     print('Restoring verified index to an isolated PostgreSQL 17 socket', flush=True)
-    with restored_index(args.dump, args.sha256) as info:
-        from archive_research.web.research.baseline_checks import verify
-        verify(args.panel, args.output, info, run=args.run)
+    with restored_index(args.dump, args.sha256, request_transactions=True) as info:
+        from archive_research.web.research.baseline_checks import compare, verify
+        from workbench_offline import read_snapshot
+        with read_snapshot():
+            verify(args.panel, args.output, info, run=args.run)
+        if args.reference:
+            compare(json.loads(args.reference.read_bytes()), json.loads(args.output.read_bytes()))
+        if args.requests_output:
+            probe = runpy.run_path(str(Path(__file__).with_name('workbench-search-requests.py')))
+            result = probe['run'](args.runtime, args.reference, args.requests_output, args.case_snapshot)
+            print('Staff GET coverage', result['coverage'], flush=True)
     print('Disposable instance removed', flush=True)
 
 

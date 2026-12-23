@@ -149,12 +149,16 @@ class PostgresImportRecoveryTest(unittest.TestCase):
                       path='units/feb/masters/book.pdf')), 'Digitalisierung')
             yield row('extract.technical_inspection', 'inspect', dict(source=master), 'Digitalisierung')
             yield row('extract.ocr', 'approved', dict(source=master), 'Buchlesung')
-            yield row('extract.ocr', 'caption', dict(source=master), 'Die Modell¬ bahnausstellung in Friedrichshain.')
+            # Research evidence must resolve to a specific page. A loose
+            # document match remains browsable, but cannot supply a citation.
+            yield row('extract.ocr', 'unbound', dict(source=master), 'Modellbahnausstellung Friedrichshain')
+            yield row('extract.ocr', 'caption', dict(source=dict(master, page=2)),
+                      'Die Modell¬ bahnausstellung in Friedrichshain.')
 
         rows = workbench_records._rows
-        def redirect(alias, sql, params):
+        def redirect(alias, sql, params, **options):
             self.assertEqual(alias, 'workbench')
-            return rows(self.alias, sql, params)
+            return rows(self.alias, sql, params, **options)
 
         with transaction.atomic(using=self.alias), patch.object(workbench_records, '_rows', redirect):
             refresh(['bibliothek'], Path('/fixture'), Path('/fixture'), alias=self.alias, reader=read, extracts=True)
@@ -181,6 +185,65 @@ class PostgresImportRecoveryTest(unittest.TestCase):
             self.assertEqual(search.catalogue_hits('B-123', offset=1), [])
             search.finding_files(results)
             self.assertEqual([f['payload'] for f in results[0]['files']], [content])
+            transaction.set_rollback(True, using=self.alias)
+
+    def test_rank_once_past_320_rejections_and_close_even_on_error(self):
+        from unittest.mock import patch
+        from django.db import transaction, OperationalError
+        from archive_research.workbench_inputs import ProjectionRow, _key
+        from archive_research.web.ingest.postgres_projection import refresh
+        from archive_research.web.search import archive_search, workbench_records
+
+        def records(unit, **roots):
+            for kind in ('extract.artifact', 'extract.inventory'):
+                yield ProjectionRow(unit, kind, _key(unit, kind, 'fixture'), {}, '')
+            source = dict(root='holdings', path='units/bibliothek/masters/book.pdf', sha256='d' * 64)
+            for i in range(400):
+                key = _key(unit, 'extract.ocr', f'{i:03d}')
+                yield ProjectionRow(unit, 'extract.ocr', key, dict(source=dict(source, page=i+1)), 'Kupfer')
+
+        statements = []
+        def measure(execute, sql, params, many, context):
+            statements.append(sql)
+            return execute(sql, params, many, context)
+
+        def assert_closed():
+            with self.conn.cursor() as cur:
+                cur.execute("SELECT name FROM pg_cursors WHERE name LIKE 'rank_%' OR name LIKE 'results_%'")
+                self.assertEqual(cur.fetchall(), [])
+
+        rows = workbench_records._rows
+        def redirect(alias, sql, params, **options):
+            self.assertEqual(alias, 'workbench')
+            return rows(self.alias, sql, params, **options)
+
+        with transaction.atomic(using=self.alias), patch.object(workbench_records, '_rows', redirect):
+            refresh(['bibliothek'], Path('/fixture'), Path('/fixture'), alias=self.alias,
+                    reader=records, extracts=True)
+            with self.conn.execute_wrapper(measure):
+                matches = archive_search.text_hits('Kupfer', limit=1,
+                    exclude=lambda row: row['payload']['source']['page'] <= 321)
+            self.assertEqual([r['payload']['source']['page'] for r in matches], [322])
+            self.assertEqual(sum('ts_rank_cd' in s for s in statements), 1)
+            self.assertEqual(sum(s.startswith('FETCH FORWARD 80 FROM rank_') for s in statements), 5)
+            assert_closed()
+
+            def fail(row):
+                raise ValueError('Rejected by consumer')
+
+            with self.assertRaisesRegex(ValueError, 'Rejected by consumer'):
+                archive_search.text_hits('Kupfer', exclude=fail)
+            assert_closed()
+
+            def timeout(row):
+                with self.conn.cursor() as cur:
+                    cur.execute("SET LOCAL statement_timeout = '10ms'")
+                    cur.execute('SELECT pg_sleep(0.1)')
+
+            with self.assertRaises(OperationalError) as ctx, transaction.atomic(using=self.alias):
+                archive_search.text_hits('Kupfer', exclude=timeout)
+            self.assertEqual(ctx.exception.__cause__.sqlstate, '57014')
+            assert_closed()
             transaction.set_rollback(True, using=self.alias)
 
     def test_visual_search_uses_configured_space_and_shortlist_size(self):

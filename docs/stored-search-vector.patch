@@ -1,0 +1,134 @@
+--- a/src/archive_research/web/ingest/postgres_projection.py
++++ b/src/archive_research/web/ingest/postgres_projection.py
+@@ -28,6 +28,8 @@
+             embedding vector,
+             vector_space text,
+             content_sha256 text NOT NULL,
++            search_vector tsvector GENERATED ALWAYS AS
++                (to_tsvector('german'::regconfig, search_text)) STORED,
+             PRIMARY KEY (unit, kind, record_key),
+             CHECK (vector_space IS NULL OR embedding IS NOT NULL)
+         )
+@@ -228,7 +230,7 @@
+                               SET source_counts=excluded.source_counts, imported_at=now()""",
+                            [unit, encode(total_counts)])
+         cursor.execute("""CREATE INDEX IF NOT EXISTS record_german_text ON workbench.record
+-                          USING gin (to_tsvector('german',search_text)) WHERE search_text <> ''""")
++                          USING gin (search_vector) WHERE search_text <> ''""")
+         cursor.execute("""CREATE INDEX IF NOT EXISTS record_title_trgm ON workbench.record
+                           USING gin ((payload->'metadata'->>'title') gin_trgm_ops)
+                           WHERE kind='catalogue.objects'""")
+--- a/src/archive_research/web/search/archive_search.py
++++ b/src/archive_research/web/search/archive_search.py
+@@ -232,7 +232,7 @@
+ def _ranked_text_rows(term, unit, resources, *, prefix=False, passages_only=False):
+     terms, params = _terms(term, prefix)
+     kinds = "kind='passage' AND " if passages_only else ''
+-    score = "ts_rank_cd(to_tsvector('german',search_text),q,32)"
++    score = "ts_rank_cd(search_vector,q,32)"
+     group = ''
+     if len(params) > 2:
+         score = f'max({score})'
+@@ -241,7 +241,7 @@
+     # page before filtering to a small photo collection. Bound the text first
+     # for these scoped phrase searches. Keep the shared index for broad searches.
+     scoped = unit in UNITS and UNITS[unit].lookups == ('photo',) and ('-' in term or ' ' in term)
+-    records = ("(SELECT unit, kind, record_key, search_text, payload FROM workbench.record "
++    records = ("(SELECT unit, kind, record_key, search_text, search_vector, payload FROM workbench.record "
+                "WHERE unit=%s AND search_text<>'' OFFSET 0) AS scoped" if scoped else 'workbench.record')
+     if scoped:
+         params.append(unit)
+@@ -249,10 +249,10 @@
+         WITH term AS ({terms}), ranked AS (
+             SELECT unit, kind, record_key, {_TEXT_ID} AS identity, {score} AS score
+             FROM (
+-                SELECT unit,kind,record_key,search_text,payload || '{{}}'::jsonb AS payload,q
++                SELECT unit,kind,record_key,search_vector,payload || '{{}}'::jsonb AS payload,q
+                 FROM {records}, term
+                 WHERE {kinds}(%s='' OR unit=%s) AND search_text <> '' AND querytree(q) <> 'T'
+-                  AND to_tsvector('german',search_text) @@ q
++                  AND search_vector @@ q
+                   AND (pattern = '' OR search_text ~* pattern)
+                 OFFSET 0
+             ) candidates
+--- a/src/archive_research/web/test_search_recall.py
++++ b/src/archive_research/web/test_search_recall.py
+@@ -16,7 +16,9 @@
+
+         def query_rows(alias, sql, params, **options):
+             if "to_tsquery('german', value)" in sql and params[0].endswith(' & !Pumpgestell'):
+-                self.assertIn("to_tsvector('german',search_text) @@ q", sql)
++                self.assertIn('search_vector @@ q', sql)
++                self.assertIn('ts_rank_cd(search_vector,q,32)', sql)
++                self.assertNotIn('to_tsvector(', sql)
+                 self.assertIn("search_text ~* pattern", sql)
+                 self.assertEqual(params[1:4], [r'\mPumpgestell[[:alpha:]]+', 'wf-sender', 'wf-sender'])
+                 return [compound]
+--- a/tests/test_workbench_postgres.py
++++ b/tests/test_workbench_postgres.py
+@@ -185,6 +185,48 @@
+             self.assertEqual(search.catalogue_hits('B-123', offset=1), [])
+             search.finding_files(results)
+             self.assertEqual([f['payload'] for f in results[0]['files']], [content])
++            transaction.set_rollback(True, using=self.alias)
++
++    def test_stored_search_vector_tracks_refresh_and_preserves_positions(self):
++        from unittest.mock import patch
++        from django.db import transaction
++        from archive_research.workbench_inputs import ProjectionRow, _key
++        from archive_research.web.ingest.postgres_projection import refresh
++        from archive_research.web.search import archive_search, workbench_records
++
++        unit = 'tfa'
++        rows = {'one': 'WF Sender', 'two': 'WF neuer Sender', 'empty': ''}
++        def read(unit, **roots):
++            for key, text in rows.items():
++                meta = {'master_relative_path': 'masters/' + key + '.tif'}
++                yield ProjectionRow(unit, 'catalogue.objects', _key(unit, 'catalogue.objects', key),
++                                    {'metadata': meta}, text)
++
++        fetch = workbench_records._rows
++        def redirect(alias, sql, params, **options):
++            self.assertEqual(alias, 'workbench')
++            return fetch(self.alias, sql, params, **options)
++
++        def apply():
++            changes = refresh([unit], Path('/fixture'), Path('/fixture'), alias=self.alias, reader=read)
++            with self.conn.cursor() as cur:
++                cur.execute("SELECT count(*), bool_and(search_vector IS NOT DISTINCT FROM "
++                            "to_tsvector('german',search_text)) FROM workbench.record")
++                self.assertEqual(cur.fetchone(), (len(rows), True))
++            return changes['changes']
++
++        with transaction.atomic(using=self.alias), patch.object(workbench_records, '_rows', redirect):
++            self.assertEqual(apply(), {'added': 3, 'updated': 0, 'deleted': 0})
++            for scope in ('', unit):
++                matches = archive_search.text_hits('"WF Sender"', scope)
++                self.assertEqual([m['text'] for m in matches], ['WF Sender'])
++            self.assertEqual(apply(), {'added': 0, 'updated': 0, 'deleted': 0})
++            rows['one'] = 'Warnowwerft Rostock'
++            del rows['two']
++            self.assertEqual(apply(), {'added': 0, 'updated': 1, 'deleted': 1})
++            self.assertEqual(archive_search.text_hits('Sender'), [])
++            self.assertEqual([m['text'] for m in archive_search.text_hits('Warnowwerft')],
++                             ['Warnowwerft Rostock'])
+             transaction.set_rollback(True, using=self.alias)
+
+     def test_rank_once_past_320_rejections_and_close_even_on_error(self):
+--- a/src/archive_research/web/README.md
++++ b/src/archive_research/web/README.md
+@@ -615,8 +615,12 @@
+ The query then checks source revisions and removes duplicates. It retries
+ with exact search if the shortlist yields too few displayable results.
+ Collection filters, requests over 20 and the specialist newspaper comparison
+-use exact vector search throughout. OCR remains in the German full-text GIN
+-index on `to_tsvector('german', search_text)`.
++use exact vector search throughout. German full-text search uses the generated
++`search_vector` column on `workbench.record` for both matching and positional
++ranking. PostgreSQL derives it from `search_text` at write time and indexes
++nonempty texts with GIN. Keep the original text for spelling checks and excerpts.
++This build requires a freshly built projection with that column and index.
++An incremental import cannot upgrade an earlier expression-index schema.
+
+ After rebuilding the PostgreSQL projection, run `manage workbench_hnsw`
+ through the same guarded workbench command as `manage workbench_import`.

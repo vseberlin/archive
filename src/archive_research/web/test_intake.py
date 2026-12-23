@@ -3,7 +3,7 @@ from contextlib import nullcontext
 import hashlib
 import json
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from django.core.exceptions import PermissionDenied
 from django.db import DatabaseError
@@ -203,14 +203,14 @@ class PrepareTests(SimpleTestCase):
             self.assertFalse(cp._forms(phrase,'Eigener Suchbegriff')[1].search(variant))
         with patch.object(cp.search,'text_hits',return_value=[hit('a','Messbrückennummern')]) as lookup:
             item, = cp._hits('Messbrücke',None,set(),'Motiv vor Kennung')
-            lookup.assert_called_once_with('Messbrücke',limit=40)
+            lookup.assert_called_once_with('Messbrücke', limit=40, exclude=ANY)
             self.assertEqual(item['matched'],'Messbrückennummern')
             self.assertFalse(cp._hits('Messbrücke',None,set(),'Eigener Suchbegriff'))
 
     def test_late_series_hit_and_other_matches_survive_before_display_limit(self):
         def photo(i, subject, day=''):
-            return dict(key=str(i),title=str(i),unit='tfa',kind='catalogue.objects',
-                        text='Messer Winter',payload={'metadata':dict(description=subject,date_text=day)})
+            return dict(key=f'tfa:catalogue.objects:{i}',title=str(i),unit='tfa',kind='catalogue.objects',
+                        text='Messer Winter',payload={'metadata':dict(description=subject,date_text=day, master_relative_path=f'masters/{i}.tif')})
         seed = cp.photo_ranking.subject(dict(description='Messgerät. Besteller: Winter.',date_text='01.01.1960'))
         rows = [photo(i,'Werkstatt und Tische.') for i in range(25)]
         rows.append(photo(25,'Messgerät. Besteller: Winter.', '01.01.1960'))
@@ -219,10 +219,59 @@ class PrepareTests(SimpleTestCase):
                       for t in ('Winter','Messer')]
         cp._choose(groups,set(),'compare')
         top = groups[0]['hits'][0]
-        self.assertEqual(top['key'],'25')
+        self.assertEqual(top['key'],'tfa:catalogue.objects:25')
         self.assertEqual(top['also'],['Messer'])
         self.assertIn('01.01.1960',top['reasons'])
         self.assertEqual(len({h['key'] for g in groups for h in g['hits']}),6)
+
+    def test_page_reference_filters_non_photos_before_candidate_limit(self):
+        phrase = 'Seite 4711'
+        other = [hit(str(i), phrase, str(i)) for i in range(40)]
+        photo = dict(key='tfa:catalogue.objects:target', unit='tfa', kind='catalogue.objects',
+                     text=phrase, title='Target', payload={'metadata': dict(
+                         description=phrase, master_relative_path='masters/target.tif')})
+
+        def ranked(query, *, limit, exclude):
+            return [r for r in [*other, photo] if not exclude(r)][:limit]
+
+        with patch.object(cp.search, 'text_hits', side_effect=ranked):
+            results = cp._hits(phrase, None, set(), 'Seitenverweis')
+        self.assertEqual([r['key'] for r in results], [photo['key']])
+
+    def test_one_scan_cannot_confirm_itself_across_photo_clues_or_follow_up(self):
+        def scan(key, page):
+            row = hit(key, 'Messgerät Dresden', key)
+            row['payload']['source'] = dict(path=key + '.pdf', sha256='d' * 64, page=page)
+            return row
+
+        seen = set()
+        with patch.object(cp.search, 'text_hits', side_effect=[
+                [scan('first', 1)], [scan('copy', 1), scan('next', 2)], [scan('again', 1)]]):
+            groups = [dict(phrase=term, role='Textanfang', hits=cp._hits(term, None, seen))
+                      for term in ('Messgerät', 'Dresden')]
+            cp._choose(groups, seen, 'compare')
+            self.assertFalse(cp._hits('Dresden', None, seen))
+        self.assertEqual([[r['key'] for r in g['hits']] for g in groups], [['first'], ['next']])
+        self.assertEqual(groups[0]['hits'][0]['also'], ['Dresden'])
+        self.assertNotIn('source_identity', groups[0]['hits'][0])
+
+    def test_lokal_keeps_strongest_passage_per_source_and_fills_all_unique_slots(self):
+        seed = SimpleNamespace(words={'werkstatt', 'dresden', 'messgerät'})
+        weak = hit('weak', 'Gerätebau Werkstatt', 'first')
+        strong = dict(hit('strong', 'Gerätebau Werkstatt Dresden Messgerät', 'first'), revision_hash='r2')
+        tie = dict(strong, key='tie', revision_hash='r3')
+        rows = [weak, strong, tie, *[hit(str(n), 'Gerätebau', str(n)) for n in range(39)]]
+
+        def ranked(query, *, limit, exclude):
+            return [r for r in rows if not exclude(r)][:limit]
+
+        with patch.object(cp.search, 'text_hits', side_effect=ranked):
+            results = cp._hits('Gerätebau', None, set(), 'Textanfang', seed)
+        self.assertEqual(len(results), 40)
+        self.assertEqual([r['key'] for r in results], ['strong', *map(str, range(39))])
+        self.assertEqual(results[0]['revision_hash'], 'r2')
+        self.assertEqual(results[0]['excerpt'], strong['text'])
+        self.assertAlmostEqual(results[0]['rank'][0], .3)
 
     def test_seed_copies_and_ignored_revisions_do_not_fill_text_candidates(self):
         def photo(name, digest, text):
@@ -293,7 +342,8 @@ class PrepareTests(SimpleTestCase):
             return row['key'] == 'cap10'
 
         with (patch.object(cp.workbench_records, 'get_passage', side_effect=by_key.get),
-              patch.object(cp.search, 'lookup', side_effect=by_key.get),
+              patch.object(cp.search, 'documents', return_value=by_key),
+              patch.object(cp.workbench_records, 'passage_batch', return_value=by_key),
               patch.object(cp.search, 'text_hits', return_value=[])):
             result = cp._hits('Quarzresonator', store, set(), eligible=eligible)
         self.assertEqual([r['key'] for r in result], ['cap10'])
@@ -307,13 +357,25 @@ class PrepareTests(SimpleTestCase):
         store.iter_page_hits.return_value = store.iter_transcriptions.return_value = []
         store.transcription.return_value = dict(current=dict(text='Something else', revision=1))
 
-        def ranked(query, limit, exclude):
+        def ranked(query, limit, exclude, prepare=None):
             return [r for r in rows if not exclude(r)][:limit]
 
         with (patch.object(cp.workbench_records, 'get_passage', return_value=rows[0]),
               patch.object(cp.search, 'text_hits', side_effect=ranked)):
             result = cp._hits('Quarzresonator', store, set(), eligible=lambda row: True)
         self.assertEqual([r['key'] for r in result], ['cap40'])
+
+    def test_focused_clue_rejects_distant_raw_matches_and_duplicates_before_window(self):
+        rows = [hit(f'wrong{i}', 'Messgerät fertig. TT 2', str(i)) for i in range(45)]
+        rows += [hit(f'copy{i}', 'Messgerät TT 2', 'one') for i in range(45)]
+        rows.append(hit('independent', 'Messgerät TT 2', 'two'))
+
+        def ranked(query, *, limit, exclude):
+            return [r for r in rows if not exclude(r)][:limit]
+
+        with patch.object(cp.search, 'text_hits', side_effect=ranked):
+            matches = cp._hits('TT 2', None, set(), 'Kennung im Texttreffer', anchor='Messgerät')
+        self.assertEqual([r['key'] for r in matches], ['copy0', 'independent'])
 
     def test_refill_past_twenty_skipped_images(self):
         rows = [dict(key=f'tfa:embedding:{i}', unit='tfa', kind='embedding', text='fixture',

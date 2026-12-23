@@ -7,7 +7,9 @@ from django.db import DatabaseError, transaction
 from archive_research.vocabulary import key as normalized
 from ..search import archive_neighbors, visual_search, archive_search as search
 from ..history import caption_review
-from . import description_leads
+from . import description_leads, evidence_search, question_search
+from .question_search import _phrase_key as _identity
+from .evidence_search import leaf as _leaf
 from . import lead_rules, page_readings, photo_ranking
 from ..search import text_evidence, vocabulary, workbench_records
 from ..links import _media_url, _url
@@ -23,37 +25,6 @@ def _photo_ocr(photo):
 
 def _literal(phrase):
     return re.compile(r'(?<!\w)' + re.escape(phrase) + r'(?!\w)', re.I)
-
-
-def _leaf(hit):
-    payload = hit['payload']
-    if search.catalogue(hit['unit']) == 'photo' and payload.get('object_key'):
-        return payload['object_key']
-    if search.catalogue(hit['unit']) == 'issue' and payload.get('page_key'):
-        return hit['unit'], payload['page_key']
-    return vocabulary._leaf(hit)
-
-
-def _current(hit, store):
-    """Withhold invalidated readings. Use current corrections before quoting or expanding."""
-    if not store:
-        return hit
-    if hit['kind'] in page_readings.KINDS:
-        evidence = page_readings.comparison(hit['key'])['evidence']
-        state = store.page_reading(evidence)
-    elif search.catalogue(hit['unit']) == 'issue' and hit['payload'].get('method') == 'caption':
-        passage = workbench_records.get_passage(hit['key'])
-        if not passage:
-            return None
-        state = store.transcription(passage)
-    else:
-        return hit
-    if state.get('stale'):
-        return None
-    saved = caption_review.current(state)
-    if saved:
-        return dict(hit, text=saved['text'], correction=saved['revision'], original_text=hit['text'])
-    return hit
 
 
 def _excerpt(text, match):
@@ -78,10 +49,6 @@ _PERSON = _roles('Personen') | {'Abgebildet'}
 _DEPARTMENT = _roles('Abteilung')
 
 
-def _identity(phrase):
-    return normalized(phrase.replace(' ', '') if text_evidence.full_code(phrase) else phrase)
-
-
 def _forms(phrase, role):
     """Return the index expression, strict verification pattern and correction lookups."""
     code = text_evidence.full_code(phrase)
@@ -97,34 +64,18 @@ def _forms(phrase, role):
     return '"' + phrase + '"', _literal(phrase), [phrase]
 
 
-def _focused_query(anchor, query):
-    return ' OR '.join(f'"{anchor}" {term}' for term in query.split(' OR '))
-
-
 def _focused_match(text, pattern, anchor):
-    """Keep the original wording near the new code, including on repeated pages."""
-    code = text_evidence.full_code(anchor)
-    original = re.compile(text_evidence.code_pattern(code), re.I) if code else _literal(anchor)
-    for candidate in pattern.finditer(text):
-        left, right = max(0, candidate.start()-140), candidate.end()+140
-        for clue in original.finditer(text, left, min(len(text), right+1)):
-            if clue.end() > right:
-                continue
-            if clue.end() <= candidate.start():
-                gap = text[clue.end():candidate.start()]
-            elif candidate.end() <= clue.start():
-                gap = text[candidate.end():clue.start()]
-            else:
-                continue
-            if not re.search(r'[.!?]\s', gap):
-                return candidate
+    """A literal photo clue is the independent anchor for a code follow-up."""
+    return next((match for match in pattern.finditer(text)
+                 if question_search.anchored(text, match, anchor)), None)
 
 
 def _hits(phrase, store, seen, role='', seed=None, *, anchor='', exclude=None, eligible=None):
     query, pattern, forms = _forms(phrase, role)
     if anchor:
-        query = _focused_query(anchor, query)
-    checked = {}
+        query = question_search.followup_query(anchor, query)
+    offered, best, admitted = {}, {}, {}
+    corpus = evidence_search.Corpus(store)
 
     def match_text(text):
         if anchor:
@@ -132,80 +83,62 @@ def _hits(phrase, store, seen, role='', seed=None, *, anchor='', exclude=None, e
         return (_literal(phrase).search(text) if query == phrase else None) or pattern.search(text)
 
     def candidate(row):
-        if _leaf(row) in seen or (exclude and exclude(row)):
+        row = evidence_search.located(row)
+        if not row or _leaf(row) in seen or (exclude and exclude(row)):
             return None
         key = row['key']
-        if key not in checked:
-            hit = _current(row, store)
-            if hit and hit.get('correction') and not match_text(' '.join(hit['text'].split())):
-                hit = None
-            checked[key] = hit if hit and (not eligible or eligible(hit)) else None
-        current = checked[key]
-        if current and current.get('correction'):
-            return dict(row, text=current['text'], correction=current['correction'], original_text=row['text'])
-        return row if current else None
-
-    corrected = {}
-
-    def corrected_candidate(key):
-        if key in corrected:
-            return True
-        if (row := search.lookup(key)) and candidate(row):
-            corrected[key] = search.describe(row)
-            return True
-        return False
-
-    options = {'exclude': lambda row: not candidate(row)} if exclude or eligible else {}
-    if store:
-        for form in forms:
-            # Count current, eligible corrected readings against the existing lookup budget.
-            correction_options = {'exclude': lambda line: not corrected_candidate(line['key'])} if options else {}
-            lines = caption_review.enrichment_hits(form, store, **correction_options)
-            keys = [line['key'] for line in lines if corrected_candidate(line['key'])]
-            for record in store.iter_page_hits(form):
-                key = record['evidence']['key']
-                if corrected_candidate(key):
-                    keys.append(key)
-                if len(keys) >= 12:
-                    break
-    hits = {}
-    for row in [*corrected.values(), *search.text_hits(query, limit=40, **options)]:
-        if row['kind'].startswith('extract.') and not row.get('path'):
-            continue
-        leaf = _leaf(row)
-        if not (hit := candidate(row)):
-            continue
+        if key in admitted:
+            return admitted[key]
+        if role == 'Seitenverweis':
+            description = (row['payload'].get('metadata') or {}).get('description') or ''
+            if (row['kind'] != 'catalogue.objects' or search.catalogue(row['unit']) != 'photo'
+                    or not _literal(phrase).search(' '.join(description.split()))):
+                return None
+        hit = corpus.resolve(row)
+        if not hit:
+            return None
         text = ' '.join(hit['text'].split())
         match = match_text(text)
-        if not match:
-            continue
-        # Show the spelling on the current page, never a reconstructed citation.
+        if not match or (eligible and not eligible(hit)):
+            return None
+        leaf = corpus.identity(hit)
+        if leaf in seen:
+            return None
+        # The budget counts independent sources. A stronger passage from
+        # the same page can still improve its representative before cutoff.
         spelling = match[0]
-        if 'profile' in hit:
-            hit = search.describe(dict(hit),spelling)
-        hit['excerpt'] = _excerpt(text, match)
-        hit['matched'] = spelling
-        offset = min(match.start(),480) + int(match.start()>480)
-        hit['before'] = hit['excerpt'][:offset]
-        hit['after'] = hit['excerpt'][offset + len(spelling):]
-        hit['photo'] = search.catalogue(hit['unit']) == 'photo'
+        excerpt = _excerpt(text, match)
+        photo = search.catalogue(hit['unit']) == 'photo'
         reasons = []
         score = (0,False)
-        if seed and hit['photo'] and hit['kind']=='catalogue.objects':
+        if seed and photo and hit['kind']=='catalogue.objects':
             score, reasons = photo_ranking.compare(seed,photo_ranking.subject(hit['payload']['metadata']))
         elif seed:
-            context = photo_ranking.context(seed,hit['excerpt'],phrase)
+            context = photo_ranking.context(seed,excerpt,phrase)
             if context:
                 reasons.append('Kontext · ' + ', '.join(context[:2]))
                 score = (min(3,len(context))*.1,False)
-        if normalized(spelling) != normalized(phrase):
-            reasons.append(('Wortanfang' if len(forms)==1 else 'Schreibweise')+' · '+spelling)
-        if anchor:
-            reasons.insert(0, 'Ausgangsspur und Kennung gemeinsam · '+anchor+' · '+spelling)
-        hit.update(rank=score, reasons=reasons)
-        if leaf not in hits or score > hits[leaf]['rank']:
-            hits[leaf] = hit
-    return sorted(hits.values(),key=lambda h:h['rank'],reverse=True)
+        if leaf not in best or score > best[leaf]['rank']:
+            hit = dict(hit)
+            if 'profile' in hit or 'title' not in hit:
+                hit = search.describe(hit, spelling)
+            offset = min(match.start(),480) + int(match.start()>480)
+            if normalized(spelling) != normalized(phrase):
+                reasons.append(('Wortanfang' if len(forms)==1 else 'Schreibweise')+' · '+spelling)
+            if anchor:
+                reasons.insert(0, 'Ausgangsspur und Kennung gemeinsam · '+anchor+' · '+spelling)
+            hit.update(excerpt=excerpt, matched=spelling, before=excerpt[:offset],
+                       after=excerpt[offset + len(spelling):], photo=photo, rank=score,
+                       reasons=reasons, source_identity=leaf)
+            best[leaf] = hit
+        if not evidence_search.reserve(offered, leaf, key):
+            return None
+        admitted[key] = leaf
+        return leaf
+
+    rows = corpus.search(query, limit=40, forms=forms, exclude=lambda row: candidate(row) is None)
+    selected = dict.fromkeys(leaf for row in rows if (leaf := candidate(row)) is not None)
+    return sorted((best[leaf] for leaf in selected), key=lambda h: h['rank'], reverse=True)
 
 
 def _phrases(description, readings):
@@ -217,9 +150,8 @@ def _phrases(description, readings):
     for reading in readings:
         text = reading['text'][:4000]
         role = 'Korrigierte Lesung' if reading.get('correction') else 'Lesung · ungeprüft'
-        for code in description_leads.CODE.finditer(text):
-            if _eligible_code(code):
-                yield role, code[0]
+        for code in question_search.code_leads(text):
+            yield role, code[0]
         if not description:
             for source, word in description_leads.technical(text, vocabulary.terms()):
                 yield f'{role} · {source}', word
@@ -275,12 +207,6 @@ def _select(leads, purpose):
                         return
 
 
-def _eligible_code(match):
-    return ((not description_leads.NOISE_CODE.match(match[0]) or description_leads.REPORT_CODE.fullmatch(match[0]))
-            and not description_leads.CODE_CONTEXT.search(match.string[max(0,match.start()-45):match.start()])
-            and not description_leads.UNCERTAIN.search(match.string[max(0,match.start()-24):match.start()]))
-
-
 def _branch(groups, used):
     candidates = []
     for group in groups:
@@ -288,14 +214,14 @@ def _branch(groups, used):
             if hit.get('photo') and not hit.get('reasons'):
                 continue
             excerpt = hit['excerpt']
-            for match in description_leads.CODE.finditer(excerpt):
+            for match in question_search.code_leads(excerpt):
                 # Prevent a stray code elsewhere on a newspaper page from steering the case.
                 if hit.get('matched'):
                     start = len(hit['before'])
                     left, right = sorted((start,match.start()))
                     if right-left > 140 or re.search(r'[.!?]\s',excerpt[left:right]):
                         continue
-                if match[0] != hit['title'] and _usable(match[0], used) and _eligible_code(match):
+                if match[0] != hit['title'] and _usable(match[0], used):
                     candidates.append((match[0],hit))
     if candidates:
         return max(candidates,key=lambda pair: (pair[1].get('rank',(0,False)),len(pair[0].replace(' ',''))))
@@ -312,7 +238,7 @@ def _search(phrase, role, seen, store, warnings, seed=None, *, anchor='', exclud
         warnings.append(f'Suche nach „{phrase}“ unvollständig.')
     query = _forms(phrase,role)[0]
     if anchor:
-        query = _focused_query(anchor, query)
+        query = question_search.followup_query(anchor, query)
     return dict(phrase=phrase, role=role, hits=hits, incomplete=incomplete,
                 url=_url('archive_research', q=query), anchor=anchor)
 
@@ -321,9 +247,9 @@ def _choose(groups, seen, purpose):
     support = {}
     for group in groups:
         for hit in group['hits']:
-            support.setdefault(_leaf(hit),[]).append(group['phrase'])
+            support.setdefault(hit['source_identity'], []).append(group['phrase'])
     for group in groups:
-        available = [h for h in group['hits'] if _leaf(h) not in seen]
+        available = [h for h in group['hits'] if h['source_identity'] not in seen and _leaf(h) not in seen]
         photos = [h for h in available if h['photo']]
         documents = [h for h in available if not h['photo']]
         if purpose=='use' or group['role'] in _NOUN:
@@ -332,8 +258,8 @@ def _choose(groups, seen, purpose):
             first, second = photos,documents
         group['hits'] = (first+second)[:10 if group['role']=='Seitenverweis' else 3]
         for hit in group['hits']:
-            leaf = _leaf(hit)
-            seen.add(leaf)
+            leaf = hit.pop('source_identity')
+            seen.update((leaf, _leaf(hit)))
             hit['also'] = [term for term in support[leaf] if term != group['phrase']]
 
 
@@ -421,9 +347,12 @@ def prepare(case, item, upload=None, note='', purpose='compare'):
                 reading['url'] = _url('archive_research', item=reading['key'])
             case['matches'] = search.photo_matches('', '', store, record_key=row['key'])
         elif source:
-            readings = [current for hit in search.image_context(source)
+            corpus = evidence_search.Corpus(store)
+            context = search.image_context(source)
+            corpus.prepare(context)
+            readings = [current for hit in context
                         if hit['kind'] in (*page_readings.KINDS, 'passage', 'extract.catalogue_record')
-                        and (current := _current(hit, store))]
+                        and (current := corpus.resolve(hit))]
         else:
             raise ValueError('Select a photograph')
         case['record'] = search.describe(row)
@@ -452,9 +381,6 @@ def prepare(case, item, upload=None, note='', purpose='compare'):
     for role, phrase in _select(leads,purpose):
         yield 'Archivsuche · ' + phrase
         group = _search(phrase, role, seen, store, warnings, seed, exclude=exclude, eligible=eligible)
-        if role == 'Seitenverweis':
-            group['hits'] = [h for h in group['hits'] if h['photo'] and h['kind']=='catalogue.objects'
-                             and _literal(phrase).search(' '.join((h['payload']['metadata'].get('description') or '').split()))]
         group['terms'] = vocabulary.suggestions(phrase, '')
         groups.append(group)
     _choose(groups, seen, purpose)

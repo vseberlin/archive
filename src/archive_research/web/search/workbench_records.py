@@ -1,9 +1,10 @@
 """Read source records, page geometry and linked WF crops from PostgreSQL."""
 import json
 from math import isfinite
+from uuid import uuid4
 
 from django.conf import settings
-from django.db import connections
+from django.db import connections, transaction
 
 from archive_research.workbench_inputs import _key
 
@@ -14,16 +15,46 @@ from .vector_bindings import vector_is_current, vector_target_join
 PHOTO_FILTER = f"unit = 'tfa' AND {historical.OBJECT_SQL}"
 
 
-def _rows(alias, sql, parameters):
+def _decode(cursor):
+    names = [column.name for column in cursor.description]
+    for row in cursor.fetchall():
+        record = dict(zip(names, row))
+        record['payload'] = json.loads(record['payload'])
+        yield record
+
+
+def _stream_rows(alias, sql, parameters, resources):
+    """One lazy PostgreSQL ranking. The caller owns all interleaved cursors."""
+    connection = connections[alias]
+    if not connection.in_atomic_block:
+        resources.enter_context(transaction.atomic(using=alias))
+    cursor = resources.enter_context(connection.cursor())
+    # Only the generated identifier enters SQL. Values are bound as usual.
+    name = ('rank_' if 'ts_rank_cd' in sql else 'results_') + uuid4().hex
+    cursor.execute(f'DECLARE {name} NO SCROLL CURSOR FOR {sql}', parameters)
+
+    def close():
+        # A failed statement invalidates the transaction. Its rollback closes
+        # the portal, and another command would hide the original exception.
+        if (connection.connection is not None and not connection.needs_rollback
+                and connection.connection.info.transaction_status.name == 'INTRANS'):
+            cursor.execute(f'CLOSE {name}')
+
+    resources.callback(close)
+    while True:
+        cursor.execute(f'FETCH FORWARD 80 FROM {name}')
+        count = cursor.rowcount
+        yield from _decode(cursor)
+        if count < 80:
+            return
+
+
+def _rows(alias, sql, parameters, *, resources=None):
+    if resources is not None:
+        return _stream_rows(alias, sql, parameters, resources)
     with connections[alias].cursor() as cursor:
         cursor.execute(sql, parameters)
-        names = [column.name for column in cursor.description]
-        results = []
-        for row in cursor.fetchall():
-            record = dict(zip(names, row))
-            record['payload'] = json.loads(record['payload'])
-            results.append(record)
-        return results
+        return list(_decode(cursor))
 
 
 def get_photo(photo_key, *, alias='workbench'):
@@ -131,6 +162,10 @@ def _wf_record(kind, key, alias):
 
 def _parent_page(payload, alias):
     page = _wf_record('page', _key('wf-sender', 'page', payload['page_key']), alias)
+    return _same_source_page(payload, page)
+
+
+def _same_source_page(payload, page):
     if page and page['payload']['source'] == payload['source']:
         return page
     return None
@@ -150,8 +185,11 @@ def _box_percent(box, size):
 
 
 def _with_page(record, alias):
+    return _with_geometry(record, _parent_page(record['payload'], alias))
+
+
+def _with_geometry(record, page):
     payload = record['payload']
-    page = _parent_page(payload, alias)
     record['page'] = page
     record['box_percent'] = _box_percent(payload.get('box_pdf_pt_xyxy'),
                                          page['payload'].get('pdf_dimensions_pt')) if page else None
@@ -187,6 +225,47 @@ def get_crop(region_key, *, alias='workbench'):
 def get_passage(passage_key, *, alias='workbench'):
     passage = _wf_record('passage', passage_key, alias)
     return _with_page(passage, alias) if passage else None
+
+
+def passage_batch(rows, *, alias='workbench'):
+    """Resolve selected raw WF captions, checking current access and revision in bulk.
+
+    Reuse the complete text and payload returned by text retrieval. Require both
+    to match the current authorized record, since text and media eligibility can
+    differ. Parent pages need the same source binding as in get_passage().
+    """
+    selected = {row['key']: row for row in rows
+                if row.get('unit') == 'wf-sender' and row.get('kind') == 'passage'
+                and row['payload'].get('method') == 'caption' and row.get('revision_hash')}
+    if not selected:
+        return {}
+    with connections[alias].cursor() as cursor:
+        cursor.execute(f"""
+            SELECT record.record_key
+            FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[])
+                AS want(key, revision, payload, text)
+            JOIN workbench.record ON record.unit='wf-sender' AND record.kind='passage'
+                AND record.record_key=want.key AND record.content_sha256=want.revision
+            WHERE record.payload=want.payload::jsonb AND record.search_text=want.text
+              AND record.payload->>'method'='caption' AND {historical.visual_sql('record')}
+        """, [list(selected), [row['revision_hash'] for row in selected.values()],
+              [json.dumps(row['payload']) for row in selected.values()],
+              [row['text'] for row in selected.values()]])
+        authorized = {key for key, in cursor.fetchall()}
+    passages = {key: dict(key=key, payload=row['payload'], text=row['text'], digest=row['revision_hash'])
+                for key, row in selected.items() if key in authorized}
+    if passages:
+        parents = {key: _key('wf-sender', 'page', row['payload']['page_key'])
+                   for key, row in passages.items()}
+        pages = {row['key']: row for row in _rows(alias, f"""
+            SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
+            FROM workbench.record WHERE unit='wf-sender' AND kind='page' AND record_key=ANY(%s)
+              AND {historical.visual_sql('record')}
+        """, [sorted(set(parents.values()))])}
+        for key, passage in passages.items():
+            page = _same_source_page(passage['payload'], pages.get(parents[key]))
+            _with_geometry(passage, page)
+    return passages
 
 
 def get_page(page_key, *, alias='workbench'):

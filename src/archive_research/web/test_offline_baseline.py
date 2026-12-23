@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from .research import offline_baseline as baseline, question_search, wf_directory
+from .research import question_search as baseline, wf_directory
 from .search import archive_search
 
 
@@ -19,12 +19,45 @@ def topic(query, *, seeds=(), id='question'):
 
 def fixture_search(routes):
     """Use the production exclude-before-limit contract on ranked fixtures."""
-    def search(query, *, limit, exclude):
+    def search(query, *, limit, exclude, prepare=None):
         return [r for r in routes.get(query, []) if not exclude(r)][:limit]
     return search
 
 
 class OfflineBaselineTests(SimpleTestCase):
+    def test_followup_needs_question_evidence_outside_the_entire_lead(self):
+        for query, text, phrase in [
+                ('VTX wählt neue Leitung im Labor', 'Neue Leitung der XYZ 1', 'XYZ 1'),
+                ('Sommer und Walter am Präsidium begrüßt', 'Walter Musterfeld wird begrüßt', 'Walter Musterfeld'),
+                ('hanna sommer geehrt im Prüffeld', 'Hanna Sommer, Hanna Sommer', 'Hanna Sommer')]:
+            with self.subTest(query=query):
+                result = baseline.run_topic(topic(query), search=fixture_search({
+                    query: [row('parent', text)], f'"{phrase}"': [row('repeat', text)]}),
+                    names={'sommer': [{'person': 'Hanna Sommer'}]})
+                self.assertEqual(len(result['direct']), 1)
+                self.assertFalse([s for s in result['trace'] if s['hop']])
+                self.assertFalse(result['additional'])
+
+    def test_followup_preserves_shared_event_terms_in_both_passages(self):
+        query = 'VTX wählt neue Leitung im Labor'
+        parent = row('parent', 'VTX wählt neue Leitung mit SRS 461.')
+        wrong = row('wrong', 'Neue Leitung mit SRS 461.')
+        drift = row('drift', 'VTX im Labor mit SRS 461.')
+        right = row('right', 'Neue Leitung mit SRS 461. VTX wählt mit SRS 461.')
+        result = baseline.run_topic(topic(query), search=fixture_search({
+            query: [parent], '"SRS 461"': [wrong, drift, right]}))
+        self.assertEqual([x['path'][-1]['key'] for x in result['additional']], ['right'])
+        self.assertEqual(baseline._scope_text(result['additional'][0]['path'][-1]), 'VTX wählt mit SRS 461')
+
+    def test_event_compound_can_corroborate_after_independent_passage_checks(self):
+        query = 'Eröffnung der Probebühne in der Beispielstraße'
+        parent = row('parent', 'Hans Werkmann vor der Probebühne in der Beispielstraße zur Bühneneröffnung.')
+        right = row('right', 'Hans Werkmann spricht bei der Eröffnung in der Beispielstraße.')
+        other = row('other', 'Hans Werkmann bei der Eröffnung im Wald.')
+        result = baseline.run_topic(topic(query), search=fixture_search({
+            query: [parent], '"Hans Werkmann"': [other, right]}))
+        self.assertEqual([x['path'][-1]['key'] for x in result['additional']], ['right'])
+
     def test_shared_lead_is_question_scoped_at_both_hops_and_replay(self):
         a = row('a', 'Empfänger SRS 461 in der Erprobung.')
         b = row('b', 'Sender SRS 461 in der Erprobung.')
@@ -110,8 +143,8 @@ class OfflineBaselineTests(SimpleTestCase):
                         source={'path': 'trafo.tif', 'page': 1}),
                     row('feb', 'Z573S und TT9', unit='feb', kind='extract.ocr',
                         source={'path': 'feb.pdf', 'page': 2})]
-        def ranked(query, unit, limit, **kwargs):
-            return variants[:limit]
+        def ranked(query, unit, resources, **kwargs):
+            return variants
         with patch.object(archive_search, '_ranked_text_rows', side_effect=ranked), \
              patch.object(archive_search, '_compound_rows', return_value=iter(())):
             for query, expected in [('Z 573 S', ['trafo', 'feb']), ('Z573S', ['trafo', 'feb']),
@@ -246,8 +279,8 @@ class OfflineBaselineTests(SimpleTestCase):
 
     def test_alternate_terms_and_split_ocr_keep_independent_anchors(self):
         query = 'Forschungsinstitut besucht Straßenbahndepot in Grünwald'
-        strong, words = question_search.question_terms(query, {})
-        retries = question_search.fallbacks(query, strong, words)
+        strong, words = baseline.question_terms(query, {})
+        retries = baseline.fallbacks(query, strong, words)
         self.assertEqual(len(retries), 2)
         self.assertIn('Straßenbahndepot', retries[-1])
         first = row('one', 'Ein Straßenbahndepot. Grünwald liegt woanders.')
@@ -255,8 +288,8 @@ class OfflineBaselineTests(SimpleTestCase):
         result = baseline.run_topic(topic(query), search=fixture_search({retries[-1]: [first, hit]}))
         self.assertEqual([d['key'] for d in result['direct']], ['two'])
         self.assertEqual(result['direct'][0]['match'], 'Straßenbahn¬ depot')
-        self.assertFalse(list(question_search.scopes('Die Werkstätten', [], ['Werkstätten', 'Werkstätte'])))
-        self.assertTrue(list(question_search.scopes('Die Maschine in Dresden', [], ['Maschinen', 'Dresden'])))
+        self.assertFalse(list(baseline.scopes('Die Werkstätten', [], ['Werkstätten', 'Werkstätte'])))
+        self.assertTrue(list(baseline.scopes('Die Maschine in Dresden', [], ['Maschinen', 'Dresden'])))
 
     def test_questions_and_group_eponyms_are_not_asserted_person_leads(self):
         names = {'luxemburg': [{'person': 'Rosa Luxemburg'}]}
@@ -278,11 +311,11 @@ class OfflineBaselineTests(SimpleTestCase):
         with patch.object(archive_search, 'text_hits', return_value=[]) as search:
             for query in ('Stadt OR Land', '"Altes Haus" am Markt', 'Sender -Antenne im Werk',
                           'Hans Müller', 'SRS 461', 'Arbeit AND Werk'):
-                self.assertEqual(question_search.related_hits(query, 'wf-sender'), [])
+                self.assertEqual(baseline.related_hits(query, 'wf-sender'), [])
             search.assert_not_called()
             hit = row('a', 'Versuch im Werkstattgebäude in Dresden.', page_key='leaf')
             search.return_value = [hit, dict(hit, key='copy'), row('b', 'Versuch in Berlin.')]
-            hits = question_search.related_hits('Versuch im Werkstattgebäude in Dresden?', 'wf-sender')
+            hits = baseline.related_hits('Versuch im Werkstattgebäude in Dresden?', 'wf-sender')
             self.assertEqual([r['key'] for r in hits], ['a'])
             self.assertTrue(all(call.args[1] == 'wf-sender' for call in search.call_args_list))
             self.assertLessEqual(search.call_count, 2)

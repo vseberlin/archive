@@ -18,6 +18,8 @@ results, accounts and runtime databases live outside the repository.
   extractor contracts, retrieval, evidence packets and assessment commands.
 - [Workbench guide](src/archive_research/web/README.md): local review, citations,
   configuration and launch instructions.
+- [Search peer review](docs/archive-search-review-2026-12-23.md) covers the shared
+  search implementation, replay results and optional stored-vector experiment.
 - [Design contracts](src/archive_research/README.md#design-contracts): identity,
   evidence, storage and portability requirements.
 - [Retained tools](tools/archive-preservation/README.md): tool roles,

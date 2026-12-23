@@ -14,7 +14,7 @@ class SearchRecallTests(SimpleTestCase):
         compound = dict(unit='wf-sender', kind='passage', key='WFS-1974-30-p004',
                         text='Die Pumpgestellnummern je Schicht', payload={})
 
-        def query_rows(alias, sql, params):
+        def query_rows(alias, sql, params, **options):
             if "to_tsquery('german', value)" in sql and params[0].endswith(' & !Pumpgestell'):
                 self.assertIn("to_tsvector('german',search_text) @@ q", sql)
                 self.assertIn("search_text ~* pattern", sql)
@@ -95,9 +95,10 @@ class SearchRecallTests(SimpleTestCase):
             self.assertEqual(archive_search._terms(query), archive_search._terms(variants[0]))
             with patch.object(archive_search.search, '_rows', return_value=[]) as rows:
                 archive_search.text_hits(query)
-            self.assertEqual(rows.call_args_list[0].args[2][:4], ['', '', 'TFA-495878', 'TFA-495878'])
-            self.assertEqual(rows.call_args_list[0].args[2][4], '^' + inventory_pattern(query, postgres=True) + '$')
-            self.assertEqual(rows.call_args_list[-1].args[2], ['', '', '%TFA-495878%', 'TFA-495878', 80])
+            exact, = [c.args[2] for c in rows.call_args_list if 'FROM distinct_hits hit' in c.args[1]]
+            self.assertEqual(exact[:4], ['', '', 'TFA-495878', 'TFA-495878'])
+            self.assertEqual(exact[4], '^' + inventory_pattern(query, postgres=True) + '$')
+            self.assertEqual(rows.call_args_list[-1].args[2], ['', '', '%TFA-495878%', 'TFA-495878'])
         text = 'TFA495878, TFA 495878, TFA-495878-01, TFA-495878-010, TFA-495878'
         self.assertEqual([text[a:b] for a,b in text_evidence.spans(text, variants[0])],
                          ['TFA495878', 'TFA 495878', 'TFA-495878'])

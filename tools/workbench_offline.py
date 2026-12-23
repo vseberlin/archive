@@ -89,7 +89,20 @@ def _restore(recovery, root, path):
 
 
 @contextmanager
-def restored_index(path, sha256):
+def read_snapshot():
+    """Keep replay cursors in read-only transactions, separately from staff GETs."""
+    with ExitStack() as stack:
+        for alias in ALIASES:
+            stack.enter_context(transaction.atomic(using=alias))
+            with connections[alias].cursor() as cur:
+                cur.execute('SET TRANSACTION READ ONLY')
+                cur.execute('SHOW transaction_read_only')
+                _check(cur.fetchone()[0] == 'on', 'Offline alias is writable')
+        yield
+
+
+@contextmanager
+def restored_index(path, sha256, *, request_transactions=False):
     """After guarded Django setup, redirect both aliases until the checked copy is destroyed.
 
     The dump must contain definitions and data for exactly the four workbench tables.
@@ -127,11 +140,15 @@ def restored_index(path, sha256):
                 for alias in ALIASES:
                     conn = connections[alias]
                     recovery['verify_target'](conn, root, info['database'])
-                    stack.enter_context(transaction.atomic(using=alias))
+                    # GET views establish their own isolation at transaction start.
+                    # Both entry points require the same read-only server and session.
                     with conn.cursor() as cursor:
-                        cursor.execute('SET TRANSACTION READ ONLY')
+                        cursor.execute('SHOW default_transaction_read_only')
+                        _check(cursor.fetchone()[0] == 'on', 'Writable offline session default')
                         cursor.execute('SHOW transaction_read_only')
                         _check(cursor.fetchone()[0] == 'on', 'Offline alias is writable')
+                if not request_transactions:
+                    stack.enter_context(read_snapshot())
                 yield info
     finally:
         # isolated() closes its connections and stops the server before this restoration.

@@ -35,9 +35,20 @@ same unit definitions, record keys and history.
 | `ui/` | Handle staff requests, navigation, display and media |
 
 Archive and study queries use `search.archive_search.result_page` and
-`search.visual_search.for_record`. Photo suggestions can combine several
-clues and have their own explanation and order. The study keeps intentional
-exclusions and groups repeated source evidence.
+`search.visual_search.for_record`. Catalogue scope stays within catalogue rows.
+For an empty first archive page, `research.question_search.related_hits` asks
+`question_search.research` for alternatives without following leads. A frozen
+question replay calls the same function with the initial query and up to two
+hops. Keep retry and follow-up rules there. The replay runner supplies inputs,
+measures lookups and compares the resulting evidence.
+
+`research.evidence_search.Corpus` supplies corrected and indexed candidates,
+current readings and source identity for both questions and photo clues.
+Lokal selects its clues by purpose, explains its order and can follow one
+anchored code. Keep SQL ranking in `search.archive_search`. Fetching another
+batch from a ranked cursor must preserve the order and logical excerpt groups.
+Screen candidates before applying the research limit. Resolve citations again
+at save time.
 
 ## Run with explicit configuration
 
@@ -538,6 +549,17 @@ A site can optionally supply source-verified case readings through
 `case-bindings.json` in its private runtime root (owner access only).
 The caption and handwriting tests illustrate the binding format with synthetic
 sources. Without a local binding, ordinary case and catalogue views remain available.
+
+For a guarded comparison on a private copy, run
+[`workbench-baseline.py`](../../../tools/workbench-baseline.py) with
+`--runtime`, `--dump`, `--sha256`, `--panel`, a separate `--output`, `--run`
+and `--reference`. The reference must be a complete, unscored replay.
+Add `--requests-output` with a separate receipt path and `--case-snapshot`
+with a private SQLite case snapshot alongside the dump to exercise the staff
+views after ordered evidence matches. Both aliases stay read-only. Review
+request warnings as well as status codes. The view probe uses a staff
+principal and omits browser navigation, login and writes. Check saves and
+undo on an independent disposable application database.
 
 Run the read-only [retrieval health SQL](../../../tools/workbench-retrieval-health.sql)
 with psql against the configured database. It checks import counts, vector

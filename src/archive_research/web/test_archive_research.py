@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
 from django.core.exceptions import PermissionDenied
+from django.db import DatabaseError
 from django.http import Http404
 from django.template.loader import render_to_string
 from django.test import RequestFactory, SimpleTestCase, override_settings
@@ -51,12 +52,58 @@ class ResearchTests(SimpleTestCase):
             self.assertNotIn('question_hits', results(2))
             normal.return_value = [dict(hit)]
             self.assertNotIn('question_hits', results(1))
-            retry.assert_called_once_with(query, 'wf-sender')
+            retry.assert_called_once_with(query, 'wf-sender', completed=[])
+
+    def test_only_completed_retries_survive_a_cancelled_statement(self):
+        query = 'Versuch im Werkstattgebäude in Dresden'
+
+        def row(key):
+            return dict(key=key, revision_hash='r-' + key, kind='passage', unit='wf-sender',
+                        payload={'method': 'native', 'page_key': key},
+                        text='Versuch im Werkstattgebäude in Dresden. Seite ' + key)
+
+        def db_error(state):
+            error = DatabaseError('database failure')
+            error.__cause__ = Exception()
+            error.__cause__.sqlstate = state
+            return error
+
+        describe = archive_search.describe
+        def display(item, *args, **kwargs):
+            if item['key'] == 'interrupted':
+                raise db_error('57014')
+            return describe(item, *args, **kwargs)
+
+        first = [row('one'), row('two')]
+        for steps, expected in (([first, db_error('57014')], ['one', 'two']),
+                                ([db_error('57014')], []),
+                                ([first, db_error('08006')], []),
+                                ([first, [row('partial'), row('interrupted')]], ['one', 'two'])):
+            with (self.subTest(steps=steps),
+                  patch.object(archive_search, 'coverage', return_value=[]),
+                  patch.object(archive_search, 'result_page', return_value=[]),
+                  patch.object(research.caption_review, 'configured_store', return_value=None),
+                  patch.object(archive_search, 'photo_matches', return_value=[]),
+                  patch.object(research.vocabulary, 'hints', return_value={}),
+                  patch.object(research.research_links, 'research'),
+                  patch.object(research.wf_directory, 'enrich'),
+                  patch.object(research.wf_directory, 'snapshot', return_value=None),
+                  patch.object(research.transaction, 'atomic', side_effect=lambda **kw: nullcontext()),
+                  patch.object(archive_search, 'text_hits', side_effect=steps),
+                  patch.object(archive_search, 'describe', side_effect=display)):
+                context = dict(q=query, unit='wf-sender', item='', bild='', after='')
+                research._results(self.request(page=1), context)
+                self.assertEqual(context['hits'], [])
+                self.assertTrue(context['retry_error'])
+                self.assertEqual([r['key'] for r in context.get('question_hits', [])], expected)
+                html = render_to_string('research_web/research.html', context)
+                self.assertIn('wurde unterbrochen' if expected else 'nicht verfügbar', html)
+                self.assertNotIn('Seite partial', html)
 
     def test_path_fanout_does_not_hide_the_end_of_the_second_page(self):
-        def ranked(term, unit, limit, **kwargs):
+        def ranked(term, unit, resources, **kwargs):
             return [dict(unit='aeb', kind='extract.catalogue_paths', key=f'path{i}', text='Probe',
-                         payload=dict(content=dict(record_key=f'r{i // 3}'))) for i in range(min(limit, 150))]
+                         payload=dict(content=dict(record_key=f'r{i // 3}'))) for i in range(150)]
         with (patch.object(archive_search, '_ranked_text_rows', side_effect=ranked),
               patch.object(archive_search, '_compound_rows', return_value=[])):
             first = archive_search.result_page('Probe')
@@ -74,8 +121,8 @@ class ResearchTests(SimpleTestCase):
                      'extract.catalogue_record' if i % 3 == 2 else 'extract.catalogue_paths')
                  for i in range(150)]
         expected = [r['key'] for r in rows[:150] + rows[150::3]]
-        def ranked(term, unit, limit, **kwargs):
-            return rows[:limit]
+        def ranked(term, unit, resources, **kwargs):
+            return rows
         for word_part in (False, True):
             with (patch.object(archive_search, '_ranked_text_rows', side_effect=ranked),
                   patch.object(archive_search, '_prefix_rows', return_value=[]),
@@ -97,7 +144,8 @@ class ResearchTests(SimpleTestCase):
             self.assertNotIn("extract.catalogue_paths", sql)
             self.assertIn("payload->'content'->>'record_key'", sql)
             self.assertIn("SELECT DISTINCT ON (unit,identity)", sql)
-            self.assertLess(sql.index('SELECT DISTINCT ON'), sql.index('LIMIT %s'))
+            self.assertNotIn('LIMIT %s', sql)
+            self.assertIn('resources', call.kwargs)
 
     def test_seed_and_verified_copies_are_removed_before_both_page_limits(self):
         key = 'tfa:catalogue.objects:seed'
@@ -109,7 +157,7 @@ class ResearchTests(SimpleTestCase):
         rows += [dict(seed, key=f'other{i}', payload=dict(metadata=dict(title=seed['text']))) for i in range(5)]
 
         def fetch(q, unit, limit, offset=0, **kwargs):
-            return rows[offset:offset+limit]
+            return rows[offset:offset+limit] if isinstance(limit, int) else rows[offset:]
 
         with (patch.object(archive_search.search, 'get_photo', return_value=seed),
               patch.object(archive_search, 'catalogue_hits', side_effect=fetch),
@@ -324,7 +372,7 @@ class ResearchTests(SimpleTestCase):
             list(archive_search._compound_rows('1963', '', 10))
             rows.assert_not_called()
             list(archive_search._compound_rows('TFA 1963', 'tfa', 10))
-            self.assertEqual(rows.call_args.args[2], ['tfa', 'tfa', '%TFA-1963%', 'TFA-1963', 10])
+            self.assertEqual(rows.call_args.args[2], ['tfa', 'tfa', '%TFA-1963%', 'TFA-1963'])
 
     def test_exact_inventory_projections_have_matching_revision_columns(self):
         with patch.object(archive_search.search, '_rows', return_value=[]) as rows:
@@ -378,7 +426,7 @@ class ResearchTests(SimpleTestCase):
             hits = archive_search.text_hits('Röhre', 'tfa', 2)
         self.assertEqual([hit['key'] for hit in hits], ['exact', 'compound'])
         self.assertEqual(hits[1]['snippet'], 'Bildröhrenfertigung')
-        self.assertEqual(rows.call_args.args[2], ['tfa', 'tfa', '%Röhre%', 4])
+        self.assertEqual(rows.call_args.args[2], ['tfa', 'tfa', '%Röhre%'])
         self.assertIn("payload->'metadata'->>'title' ILIKE %s", rows.call_args.args[1])
 
     def test_compound_supplement_skips_phrases_and_full_results(self):
@@ -396,7 +444,7 @@ class ResearchTests(SimpleTestCase):
             hit, = archive_search.text_hits('Röhre', 'aeb', word_part=True)
             self.assertEqual(hit['snippet'], 'Bildröhrenfertigung')
             self.assertIn('search_text ILIKE %s', rows.call_args.args[1])
-            self.assertEqual(rows.call_args.args[2], ['aeb', 'aeb', '%Röhre%', 80])
+            self.assertEqual(rows.call_args.args[2], ['aeb', 'aeb', '%Röhre%'])
             self.assertFalse(archive_search.text_hits('Röhre%', word_part=True))
             rows.assert_called_once()
 

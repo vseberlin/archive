@@ -1,4 +1,5 @@
 """Small, read-only joins across the imported collections and current review history."""
+from contextlib import ExitStack
 from itertools import chain, islice, zip_longest
 import json
 from pathlib import PurePosixPath
@@ -137,7 +138,7 @@ def finding_files(rows):
         wanted[(file['unit'],file['identity'])]['files'].append(file)
 
 
-def catalogue_hits(query, unit='', limit=40, offset=0):
+def catalogue_hits(query, unit='', limit=40, offset=0, *, resources=None):
     """One finding-aid result per object, alongside full catalogue descriptions."""
     parsed = inventory_term(query)
     pattern = inventory_pattern(parsed, postgres=True)
@@ -180,22 +181,31 @@ def catalogue_hits(query, unit='', limit=40, offset=0):
         JOIN workbench.record r USING(unit,kind,record_key)
         ORDER BY hit.exact DESC,hit.n,r.unit
     """, [unit,unit,query,term if parsed else None,partial,term,term,term,code,code,code,code,
-          term,exact_pattern,term,exact_pattern,limit,offset])
+          term,exact_pattern,term,exact_pattern,limit,offset], resources=resources)
+
+
+def documents(keys):
+    """Resolve current text candidates under the same access rules as the index."""
+    selected = []
+    for key in dict.fromkeys(keys):
+        parts = key.split(':', 2)
+        if len(parts) == 3 and parts[0] in UNIT_FOLDERS and parts[1] in historical.TEXT_KINDS:
+            selected.append((parts[0], parts[1], key))
+    if not selected:
+        return {}
+    rows = search._rows('workbench', f"""
+        SELECT {FIELDS}, content_sha256 AS revision_hash FROM workbench.record
+        WHERE (unit,kind,record_key) IN (SELECT * FROM unnest(%s::text[],%s::text[],%s::text[]))
+          AND {historical.TEXT_SQL}
+    """, [list(column) for column in zip(*selected)])
+    return {row['key']: row for row in rows}
 
 
 def lookup(key):
     parts = key.split(':', 2)
-    if len(parts) != 3 or parts[0] not in UNIT_FOLDERS:
-        return None
-    if parts[1] == 'embedding':
+    if len(parts) == 3 and parts[0] in UNIT_FOLDERS and parts[1] == 'embedding':
         return get_vector(key)
-    if parts[1] not in historical.TEXT_KINDS:
-        return None
-    rows = search._rows('workbench', f"""
-        SELECT {FIELDS}, content_sha256 AS revision_hash FROM workbench.record WHERE (unit,kind,record_key)=(%s,%s,%s)
-          AND {historical.TEXT_SQL}
-    """, [*parts[:2], key])
-    return rows[0] if rows else None
+    return documents([key]).get(key)
 
 
 def _terms(term, prefix=False):
@@ -219,7 +229,7 @@ def _terms(term, prefix=False):
     return sql, [value for clause in clauses for value in clause]
 
 
-def _ranked_text_rows(term, unit, limit, *, prefix=False, passages_only=False):
+def _ranked_text_rows(term, unit, resources, *, prefix=False, passages_only=False):
     terms, params = _terms(term, prefix)
     kinds = "kind='passage' AND " if passages_only else ''
     score = "ts_rank_cd(to_tsvector('german',search_text),q,32)"
@@ -256,25 +266,25 @@ def _ranked_text_rows(term, unit, limit, *, prefix=False, passages_only=False):
             FROM distinct_hits
         )
         SELECT r.unit, r.kind, r.record_key AS key, r.search_text AS text, r.payload::text, r.content_sha256 AS revision_hash
-        FROM (SELECT * FROM chosen ORDER BY n, score DESC, unit, record_key LIMIT %s) AS hit
+        FROM (SELECT * FROM chosen ORDER BY n, score DESC, unit, record_key) AS hit
         CROSS JOIN LATERAL (
           SELECT * FROM workbench.record WHERE (unit,kind,record_key)=(hit.unit,hit.kind,hit.record_key) LIMIT 1
         ) AS r ORDER BY hit.n, hit.score DESC, r.unit, r.record_key
-    """, params + [unit, unit, limit])
+    """, params + [unit, unit], resources=resources)
 
 
-def _prefix_rows(query, unit, limit, *, passages_only=False):
+def _prefix_rows(query, unit, resources, *, passages_only=False):
     # Long literal prefixes provide compound and inflection recall through the
     # existing German GIN index. The regex verifies spelling on its candidates.
     if 8 <= len(query) <= 40 and query.isalpha():
-        yield from _ranked_text_rows(query, unit, limit, prefix=True, passages_only=passages_only)
+        yield from _ranked_text_rows(query, unit, resources, prefix=True, passages_only=passages_only)
 
 
 def can_search_part(query):
     return 4 <= len(query) <= 40 and query.isalpha()
 
 
-def _compound_rows(query, unit, limit):
+def _compound_rows(query, unit, resources):
     # Incomplete photo numbers used to be available only in the picker.
     # An unqualified year should still search text, not partial inventories.
     inventory = inventory_term(query)
@@ -283,8 +293,8 @@ def _compound_rows(query, unit, limit):
             SELECT {FIELDS}, content_sha256 AS revision_hash FROM workbench.record
             WHERE {historical.OBJECT_SQL} AND (%s='' OR unit=%s)
               AND payload->'metadata'->>'inventory' ILIKE %s
-            ORDER BY (lower(payload->'metadata'->>'inventory')=lower(%s)) DESC, unit, record_key LIMIT %s
-        """, [unit, unit, f'%{inventory}%', inventory, limit])
+            ORDER BY (lower(payload->'metadata'->>'inventory')=lower(%s)) DESC, unit, record_key
+        """, [unit, unit, f'%{inventory}%', inventory], resources=resources)
         return
     if not can_search_part(query):
         return
@@ -293,8 +303,8 @@ def _compound_rows(query, unit, limit):
         SELECT {FIELDS}, content_sha256 AS revision_hash FROM workbench.record
         WHERE {historical.OBJECT_SQL} AND (%s='' OR unit=%s)
           AND payload->'metadata'->>'title' ILIKE %s
-        ORDER BY unit, record_key LIMIT %s
-    """, [unit, unit, f'%{query}%', limit])
+        ORDER BY unit, record_key
+    """, [unit, unit, f'%{query}%'], resources=resources)
 
 
 def _with_excerpts(rows):
@@ -361,26 +371,16 @@ def result_page(query, unit='', offset=0, *, catalogue_only=False, word_part=Fal
     if catalogue_only:
         if not exclude:
             return catalogue_hits(query, unit, size + 1, offset)
-        rows = _ranked_stream(lambda n: catalogue_hits(query, unit, n), offset + size + 1)
-        return list(islice((r for r in rows if not exclude(r)), offset, offset + size + 1))
+        with ExitStack() as resources:
+            rows = catalogue_hits(query, unit, None, resources=resources)
+            return list(islice((r for r in rows if not exclude(r)), offset, offset + size + 1))
     options = {'word_part': True} if word_part else {}
     if exclude:
         options['exclude'] = exclude
     return text_hits(query, unit, limit=offset + size + 1, **options)[offset:]
 
 
-def _ranked_stream(fetch, initial):
-    """Read more of the same stable ranking only when filtering consumes the window."""
-    start, stop = 0, initial
-    while True:
-        rows = list(fetch(stop))
-        yield from rows[start:]
-        if len(rows) < stop:
-            return
-        start, stop = stop, stop * 4
-
-
-def _word_part_rows(query, unit, limit):
+def _word_part_rows(query, unit, resources):
     """Keep distinct finding-aid objects within the literal match window."""
     return search._rows('workbench', f"""
         WITH matches AS (
@@ -396,20 +396,29 @@ def _word_part_rows(query, unit, limit):
             FROM matches ORDER BY unit,identity,kind,record_key
         )
         SELECT r.unit,r.kind,r.record_key AS key,r.search_text AS text,r.payload::text,r.content_sha256 AS revision_hash
-        FROM (SELECT * FROM distinct_hits ORDER BY unit,kind,record_key LIMIT %s) AS hit
+        FROM (SELECT * FROM distinct_hits ORDER BY unit,kind,record_key) AS hit
         JOIN workbench.record r USING(unit,kind,record_key)
         ORDER BY r.unit,r.kind,r.record_key
-    """, [unit, unit, f'%{query}%', limit])
+    """, [unit, unit, f'%{query}%'], resources=resources)
 
 
-def _batch_excerpts(rows, size):
+def _batch_excerpts(rows, size, prepare):
     rows = iter(rows)
     while batch := list(islice(rows, size)):
-        yield from _with_excerpts(batch)
+        selected = list(_with_excerpts(batch))
+        if prepare:
+            prepare(selected)
+        yield from selected
 
 
-def text_hits(query, unit='', limit=40, *, word_part=False, passages_only=False, exclude=None):
+def text_hits(query, unit='', limit=40, *, word_part=False, passages_only=False, exclude=None,
+              prepare=None):
     """Rank across units. Only distinct, usable evidence counts toward the limit."""
+    with ExitStack() as resources:
+        return _text_hits(query, unit, limit, word_part, passages_only, exclude, prepare, resources)
+
+
+def _text_hits(query, unit, limit, word_part, passages_only, exclude, prepare, resources):
     if limit <= 0 or not query.strip():
         return []
     if passages_only and (unit != 'wf-sender' or word_part):
@@ -425,9 +434,9 @@ def text_hits(query, unit='', limit=40, *, word_part=False, passages_only=False,
         # request, within the research view's existing statement timeout.
         if not can_search_part(query):
             return []
-        rows = _ranked_stream(lambda n: _word_part_rows(query, unit, n), limit * 2)
+        rows = _word_part_rows(query, unit, resources)
     else:
-        rows = _ranked_stream(lambda n: _ranked_text_rows(term, unit, n, passages_only=passages_only), limit * 2)
+        rows = _ranked_text_rows(term, unit, resources, passages_only=passages_only)
     if not passages_only and (identifier or pattern):
         exact = search._rows('workbench', f"""
             WITH entries AS (
@@ -460,11 +469,10 @@ def text_hits(query, unit='', limit=40, *, word_part=False, passages_only=False,
         # Preserve the rank within each stream. Every two exact hits admit
         # one additional prefix match so compounds can appear on the first page.
         primary = iter(rows)
-        prefixes = _ranked_stream(lambda n: _prefix_rows(query, unit, n, passages_only=passages_only), limit * 2)
+        prefixes = _prefix_rows(query, unit, resources, passages_only=passages_only)
         rows = (row for group in zip_longest(primary, primary, prefixes) for row in group if row is not None)
-    extras = () if word_part or passages_only else _ranked_stream(
-        lambda n: _compound_rows(query, unit, n), limit * 2)
-    for row in chain(_batch_excerpts(rows, limit * 2), extras):
+    extras = () if word_part or passages_only else _compound_rows(query, unit, resources)
+    for row in chain(_batch_excerpts(rows, limit * 2, prepare), extras):
         identity = row['payload']['prior_record'] if row['kind'] == 'extract.ocr_excerpt' else row['key']
         if row['kind'] == 'extract.paddle':
             # Model messages remain available in the raw extract and at review.
@@ -859,7 +867,8 @@ def image_context(row):
         return [describe(photo)] if photo else []
     if catalogue(unit) == 'issue' and p.get('region_key'):
         crop = search.get_crop(p['region_key'])
-        return [describe(dict(line, unit=unit, kind='passage')) for line in (crop or {}).get('captions', [])]
+        return [describe(dict(line, unit=unit, kind='passage', revision_hash=line['digest']))
+                for line in (crop or {}).get('captions', [])]
     src, view = source_of(row), p.get('input') or {}
     if not src.get('sha256') or not src.get('path') or catalogue(unit):
         return []

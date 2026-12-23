@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
 
-from .research import baseline_checks as checks
+from .research import baseline_checks as checks, evidence_search, question_search
 from .test_offline_baseline import fixture_search, row, topic
 
 
@@ -16,8 +16,13 @@ class OfflineInputsTests(SimpleTestCase):
         self.store.iter_transcriptions.return_value = []
         self.store.iter_page_hits.return_value = []
         self.enterContext(patch.object(checks.caption_review, 'configured_store', return_value=self.store))
-        self.search = self.enterContext(patch.object(checks.archive_search, 'text_hits'))
-        self.lookup = self.enterContext(patch.object(checks.archive_search, 'lookup'))
+        self.original_text_hits = evidence_search.archive_search.text_hits
+        self.search = self.enterContext(patch.object(evidence_search.archive_search, 'text_hits'))
+        self.lookup = self.enterContext(patch.object(evidence_search.archive_search, 'lookup'))
+        self.enterContext(patch.object(evidence_search.archive_search, 'documents',
+                                       side_effect=lambda keys: {key: self.lookup(key) for key in keys}))
+        self.enterContext(patch.object(evidence_search.workbench_records, 'passage_batch',
+                                       side_effect=lambda rows: {r['key']: r for r in rows}))
 
     def test_group_only_by_exact_query_preserve_seeds_and_drop_newspaper_keys(self):
         cases = [dict(cohort=kind, inventory=str(i), source=src, query=query, target='hidden', clue='old answer')
@@ -35,13 +40,13 @@ class OfflineInputsTests(SimpleTestCase):
         self.store.iter_transcriptions.return_value = [dict(passage_key='line')]
         self.lookup.return_value = raw
         self.search.return_value = []
-        corpus = checks.Corpus({}, {})
-        with patch.object(checks.workbench_records, 'get_passage', return_value=raw):
+        corpus = evidence_search.Corpus(self.store)
+        with patch.object(evidence_search.workbench_records, 'get_passage', return_value=raw):
             self.store.transcription.return_value = dict(current=dict(text='Horst Rindfleisch', revision=3))
-            result = corpus.run(topic('Horst Rindfleisch'))
+            result = question_search.research(topic('Horst Rindfleisch'), corpus, {})
             self.assertEqual([(r['text'], r['correction']) for r in result['direct']], [('Horst Rindfleisch', 3)])
             self.store.transcription.return_value['stale'] = True
-            self.assertFalse(corpus.run(topic('Horst Rindfleisch'))['direct'])
+            self.assertFalse(question_search.research(topic('Horst Rindfleisch'), corpus, {})['direct'])
         self.store.match.assert_not_called()
         self.store.baseline.assert_not_called()
 
@@ -50,7 +55,7 @@ class OfflineInputsTests(SimpleTestCase):
             return row(key, 'Empfänger', unit='tfa', kind='catalogue.objects',
                        metadata=dict(master_relative_path='master.jpg', master_sha256='a'*64))
         seed = 'tfa:catalogue.objects:seed'
-        self.enterContext(patch.object(checks.workbench_records, 'get_photo', side_effect=photo))
+        self.enterContext(patch.object(evidence_search.workbench_records, 'get_photo', side_effect=photo))
         duplicate = row('photo-ocr', 'Empfänger', unit='tfa', object_key='tfa:catalogue.objects:copy')
         original = row('original', 'Empfänger', source=dict(sha256='b'*64, member=1, page=2))
         self.lookup.return_value = original
@@ -59,13 +64,13 @@ class OfflineInputsTests(SimpleTestCase):
         derived = row('derived', 'Empfänger', kind='extract.regional_comparison', source=dict(path='data'))
         crop_key = 'wf-sender:region:dismissed'
         crop = row(crop_key, '', crop=dict(member_sha256='f'*64))
-        self.enterContext(patch.object(checks.workbench_records, 'get_crop', return_value=crop))
+        self.enterContext(patch.object(evidence_search.workbench_records, 'get_crop', return_value=crop))
         crop_copy = row('other-crop', 'Empfänger', crop=dict(member_sha256='f'*64))
-        corpus = checks.Corpus({}, {seed: {'original': 'r1', crop_key: 'r1'}})
+        corpus = evidence_search.Corpus(self.store, dismissed={seed: {'original': 'r1', crop_key: 'r1'}})
         self.search.side_effect = fixture_search({'Empfänger': [derived, duplicate, original, copy, crop_copy, other]})
-        result = corpus.run(topic('Empfänger', seeds=[seed]))
+        result = question_search.research(topic('Empfänger', seeds=[seed]), corpus, {})
         self.assertEqual([r['key'] for r in result['direct']], ['other'])
-        self.assertTrue(corpus.run(topic('Empfänger'))['direct'])
+        self.assertTrue(question_search.research(topic('Empfänger'), corpus, {})['direct'])
 
     def test_alternate_index_terms_search_verified_corrections_literally(self):
         raw = row('line', 'Fehlstelle', method='caption')
@@ -75,17 +80,18 @@ class OfflineInputsTests(SimpleTestCase):
         self.search.return_value = []
         self.store.transcription.return_value = dict(current=dict(
             text='Die Modellbahnausstellung in Friedrichshain.', revision=7))
-        with patch.object(checks.workbench_records, 'get_passage', return_value=raw):
-            result = checks.Corpus({}, {}).run(topic('Modellbahnausstellung in Friedrichshain für Besucher'))
+        with patch.object(evidence_search.workbench_records, 'get_passage', return_value=raw):
+            result = question_search.research(topic('Modellbahnausstellung in Friedrichshain für Besucher'),
+                                              evidence_search.Corpus(self.store), {})
         self.assertEqual([(r['key'], r['correction']) for r in result['direct']], [('line', 7)])
 
     def test_locator_service_and_unbound_ocr_cannot_seed_or_expand_a_question(self):
-        corpus = checks.Corpus({}, {})
+        corpus = evidence_search.Corpus(self.store)
         for kind in ('extract.catalogue_paths', 'extract.directory_candidate', 'extract.technical_inspection',
                      'extract.prior_test_prediction', 'extract.ocr'):
             with self.subTest(kind=kind):
                 item = row('service', 'Kollektiv Beispiel', kind=kind, source={'path': 'metadata/service.json'})
-                self.assertIsNone(corpus._resolve(item))
+                self.assertIsNone(corpus.resolve(item))
         self.assertIn('extract.catalogue_record', checks.DOCUMENTS)
 
     def test_snapshot_rejects_tampering_and_changed_inputs(self):
@@ -127,6 +133,10 @@ class OfflineInputsTests(SimpleTestCase):
         self.enterContext(patch.object(checks, '_environment', return_value={}))
         self.enterContext(patch.object(checks.wf_directory, 'snapshot', return_value=({}, {'test': []})))
         self.enterContext(patch('builtins.print'))
+        # The synthetic test uses SQLite. Measure both logical connections
+        # on that fixture without opening a production connection.
+        connection = checks.connections['default']
+        self.enterContext(patch.object(checks, 'connections', {'default': connection, 'workbench': connection}))
         # Simulate interruption just after storing the second topic.
         def interrupt(query, **options):
             if query == 'Sender' and len(json.loads(path.read_text())['traces']) == 2:
@@ -142,6 +152,106 @@ class OfflineInputsTests(SimpleTestCase):
         self.assertEqual(sum(call.args[0] == 'Sender' for call in self.search.call_args_list), 92)
         report = json.loads(path.read_text())
         self.assertEqual(len(report['traces']), 95)
+        self.assertEqual(set(report['profiles']), set(report['traces']))
+        for key, trace in report['traces'].items():
+            self.assertEqual(len(report['profiles'][key]), len(trace['trace']))
+            for timing in report['profiles'][key]:
+                self.assertGreaterEqual(timing['seconds'], timing['sql_seconds'])
+                self.assertGreaterEqual(timing['sql_seconds'], timing['ranked_seconds'])
+                self.assertNotIn('seconds', trace['trace'][0])
         self.assertTrue(report['complete'])
         self.assertFalse(report['scored'])
         self.assertEqual(report['probe'], report['traces']['Q41'])
+
+    def test_comparison_rejects_missing_timings_even_if_traces_match(self):
+        ids = [f'Q{i:02}' for i in range(1, 96)]
+        report = dict(complete=True, scored=False, pins=dict(topics=[dict(id=k) for k in ids]),
+                      profiles={k: [{}] for k in ids}, group_lead=True, probe={},
+                      traces={k: dict(trace=[{}], budget=dict(lookups=1)) for k in ids})
+        changed = dict(report, profiles={**report['profiles'], 'Q41': []})
+        with self.assertRaisesRegex(ValueError, 'Missing lookup measurement'):
+            checks.compare(dict(report, checksum=checks._digest(report)),
+                           dict(changed, checksum=checks._digest(changed)))
+
+    def test_empty_page_and_replay_return_same_corrected_and_late_evidence(self):
+        query = 'Versuch im Werkstattgebäude in Dresden'
+        corrected = row('correction', 'Unleserlich', method='caption', page_key='a')
+        stale = row('stale', 'Versuch im Werkstattgebäude Dresden', method='caption', page_key='s')
+        unrelated = [row('other'+str(i), 'Dresden', page_key=str(i)) for i in range(321)]
+        late = row('late', 'Versuch in Dresden im Werkstattgebäude.', page_key='b')
+        duplicate = dict(late, key='copy')
+        self.store.iter_transcriptions.return_value = [dict(passage_key='correction')]
+        self.lookup.return_value = corrected
+        self.store.transcription.side_effect = lambda passage: dict(
+            current=dict(text='Versuch im Werkstattgebäude in Dresden.', revision=7),
+            stale=passage['key'] == 'stale')
+        self.enterContext(patch.object(evidence_search.workbench_records, 'get_passage',
+                                      side_effect={'correction': corrected, 'stale': stale}.get))
+        self.enterContext(patch.object(question_search.wf_directory, 'snapshot', return_value=None))
+        # Substitute only the ordered DB rows. Both callers use the real text
+        # stream, exclusions, retry expressions, passages, and correction store.
+        connection = checks.connections['default']
+        self.enterContext(patch.object(checks, 'connections', {'default': connection, 'workbench': connection}))
+        timings = []
+        def ranked(expression, unit, resources, **options):
+            self.assertEqual(unit, 'wf-sender')
+            return [stale, *unrelated, late, duplicate]
+        with (patch.object(evidence_search.archive_search, 'text_hits', self.original_text_hits),
+              patch.object(evidence_search.archive_search, '_ranked_text_rows', side_effect=ranked),
+              patch.object(evidence_search.archive_search, '_compound_rows', return_value=[])):
+            hits = question_search.related_hits(query, 'wf-sender')
+            trace = question_search.research(topic(query), evidence_search.Corpus(self.store, unit='wf-sender'),
+                                             {}, alternatives_only=True, hops=0, observe=checks._observe(timings))
+        self.assertEqual([r['key'] for r in hits], ['correction', 'late'])
+        self.assertEqual([(r['key'], r['revision_hash'], r.get('correction', ''), r['text']) for r in hits],
+                         [(e['key'], e['revision'], e['correction'], e['text']) for e in trace['direct']])
+        self.assertEqual(len(timings), len(trace['trace']))
+        self.assertGreater(trace['trace'][0]['examined'], 320)
+        self.assertEqual(trace['additional'], [])
+
+    def test_corrected_only_terms_can_be_separated_but_quoted_phrase_stays_whole(self):
+        raw = row('line', 'Fehlstelle', method='caption')
+        self.store.iter_transcriptions.side_effect = lambda term: (
+            [dict(passage_key='line')] if term in ('Musterfeld', 'Prüfrolle') else [])
+        self.lookup.return_value = raw
+        self.search.return_value = []
+        self.store.transcription.return_value = dict(current=dict(
+            text='Musterfeld prüfte die Prüfrolle.', revision=7))
+        corpus = evidence_search.Corpus(self.store)
+        trace = question_search.research(topic('Musterfeld Prüfrolle'), corpus, {})
+        self.assertEqual([r['key'] for r in trace['direct']], ['line'])
+        self.assertFalse(corpus.search('"Musterfeld Prüfrolle"', limit=40, exclude=lambda row: False))
+
+    def test_scattered_correction_terms_keep_index_order_and_fill_missing_sources(self):
+        query = 'Musterfeld Prüfrolle'
+        first = row('native', query, page_key='one')
+        caption = row('caption', query, page_key='one', method='caption')
+        missing = row('missing', 'Fehlstelle', page_key='two', method='caption')
+        self.store.iter_transcriptions.side_effect = lambda term: (
+            [dict(passage_key=k) for k in ('caption', 'missing')] if term in query.split() else [])
+        self.lookup.side_effect = {'caption': caption, 'missing': missing}.get
+        self.store.transcription.return_value = dict(current=dict(
+            text='Musterfeld prüfte die Prüfrolle.', revision=7))
+        self.enterContext(patch.object(evidence_search.workbench_records, 'get_passage',
+                                      side_effect={'caption': caption, 'missing': missing}.get))
+        self.search.side_effect = fixture_search({query: [first, caption]})
+        trace = question_search.research(topic(query), evidence_search.Corpus(self.store), {})
+        self.assertEqual([(r['key'], r['correction']) for r in trace['direct']],
+                         [('native', ''), ('missing', 7)])
+        self.assertEqual(trace['trace'][0]['examined'], 3)
+
+    def test_only_eligible_ranked_sources_take_the_last_correction_slot(self):
+        query = '"Hans Musterfeld" Prüfrolle OR Werkstatt'
+        first = row('native', 'Hans Musterfeld Prüfrolle', page_key='one')
+        caption = row('caption', 'Fehlstelle', page_key='one', method='caption')
+        matches = {'Hans Musterfeld': ['partial', 'caption'], 'Prüfrolle': ['caption']}
+        self.store.iter_transcriptions.side_effect = lambda term: [
+            dict(passage_key=k) for k in matches.get(term, [])]
+        self.lookup.side_effect = {'caption': caption}.__getitem__
+        self.store.transcription.return_value = dict(current=dict(
+            text='Hans Musterfeld prüfte die Prüfrolle.', revision=7))
+        self.search.side_effect = fixture_search({query: [first]})
+        corpus = evidence_search.Corpus(self.store)
+        for reject, expected in [(False, 'native'), (True, 'caption')]:
+            result = corpus.search(query, limit=1, exclude=lambda r: reject and r['key'] == 'native')
+            self.assertEqual([r['key'] for r in result], [expected])

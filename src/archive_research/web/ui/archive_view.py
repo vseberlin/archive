@@ -162,10 +162,16 @@ def _results(request, context):
         if not offset and not context['hits']:
             # Keep partial matches separate from exact results, research
             # links and saved assertions. A slow retry cannot erase reviews.
+            completed = []
             try:
                 with transaction.atomic(using='workbench'):
-                    context['question_hits'] = question_search.related_hits(query, unit)
-            except READ_ERRORS:
+                    context['question_hits'] = question_search.related_hits(query, unit, completed=completed)
+            except READ_ERRORS as exc:
+                # The savepoint has rolled back. Only a cancelled statement
+                # permits retaining independently completed earlier lookups.
+                if (completed and isinstance(exc, DatabaseError)
+                        and getattr(exc.__cause__, 'sqlstate', None) == '57014'):
+                    context['question_hits'] = completed
                 context['retry_error'] = True
     if query or row:
         wf_directory.enrich(context)

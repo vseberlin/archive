@@ -6,8 +6,8 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
 from tempfile import NamedTemporaryFile
+from time import perf_counter
 from zipfile import ZipFile
 
 import django
@@ -15,8 +15,8 @@ from django.conf import settings
 from django.db import connections
 
 from ..history import authored, caption_review, study_findings
-from ..search import archive_search, historical, text_evidence, workbench_records
-from . import offline_baseline, page_readings, photo_study, photo_suggestions, wf_directory
+from ..search import historical
+from . import evidence_search, photo_study, question_search, wf_directory
 
 
 PANEL = 'efd0939ca780a7d923c03acfba7bc30b2f83923ed6eb7ed0fe80ea0ba04ff4ce'
@@ -136,114 +136,36 @@ def _scan():
     return histories, audit, dismissed
 
 
-def _source(row):
-    """Collapse scans across units and keep different pages of one PDF separate."""
-    payload = row['payload']
-    src = archive_search.source_of(row)
-    if row['unit'] == 'trafo' and payload.get('related_source_map'):
-        src = payload.get('related_source') or src
-    if row['unit'] == 'tfa' and row['kind'] == 'catalogue.objects':
-        src = dict(sha256=payload['metadata'].get('master_sha256'))
-    digest = (src.get('sha256') or '').removeprefix('sha256:')
-    if len(digest) == 64:
-        return 'bytes', digest, src.get('page'), src.get('frame') or 0
-    return photo_suggestions._leaf(dict(row, path=src.get('path'), page=src.get('page')))
+def _observe(profile):
+    def instrument(search):
+        def timed_search(query, **options):
+            # Keep volatile measurements out of deterministic evidence and replay.
+            timing = dict(sql_seconds=0.0, statements=0, ranked=0, ranked_seconds=0.0, rank_fetches=0)
 
+            def measure(execute, sql, params, many, context):
+                start = perf_counter()
+                try:
+                    return execute(sql, params, many, context)
+                finally:
+                    elapsed = perf_counter() - start
+                    timing['sql_seconds'] += elapsed
+                    timing['statements'] += 1
+                    if 'ts_rank_cd' in str(sql):
+                        timing['ranked'] += 1
+                        timing['ranked_seconds'] += elapsed
+                    elif str(sql).startswith('FETCH FORWARD 80 FROM rank_'):
+                        timing['rank_fetches'] += 1
+                        timing['ranked_seconds'] += elapsed
 
-class Corpus:
-    """Expose document text only. No link, assertion or old output is a retrieval input."""
+            start = perf_counter()
+            with (connections['workbench'].execute_wrapper(measure),
+                  connections['default'].execute_wrapper(measure)):
+                rows = search(query, **options)
+            profile.append(dict(timing, seconds=perf_counter() - start))
+            return rows
 
-    def __init__(self, names, dismissed):
-        self.names = names
-        self.dismissed = dismissed
-        self.store = caption_review.configured_store()
-        _require(self.store is not None, 'Review history unavailable')
-        self.photos = {}
-
-    def photo(self, key):
-        if key not in self.photos:
-            self.photos[key] = workbench_records.get_photo(key)
-        return self.photos[key]
-
-    def _resolve(self, row):
-        if row['kind'] not in DOCUMENTS:
-            return None
-        if row['kind'] in page_readings.KINDS:
-            try:
-                source = page_readings.source(row)
-            except (ValueError, KeyError, TypeError):
-                return None
-            if not self.store.has_page_reading(row['unit'], source):
-                return row
-        return photo_suggestions._current(row, self.store)
-
-    def identity(self, row):
-        key = row['payload'].get('object_key')
-        if row['unit'] == 'tfa' and key and (owner := self.photo(key)):
-            return _source(dict(owner, unit='tfa', kind='catalogue.objects'))
-        return _source(row)
-
-    def policy(self, topic):
-        filters, blocked, keys, crops = [], set(), set(), set()
-        for seed in topic['seeds']:
-            filters.append(archive_search._photo_filter(seed, seed=self.photo(seed)))
-            for key in self.dismissed.get(seed, {}):
-                keys.add(key)
-                if key.startswith('wf-sender:region:'):
-                    crop = workbench_records.get_crop(key)
-                    _require(crop, 'Dismissed crop missing from frozen archive')
-                    crops.add(crop['payload']['crop']['member_sha256'])
-                elif row := archive_search.lookup(key):
-                    blocked.add(self.identity(row))
-                    if archive_search.photo_eligible(row):
-                        filters.append(archive_search._photo_filter(key, seed=row))
-
-        def exclude(row):
-            payload = row['payload']
-            if keys.intersection((row['key'], payload.get('prior_record'), payload.get('region_key'),
-                                  payload.get('object_key'), payload.get('page_key'))):
-                return True
-            if crops and (payload.get('crop') or {}).get('member_sha256') in crops:
-                return True
-            if blocked and self.identity(row) in blocked:
-                return True
-            if not filters:
-                return False
-            owner = payload.get('object_key')
-            photo = self.photo(owner) if row['unit'] == 'tfa' and owner else None
-            return any(test(row) or (photo and test(dict(photo, unit='tfa', kind='catalogue.objects')))
-                       for test in filters)
-        return exclude
-
-    def _search(self, query, *, limit, exclude):
-        # A corrected name may be wholly absent from the raw index. Use the
-        # reading keys only, then validate each source and revision in _resolve.
-        keys = {}
-        # The correction journal does literal lookups, unlike the index.
-        # Check each generated OR branch, keeping quoted names indivisible.
-        for term in re.findall(r'"([^"]+)"', query) or query.split(' OR '):
-            code = text_evidence.full_code(term)
-            for form in text_evidence.code_forms(code) if code else (term,):
-                for line in self.store.iter_transcriptions(form):
-                    keys[line['passage_key']] = None
-                for page in self.store.iter_page_hits(form):
-                    keys[page['evidence']['key']] = None
-        corrected = {}
-        for key in keys:
-            raw = archive_search.lookup(key)
-            current = self._resolve(raw) if raw else None
-            if current and current.get('correction') and not exclude(raw):
-                corrected[key] = raw
-                if len(corrected) == limit:
-                    break
-        remaining = limit - len(corrected)
-        rows = archive_search.text_hits(query, limit=remaining,
-                                        exclude=lambda r: r['kind'] not in DOCUMENTS or r['key'] in corrected or exclude(r))
-        return [*corrected.values(), *rows]
-
-    def run(self, topic, replay=None):
-        return offline_baseline.run_topic(topic, search=self._search, names=self.names, resolve=self._resolve,
-                                          identity=self.identity, exclude=self.policy(topic), replay=replay)
+        return timed_search
+    return instrument
 
 
 def _environment(info):
@@ -277,7 +199,8 @@ def _code():
     files = [p for p in package.rglob('*.py') if not p.name.startswith('test_')]
     files.extend(package.rglob('*.toml'))
     files.extend(base / 'tools' / name for name in
-                 ('workbench-recovery.py', 'workbench-baseline.py', 'workbench_offline.py'))
+                 ('workbench-recovery.py', 'workbench-baseline.py', 'workbench_offline.py',
+                  'workbench-search-requests.py'))
     return _digest({str(p.relative_to(base)): _sha(p.read_bytes()) for p in files})
 
 
@@ -325,16 +248,21 @@ def verify(panel, output, info, *, run=False):
     print('Changed since panel', panel_info['changed_journals'], panel_info['changed_imports'], flush=True)
     directory = wf_directory.snapshot()
     _require(directory and directory[1], 'Missing validated directory')
-    corpus = Corpus(directory[1], dismissed)
+    store = caption_review.configured_store()
+    _require(store is not None, 'Review history unavailable')
+    corpus = evidence_search.Corpus(store, dismissed=dismissed)
     for topic in topics:
         corpus.policy(topic)  # Check every source photograph even in verification mode.
     pins = dict(panel=panel_info, environment=environment, journals=histories,
                 code_sha256=fingerprint, topics=topics, audit=audit)
     report = _resume(output, pins)
+    profiles = report.setdefault('profiles', {})
     # N8 maps to Q41 in the pinned panel. Only check the expected phrase after retrieval.
     probe = topics[40]
-    result = corpus.run(probe, replay=report.get('probe'))
-    corpus.run(probe, replay=result)
+    probe_profile = []
+    result = question_search.research(probe, corpus, directory[1], replay=report.get('probe'),
+                                      observe=_observe(probe_profile))
+    question_search.research(probe, corpus, directory[1], replay=result)
     report['probe'] = result
     report['group_lead'] = any(item['hop'] == 1 and item['scope'] == 'named_group_context'
                                and item['lead']['phrase'] == 'Kollektiv Götz Kilian'
@@ -348,7 +276,12 @@ def verify(panel, output, info, *, run=False):
         for topic in topics:
             key = topic['id']
             if key not in report['traces']:
-                report['traces'][key] = result if topic == probe else corpus.run(topic)
+                timings = probe_profile if topic == probe else []
+                trace = result if topic == probe else question_search.research(
+                    topic, corpus, directory[1], observe=_observe(timings))
+                _require(len(trace['trace']) == len(timings), 'Missing lookup measurement')
+                profiles[key] = timings
+                report['traces'][key] = trace
                 _save(output, report)
                 print('Collected', key, flush=True)
         _require(set(report['traces']) == {t['id'] for t in topics}, 'Incomplete run')
@@ -356,3 +289,27 @@ def verify(panel, output, info, *, run=False):
     _require(_code() == pins['code_sha256'] and histories == _scan()[0], 'Inputs changed during verification')
     _save(output, report)
     print('Verified', len(topics), 'groups, unscored full-run traces', len(report['traces']), flush=True)
+
+
+def compare(reference, candidate):
+    """Only timings and the source fingerprint can differ in an optimization run."""
+    for report in (reference, candidate):
+        body = {k: v for k, v in report.items() if k != 'checksum'}
+        _require(report['checksum'] == _digest(body), 'Damaged comparison evidence')
+        _require(report['complete'] and report['scored'] is False, 'Incomplete or scored trace')
+        ids = [topic['id'] for topic in report['pins']['topics']]
+        _require(len(ids) == 95 and list(report['traces']) == list(report['profiles']) == ids,
+                 'Missing or out-of-order traces or profiles')
+        for key in ids:
+            trace = report['traces'][key]
+            _require(len(trace['trace']) == len(report['profiles'][key]) == trace['budget']['lookups'],
+                     'Missing lookup measurement')
+    def inputs(report):
+        return {k: v for k, v in report['pins'].items() if k != 'code_sha256'}
+
+    _require(inputs(reference) == inputs(candidate), 'Comparison inputs differ')
+    changed = [key for key in ids if reference['traces'][key] != candidate['traces'][key]]
+    _require(not changed, f'Ordered evidence differs on {changed}')
+    _require(reference['probe'] == candidate['probe'] and reference['group_lead'] and candidate['group_lead'],
+             'Named group probe differs')
+    print('Identical ordered question evidence', len(ids), flush=True)

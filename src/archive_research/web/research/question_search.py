@@ -1,9 +1,13 @@
-"""Question terms and bounded passage checks shared by search and offline evaluation."""
+"""Shared question retrieval, bounded evidence checks, retries and follow-ups."""
+from collections import Counter
 from itertools import combinations
+import json
 import re
 
+from archive_research.vocabulary import key as normalized
 from ..search import archive_search, text_evidence
-from . import description_leads, photo_suggestions, wf_directory
+from ..history import caption_review
+from . import description_leads, evidence_search, wf_directory
 
 
 # A group explicitly named in the question is an identity constraint. Preserve
@@ -44,7 +48,7 @@ def _pattern(phrase):
 
 
 def _phrase_key(phrase):
-    return photo_suggestions._identity(phrase)
+    return normalized(phrase.replace(' ', '') if text_evidence.full_code(phrase) else phrase)
 
 
 def _full_names(text, names):
@@ -131,6 +135,25 @@ def _word_pattern(word):
     return _pattern(word)
 
 
+def anchored(text, match, anchor):
+    """An independent literal clue must occur near the lead, outside its span."""
+    start, end = match.span()
+    left = max(0, start - 140)
+    right = end + 140
+    for clue in _pattern(anchor).finditer(text, left, min(len(text), right + 1)):
+        if clue.end() > right:
+            continue
+        if clue.end() <= start:
+            gap = text[clue.end():start]
+        elif end <= clue.start():
+            gap = text[end:clue.start()]
+        else:
+            continue
+        if not re.search(r'[.!?]\s', gap):
+            return True
+    return False
+
+
 def scopes(text, strong, words, lead=None):
     """Require independent question evidence in the same bounded context.
 
@@ -163,6 +186,8 @@ def scopes(text, strong, words, lead=None):
                 continue
             if not strong and len(set(matched_words.values())) < min(2, len(words)):
                 continue
+            if lead and len(strong) == 1 and not named_group and not anchored(text, match, strong[0]):
+                continue
             if lead and named_group and strong != [lead]:
                 # A person or a code cannot supply the group identity. For
                 # group-only context the explicit group is itself the lead.
@@ -174,29 +199,315 @@ def scopes(text, strong, words, lead=None):
             yield (start, end), match.span()
 
 
-def related_hits(query, unit):
-    """Show bounded, clearly labelled alternatives for an empty plain text search."""
+DIRECT_LIMIT = 10
+DIRECT_LOOKUPS = 3
+ADDITIONAL_LIMIT = 3
+PARENT_LIMIT = 3
+LOOKUPS_PER_HOP = 6
+CANDIDATES_PER_LOOKUP = 40
+HOPS = 2
+
+# A printed named group is a useful search phrase, not a personnel assertion.
+GROUP = re.compile(r'\b(?:(?:Gruppe|Brigade|Kollektiv(?:e?s)?)\s+[„"»]?'
+                   r'[A-ZÄÖÜ][a-zäöüß-]+\s+[A-ZÄÖÜ][a-zäöüß-]+|'
+                   r'[A-ZÄÖÜ][a-zäöüß]+-[A-ZÄÖÜ][a-zäöüß]+-(?:Gruppe|Brigade|Kollektiv))\b')
+
+
+def _evidence(row, identity, scope, match):
+    text = row['text']
+    start, end = text_evidence.excerpt_span(text, scope)
+    return dict(key=row['key'], unit=row['unit'], kind=row['kind'],
+                revision=row['revision_hash'], correction=row.get('correction', ''),
+                source=json.loads(json.dumps(identity)), span=[start, end], scope_span=list(scope),
+                text=text[start:end], match_span=list(match), match=text[slice(*match)])
+
+
+def _scope_text(evidence):
+    # Display context can include a different caption or unrelated speaker.
+    start, end = evidence['scope_span']
+    offset = evidence['span'][0]
+    return evidence['text'][start-offset:end-offset]
+
+
+def _shared_context(text, lead, strong, words):
+    """Return original question terms supported independently of the lead."""
+    outside = _pattern(lead).sub(lambda match: ' ' * len(match[0]), text)
+    if strong:
+        # A complete identifier, group or name can establish identity.
+        return set(strong) if all(_pattern(term).search(outside) for term in strong) else set()
+    # Distinct spellings that match a single inflected word count only once.
+    matches = {}
+    for word in words:
+        match = _word_pattern(word).search(outside)
+        # An event noun can be the head of a German compound. This is
+        # corroboration only, after the normal passage check on each side.
+        if not match and len(word) >= 8 and word.isalpha() and word.casefold().endswith('ung'):
+            match = re.search(r'\b[^\W\d_]{3,}' + re.escape(word) + r'\b', outside, re.I)
+        if match:
+            matches.setdefault(match.span(), word)
+    return set(matches.values())
+
+
+def _supported(terms, strong, words):
+    if strong:
+        return bool(terms)
+    # Preserve explicit organization acronyms even when two generic words
+    # would otherwise pass, e.g. a new leadership in a different organization.
+    return len(terms) >= min(2, len(words)) and all(w in terms for w in words if w.isupper() and len(w) <= 5)
+
+
+def _eligible_code(match):
+    return ((not description_leads.NOISE_CODE.match(match[0]) or description_leads.REPORT_CODE.fullmatch(match[0]))
+            and not description_leads.CODE_CONTEXT.search(match.string[max(0,match.start()-45):match.start()])
+            and not description_leads.UNCERTAIN.search(match.string[max(0,match.start()-24):match.start()]))
+
+
+def code_leads(text):
+    for match in description_leads.CODE.finditer(text):
+        if _eligible_code(match):
+            yield match
+
+
+def followup_query(anchor, expression):
+    """Preserve the original anchor in each alternative of a focused lookup."""
+    return ' OR '.join(f'"{anchor}" {term}' for term in expression.split(' OR '))
+
+
+def _leads(evidence, names):
+    """Use shared code parsing and every name mention, including third mentions."""
+    text = _scope_text(evidence)
+    if description_leads.UNCERTAIN.search(text):
+        return
+    for match in GROUP.finditer(text):
+        phrase = match[0].replace('„', '').replace('"', '').replace('»', '')
+        phrase = re.sub(r'^Kollektiv(?:e?s)\b', 'Kollektiv', phrase)
+        if postfix := re.fullmatch(r'([\w]+)-([\w]+)-(Gruppe|Brigade|Kollektiv)', phrase):
+            phrase = f'{postfix[3]} {postfix[1]} {postfix[2]}'
+        yield ('named_group', phrase, match.span())
+    for match in code_leads(text):
+        yield ('code', match[0], match.span())
+    # Use the same full-name recognizer as the question, even for people
+    # missing from the telephone directory. Do not follow credits or eponyms.
+    body = wf_directory.CREDIT.sub(lambda m: ' ' * len(m[0]), text)
+    groups = [span for span, _ in _group_terms(body)]
+    for span, name in _full_names(body, names):
+        if (len(wf_directory.surname(name)) >= 3 and wf_directory.surname(name) not in wf_directory.NON_NAMES
+                and not any(start <= span[0] < end for start, end in groups)):
+            yield ('person', name, span)
+    # Reuse explicit description labels for other supported contextual leads.
+    for clue in description_leads._field_clues(text):
+        phrase = clue['phrase']
+        if clue['asserted'] and len(phrase) >= 3 and not wf_directory.initial(phrase):
+            if match := _pattern(phrase).search(text):
+                yield ('label', phrase, match.span())
+
+
+def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
+              identity=None, replay=None, alternatives_only=False, hops=HOPS, on_direct_batch=None):
+    """Run one sanitized question and optionally verify an earlier complete trace.
+
+    ``search`` implements text_hits(query, limit=..., exclude=...). ``resolve``
+    returns the current row, including any corrected text, or None if unusable.
+    ``exclude`` is the caller's frozen copy/seed/dismissal policy on current rows.
+    ``identity`` returns a hashable independent-source identifier. The default
+    uses current page/photo equivalence; the frozen caller may extend it across
+    collections. ``names`` is the validated directory surname mapping.
+    """
+    if not 0 <= hops <= HOPS:
+        raise ValueError('Invalid question depth')
+    if set(topic) != {'id', 'query', 'kind', 'seeds'}:
+        raise ValueError('Expected sanitized question with id, query, kind and seeds')
+    if not isinstance(topic['query'], str) or not topic['query'].strip():
+        raise ValueError('Empty question')
+    if not isinstance(topic['seeds'], list) or not all(isinstance(s, str) for s in topic['seeds']):
+        raise ValueError('Expected seed record keys')
+    topic = dict(topic, seeds=list(topic['seeds']))
+    query = topic['query']
+    search = search or archive_search.text_hits
+    resolve = resolve or (lambda row: row)
+    exclude = exclude or (lambda row: False)
+    identity = identity or evidence_search.leaf
+    names = names or {}
+    seeds = set(topic['seeds'])
+    strong, words = question_terms(query, names)
+    question_people = {_phrase_key(name) for _, name in _full_names(query, names)}
+    if not strong and not words:
+        words = [query]
+    seen = set()
+    trace = []
+
+    def collect(expression, anchor, lead=None, *, parent=(), hop=0, limit=PARENT_LIMIT, context=None):
+        anchor_strong, anchor_words = ((strong, words) if anchor == query else ([anchor], []))
+        # Count each distinct indexed candidate once, before the result limit.
+        # The second pass below can see cleaned OCR or a substituted excerpt.
+        decisions = {}
+
+        def candidate(raw):
+            row = resolve(dict(raw))
+            if not row or not row.get('revision_hash') or not row.get('text'):
+                return 'unavailable'
+            payload = row['payload']
+            if seeds.intersection((row['key'], payload.get('object_key'), payload.get('page_key'),
+                                   payload.get('region_key'), payload.get('prior_record'))):
+                return 'excluded'
+            row = evidence_search.located(row)
+            if not row:
+                return 'unavailable'
+            leaf = identity(row)
+            if leaf in seen:
+                return 'already_seen'
+            if leaf in seeds or exclude(row):
+                return 'excluded'
+            for bind in scopes(row['text'], anchor_strong, anchor_words, lead):
+                if context is not None:
+                    passage = row['text'][slice(*bind[0])]
+                    shared = context & _shared_context(passage, lead, strong, words)
+                    if not _supported(shared, strong, words):
+                        continue
+                # The eponym of an explicitly named group is not a mention of
+                # a member. Skip competing personnel-only contexts and check
+                # later occurrences before rejecting the entire document.
+                if anchor != query and question_people:
+                    passage = row['text'][slice(*bind[0])]
+                    people = {_phrase_key(name) for _, name in _full_names(_pattern(anchor).sub(' ', passage), names)}
+                    if people and not question_people.intersection(people):
+                        continue
+                return leaf, _evidence(row, leaf, *bind), row
+            return 'outside_question'
+
+        # Apply eligibility and independent-source deduplication before the
+        # search cutoff. Recheck the returned row (e.g. cleaned OCR) below.
+        offered = {}
+
+        def skipped(row):
+            found = candidate(row)
+            key = row['key']
+            if isinstance(found, str):
+                decisions[key] = found
+                return True
+            leaf, evidence, _ = found
+            duplicate = not evidence_search.reserve(offered, leaf, evidence['key'])
+            decisions[key] = 'duplicate' if duplicate else 'eligible'
+            return duplicate
+
+        rows = search(expression, limit=CANDIDATES_PER_LOOKUP, exclude=skipped)
+        accepted, display = [], []
+        for raw in rows[:CANDIDATES_PER_LOOKUP]:
+            found = candidate(raw)
+            if not isinstance(found, str):
+                leaf, evidence, resolved = found
+                seen.add(leaf)
+                accepted.append(evidence)
+                if on_direct_batch and not hop:
+                    display.append((resolved, evidence))
+                if len(accepted) == limit:
+                    break
+        if display:
+            on_direct_batch(display)
+        trace.append(dict(hop=hop, question=query, query=expression, anchor=anchor,
+                          lead=lead, parent=list(parent), examined=len(decisions),
+                          screening=dict(Counter(decisions.values())),
+                          accepted=accepted))
+        return accepted
+
+    # Fallback hits must not mutate the record of the first lookup.
+    direct = [] if alternatives_only else list(collect(query, query, limit=DIRECT_LIMIT))
+    # Multi-term historical questions may have no exact indexed AND match.
+    # Use up to two explicitly recorded fallback lookups, retaining the same
+    # question evidence checks and aggregate direct-source budget.
+    for expression in fallbacks(query, strong, words)[:DIRECT_LOOKUPS - 1]:
+        if len(direct) == DIRECT_LIMIT:
+            break
+        direct.extend(collect(expression, query, limit=DIRECT_LIMIT - len(direct)))
+    used_terms = [_phrase_key(term) for term in [query, *strong, *words]]
+    group_context = bool(words) and any(GROUP_NAME.fullmatch(term) for term in strong)
+    frontier = [(query, [evidence], used_terms, []) for evidence in direct[:PARENT_LIMIT]]
+    additional = []
+    searched = set()
+    for hop in range(1, hops + 1):
+        following = []
+        lookups = 0
+        for anchor, path, used, bindings in frontier:
+            for role, phrase, span in _leads(path[-1], names):
+                normalized = _phrase_key(phrase)
+                if normalized in used or '"' in phrase:
+                    continue
+                # A named group can be followed by its exact printed name.
+                # Other shared codes/names need the original scoped context.
+                group_question = (len(question_people) >= 2 and words
+                                  and all(w.casefold() in ('kollektiv', 'gruppe', 'brigade') for w in words))
+                new_anchor = phrase if role == 'named_group' and anchor == query and group_question else anchor
+                # The named-group detour remains explicitly context only.
+                # Otherwise the lead cannot also supply its own corroboration.
+                context = None
+                if new_anchor == query:
+                    context = _shared_context(_scope_text(path[-1]), phrase, strong, words)
+                    if not _supported(context, strong, words):
+                        continue
+                search_key = (_phrase_key(new_anchor), normalized)
+                if search_key in searched:
+                    continue
+                if lookups == LOOKUPS_PER_HOP or len(additional) == ADDITIONAL_LIMIT:
+                    break
+                searched.add(search_key)
+                lookups += 1
+                expression = (f'"{phrase}"' if new_anchor == phrase or len(anchor.split()) > 2
+                              else followup_query(anchor, f'"{phrase}"'))
+                binding = dict(role=role, phrase=phrase, span=[path[-1]['scope_span'][0] + n for n in span])
+                remaining = min(PARENT_LIMIT, ADDITIONAL_LIMIT - len(additional))
+                for evidence in collect(expression, new_anchor, phrase, parent=path, hop=hop,
+                                        limit=remaining, context=context):
+                    next_path = [*path, evidence]
+                    links = [*bindings, binding]
+                    following.append((new_anchor, next_path, [*used, normalized], links))
+                    context_only = new_anchor != query or (group_context and not any(
+                        _word_pattern(word).search(_scope_text(evidence)) for word in words))
+                    additional.append(dict(hop=hop, question=query, lead=binding, links=links, path=next_path,
+                                           scope='named_group_context' if context_only else 'question'))
+            if lookups == LOOKUPS_PER_HOP or len(additional) == ADDITIONAL_LIMIT:
+                break
+        if len(additional) == ADDITIONAL_LIMIT:
+            break
+        frontier = following[:PARENT_LIMIT]
+    result = dict(topic=topic, direct=direct, additional=additional[:ADDITIONAL_LIMIT], trace=trace,
+                  budget=dict(direct=DIRECT_LIMIT, direct_lookups=DIRECT_LOOKUPS, additional=ADDITIONAL_LIMIT,
+                              parents=PARENT_LIMIT, hops=hops,
+                              lookups_per_hop=LOOKUPS_PER_HOP,
+                              candidates_per_lookup=CANDIDATES_PER_LOOKUP,
+                              lookups=len(trace)))
+    if replay is not None and replay != result:
+        raise ValueError('Question replay differs from the frozen question evidence')
+    return result
+
+
+def research(topic, corpus, names, *, observe=None, **options):
+    """Apply the same source, correction, and evidence rules at every lookup."""
+    search = observe(corpus.search) if observe else corpus.search
+    return run_topic(topic, search=search, names=names, resolve=corpus.resolve,
+                     identity=corpus.identity, exclude=corpus.policy(topic), **options)
+
+
+def related_hits(query, unit, *, completed=None):
+    """Show alternatives only after the caller has exhausted the original query."""
     query = query.rstrip('?!').rstrip()
     if (len(query.split()) <= 2 or not re.fullmatch(r'[\w\s.,-]+', query)
             or re.search(r'(?:^|\s)-|\b(?:OR|AND|NOT)\b', query, re.I)):
         return []
     directory = wf_directory.snapshot()
-    strong, words = question_terms(query, directory[1] if directory else {})
+    names = directory[1] if directory else {}
+    strong, words = question_terms(query, names)
     if not strong and len(words) < 2:
         return []
-    hits, seen = [], set()
-    for expression in fallbacks(query, strong, words):
-        for row in archive_search.text_hits(expression, unit, limit=40):
-            if row['kind'].startswith('extract.') and not row.get('path'):
-                continue
-            leaf = photo_suggestions._leaf(row)
-            if leaf in seen:
-                continue
-            result = next(scopes(row['text'], strong, words), None)
-            if result:
-                scope, match = result
-                hits.append(archive_search.describe(row, row['text'][slice(*match)], focus=scope))
-                seen.add(leaf)
-                if len(hits) == 10:
-                    return hits
+    hits = [] if completed is None else completed
+
+    def present(batch):
+        # A cancelled lookup must not publish half a batch. Finish screening
+        # and formatting all its rows before exposing any of them to the view.
+        rendered = [archive_search.describe(row, evidence['match'], focus=evidence['scope_span'])
+                    for row, evidence in batch]
+        hits.extend(rendered)
+
+    corpus = evidence_search.Corpus(caption_review.configured_store(), unit=unit)
+    research(dict(id='question', query=query, kind='text', seeds=[]), corpus, names,
+             alternatives_only=True, hops=0, on_direct_batch=present)
     return hits
