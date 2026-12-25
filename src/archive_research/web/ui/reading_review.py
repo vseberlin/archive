@@ -82,12 +82,12 @@ def scan(key, region=''):
         raise Http404() from error
 
 
-def _excerpts(request, store, src):
+def _excerpts(request, store, src, *, warnings=None):
     """Cite prior exercises separately. Their quotations can refer to a different source."""
     if not store:
         return []
     matches = []
-    for case in baseline._assignments(request):
+    for case in baseline._assignments(request, warnings=warnings):
         ex = case.get('example')
         if not ex or ex['source'] != src['path'] or ex['sha256'].removeprefix('sha256:') != src['sha256']:
             continue
@@ -143,10 +143,12 @@ def _detail(request, key):
             else:
                 messages.success(request, 'Lesung gespeichert. Der Ausgangstext bleibt erhalten.')
                 return redirect(pages.reading_url(evidence['key']))
+    warnings = []
+    excerpts = [] if code == 503 else _excerpts(request, store, evidence['source'], warnings=warnings)
     return render(request, 'research_web/reading_review.html', {
         **comparison, 'state': state, 'saved': saved, 'form': form,
         'scan': _media_url('reading-page', evidence['key'], evidence['inputs'][0]['digest']),
-        'excerpts': [] if code == 503 else _excerpts(request, store, evidence['source']),
+        'excerpts': excerpts, 'workbook_error': 'workbook_error' in warnings,
         'research': _url('archive_research', item=evidence['key']),
     }, status=code)
 

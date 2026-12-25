@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from archive_research.common import ReviewError, atomic_write
 from archive_research.web.history.workbench_reviews import HISTORY_NAME, ReviewConflict, ReviewStore, review_root
-from archive_research.web.test_review_fixtures import _fixtures
+from tests.workbench.test_review_fixtures import _fixtures
 
 
 class WorkbenchReviewTest(unittest.TestCase):

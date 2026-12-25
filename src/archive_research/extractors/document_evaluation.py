@@ -6,6 +6,8 @@ reading order. Neither metric establishes complete-page accuracy or name identit
 import re
 import unicodedata
 
+from ..geometry import inside
+
 
 def normalize(text):
     text=unicodedata.normalize('NFKC',text)
@@ -24,11 +26,6 @@ def distance(a,b):
             current.append(min(current[-1]+1,previous[j]+1,previous[j-1]+(left!=right)))
         previous=current
     return previous[-1]
-
-
-def inside(word,region):
-    r=word['region'];x=r['x']+r['width']/2;y=r['y']+r['height']/2
-    return region['x']<=x<=region['x']+region['width'] and region['y']<=y<=region['y']+region['height']
 
 
 def positioned_text(words):

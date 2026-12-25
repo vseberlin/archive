@@ -6,7 +6,7 @@ import re
 from statistics import median
 from ..contracts import Recipe,Region,encoded,require
 from ..imaging import RENDER_POLICY
-from ..geometry import source_region
+from ..geometry import inside, source_region
 
 
 def classify_document(text):
@@ -81,7 +81,6 @@ def aligned_table(words, region, column_boundaries=None, *, group_wrapped_rows=F
     No OCR edits, inferred merged cells or semantic row labels. Empty positions
     and tokens crossing a proposed gutter remain explicit review cases.
     """
-    from .document_evaluation import inside
     indices=[i for i,w in enumerate(words) if inside(w,region)]
     if len(indices)<12:return None
     height=median(words[i]['region']['height'] for i in indices)
@@ -193,7 +192,6 @@ def aligned_table(words, region, column_boundaries=None, *, group_wrapped_rows=F
 
 def bordered_tables(path, page, transform, words, blocks, *, group_wrapped_rows=False):
     """Recover missed bordered tables; retain rejected frames for diagnosis."""
-    from .document_evaluation import inside
     from ..geometry import processed_region
     prepared=[{**w,'region':asdict(processed_region(Region(**w['region']),transform,page))} for w in words]
     import cv2

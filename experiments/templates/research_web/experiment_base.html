@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Experiment · {% block title %}{% endblock %}</title>
+  <style>
+    :root{--muted:#555c65;--line:#dadddf}
+    body{background:#f3f4f5;color:#16191d;font:16px/1.5 system-ui,sans-serif;margin:0}
+    header{background:#713e05;color:white;padding:12px 4%;font-weight:600}
+    main{max-width:1450px;margin:auto;padding:16px 4%}
+    button,select{font:inherit}
+    .card{background:white;border:1px solid var(--line);border-radius:8px;padding:1rem}
+  </style>
+  {% block extra_head %}{% endblock %}
+</head>
+<body>
+  <header>Experiment · Isolated evaluation</header>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>

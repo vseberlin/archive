@@ -9,7 +9,7 @@ import numpy as np
 
 from archive_research.reference import connect, load_matrix, store
 from archive_research.reference_catalogue import heldout_mask
-from archive_research import reference_diagnostics as rd
+from experiments import reference_diagnostics as rd
 
 SPACE = "space-test"
 CLUSTERS = (("tag-a", "Technisches Fotoarchiv (TFA)", 1960), ("tag-b", "Kurt Schwarz Fotografie", 1975),

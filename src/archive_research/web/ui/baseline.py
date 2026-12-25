@@ -1,4 +1,5 @@
 """Staff decisions on research assignments, with workbook observations as the starting point."""
+from copy import deepcopy
 from math import isfinite
 from pathlib import Path
 import re
@@ -216,11 +217,31 @@ def _comparison(case, evidence, store, initial):
                                   previous['reading_revision'] != content_revision(reading.encode('utf-8')))}
 
 
-def _assignments(request):
+def _assignments(request, *, warnings=None):
     operator(request)
     if 'workbench' not in settings.DATABASES or settings.PROJECT.get('mode') != 'local_review':
         raise Http404
-    config = settings.PROJECT.get('manual_baseline', {})
+    # The archive results and an equipment review can both need the workbook.
+    # Cache the parse, including failure, for this request only. Return fresh
+    # cases because comparison preparation may annotate them.
+    if not hasattr(request, '_baseline_assignments'):
+        config = settings.PROJECT.get('manual_baseline', {})
+        try:
+            request._baseline_assignments = (_configured_assignments(config), None)
+        except (OSError, ValueError, KeyError, IndexError, BadZipFile, ET.ParseError,
+                TypeError, RuntimeError, Http404) as exc:
+            request._baseline_assignments = ([], exc)
+    cases, error = request._baseline_assignments
+    if error is not None:
+        if warnings is None:
+            raise error
+        # A failed assignment workbook cannot invalidate independent readings.
+        warnings.append('workbook_error')
+        return []
+    return deepcopy(cases)
+
+
+def _configured_assignments(config):
     cases = workbook_cases(config['workbook']) if config.get('workbook') else []
     # The frozen workbook cites the original absolute path. Only the exact
     # configured intake reference may follow a runtime relocation.

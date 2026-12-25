@@ -280,8 +280,6 @@ def index(request):
             'sections': [('Research assessments', assessments), ('OCR and handwriting evaluations', evaluations)],
             'show_demo': show_demo,
             'has_cases': bool(assessments or evaluations),
-            'newspaper_evaluation': not show_demo and bool(settings.PROJECT.get('newspaper_evaluation_packet')),
-            'roof_trace_evaluation': not show_demo and bool(os.environ.get('ARCHIVE_ROOF_TRACE_PACKET')),
         })
     except (ReviewError, OSError, ValueError, KeyError, TypeError) as error:
         return unavailable(request, error)

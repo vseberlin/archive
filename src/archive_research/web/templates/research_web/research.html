@@ -57,6 +57,7 @@
     {% if equipment or building %}{% include 'research_web/research_entity.html' %}{% endif %}
     {% if trail %}{% include 'research_web/research_trail.html' %}{% endif %}
     {% if review_error %}<p class="notice">Gespeicherte Prüfungen konnten nicht vollständig geladen werden.</p>{% endif %}
+    {% if workbook_error %}<p class="notice">Die Arbeitsmappe der manuellen Testfälle konnte nicht geladen werden.</p>{% endif %}
     {% if q and unit %}<p><a href="?q={{ q|urlencode }}{% if word_part %}&amp;wortteil=1{% endif %}">„{{ q }}“ in allen Sammlungen suchen</a></p>{% endif %}
     {% include 'research_web/research_links.html' with links=research_links only %}
     {% if directory_unavailable %}<p class="notice">Die WF-Verzeichnisse sind derzeit nicht verfügbar.</p>{% endif %}

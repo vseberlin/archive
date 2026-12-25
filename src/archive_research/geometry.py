@@ -59,3 +59,12 @@ def processed_region(region, transform, page):
     x0, x1 = max(0, x0 / transform.width), min(1, x1 / transform.width)
     y0, y1 = max(0, y0 / transform.height), min(1, y1 / transform.height)
     return Region(x0, y0, x1 - x0, y1 - y0)
+
+
+def inside(word, region):
+    """Include a positioned word when its centre lies on or inside the boundary."""
+    box = word['region']
+    x = box['x'] + box['width'] / 2
+    y = box['y'] + box['height'] / 2
+    return (region['x'] <= x <= region['x'] + region['width']
+            and region['y'] <= y <= region['y'] + region['height'])

@@ -1,0 +1,198 @@
+--- a/src/archive_research/web/ingest/postgres_projection.py
++++ b/src/archive_research/web/ingest/postgres_projection.py
+@@ -7,6 +7,7 @@
+
+ from django.db import connections, transaction
+
++from archive_research.web.search.historical import LOCAL_COLUMNS
+ from archive_research.workbench_dinov3 import PILOT_PROJECTION
+ from archive_research.workbench_dinov3_batch import BATCH_PROJECTION
+ from archive_research.workbench_inputs import InputOfflineError, iter_unit_rows
+@@ -18,7 +19,7 @@
+
+
+ def initialize(cursor):
+-    cursor.execute("""
++    cursor.execute(f"""
+         CREATE TABLE IF NOT EXISTS workbench.record (
+             unit text NOT NULL,
+             kind text NOT NULL,
+@@ -30,6 +31,7 @@
+             content_sha256 text NOT NULL,
+             search_vector tsvector GENERATED ALWAYS AS
+                 (to_tsvector('german'::regconfig, search_text)) STORED,
++            {", ".join(LOCAL_COLUMNS)},
+             PRIMARY KEY (unit, kind, record_key),
+             CHECK (vector_space IS NULL OR embedding IS NOT NULL)
+         )
+--- a/src/archive_research/web/search/historical.py
++++ b/src/archive_research/web/search/historical.py
+@@ -4,6 +4,7 @@
+ ranking and pagination. A file can illustrate a description without ever being
+ a search result in its own right. Local access never grants publication rights.
+ """
++from hashlib import sha256
+ import re
+
+ from archive_research.unit_config import UNIT_FOLDERS
+@@ -140,9 +141,21 @@
+         FROM (SELECT record_key,kind,unit,payload || '{{}}'::jsonb AS payload
+               FROM workbench.record WHERE unit='tfa' AND kind='catalogue.objects' OFFSET 0) photos
+         WHERE {OBJECT_SQL})))"""
+-TEXT_SQL = f"""({OBJECT_SQL} OR
+-    (kind IN {_values(TEXT_KINDS-{'catalogue.objects'})} AND {_SOURCE} AND {_OWNER}
+-     AND {_paragon('unit', "payload#>>'{source,path}'", "payload#>>'{source,sha256}'")}))"""
++# Freeze only predicates on the same row. Current owners and selected
++# Paragon masters can change without rewriting the candidate.
++TEXT_LOCAL = f"""({OBJECT_SQL} OR
++    (kind IN {_values(TEXT_KINDS-{'catalogue.objects'})} AND {_SOURCE}))"""
++TEXT_LINKS = f"""(kind='catalogue.objects' OR ({_OWNER}
++    AND {_paragon('unit', "payload#>>'{source,path}'", "payload#>>'{source,sha256}'")}))"""
++TEXT_SQL = f"({TEXT_LOCAL} AND {TEXT_LINKS})"
++
++
++def _visual_local(unit, p):
++    path = p+"#>>'{source,path}'"
++    digest = p+"#>>'{source,sha256}'"
++    return f"""({p}#>>'{{source,root}}'='holdings' AND {digest} ~ '{SHA}'
++        AND {_local(p, p+"->'source'", p+"->'metadata'")}
++        AND {_representation(unit, p)} AND {_location(path, _role(p), unit=unit)})"""
+
+
+ def visual_sql(record):
+@@ -151,8 +164,16 @@
+     unit = record+'.unit'
+     path = p+"#>>'{source,path}'"
+     digest = p+"#>>'{source,sha256}'"
+-    role = _role(p)
+-    return f"""({p}#>>'{{source,root}}'='holdings' AND {digest} ~ '{SHA}'
+-        AND {_local(p, p+"->'source'", p+"->'metadata'")}
+-        AND {_representation(unit, p)} AND {_location(path, role, unit=unit)}
+-        AND {_paragon(unit, path, digest)})"""
++    return f"({_visual_local(unit, p)} AND {_paragon(unit, path, digest)})"
++
++
++# A rule or unit-folder change must fail closed on an older projection.
++# WF is never subject to Paragon selection. Still bind the current region at read time.
++TEXT_RULE = f"CASE WHEN search_text<>'' THEN {TEXT_LOCAL} ELSE false END"
++CROP_RULE = f"""CASE WHEN unit='wf-sender' AND kind='embedding'
++    AND payload->>'image_role'='newspaper-crop' AND payload->>'compatibility'='compatible'
++    THEN {_visual_local('unit', 'payload')} ELSE false END"""
++TEXT_FLAG = 'text_local_' + sha256(TEXT_RULE.encode()).hexdigest()[:20]
++CROP_FLAG = 'crop_local_' + sha256(CROP_RULE.encode()).hexdigest()[:20]
++LOCAL_COLUMNS = (f"{TEXT_FLAG} boolean GENERATED ALWAYS AS ({TEXT_RULE}) STORED",
++                 f"{CROP_FLAG} boolean GENERATED ALWAYS AS ({CROP_RULE}) STORED")
+--- a/src/archive_research/web/search/archive_search.py
++++ b/src/archive_research/web/search/archive_search.py
+@@ -241,7 +241,8 @@
+     # page before filtering to a small photo collection. Bound the text first
+     # for these scoped phrase searches. Keep the shared index for broad searches.
+     scoped = unit in UNITS and UNITS[unit].lookups == ('photo',) and ('-' in term or ' ' in term)
+-    records = ("(SELECT unit, kind, record_key, search_text, search_vector, payload FROM workbench.record "
++    records = (f"(SELECT unit,kind,record_key,search_text,search_vector,payload,{historical.TEXT_FLAG} "
++               "FROM workbench.record "
+                "WHERE unit=%s AND search_text<>'' OFFSET 0) AS scoped" if scoped else 'workbench.record')
+     if scoped:
+         params.append(unit)
+@@ -249,14 +250,14 @@
+         WITH term AS ({terms}), ranked AS (
+             SELECT unit, kind, record_key, {_TEXT_ID} AS identity, {score} AS score
+             FROM (
+-                SELECT unit,kind,record_key,search_vector,payload || '{{}}'::jsonb AS payload,q
++                SELECT unit,kind,record_key,search_vector,payload,q
+                 FROM {records}, term
+                 WHERE {kinds}(%s='' OR unit=%s) AND search_text <> '' AND querytree(q) <> 'T'
+-                  AND search_vector @@ q
++                  AND search_vector @@ q AND {historical.TEXT_FLAG}
+                   AND (pattern = '' OR search_text ~* pattern)
+                 OFFSET 0
+             ) candidates
+-            WHERE {historical.TEXT_SQL}
++            WHERE {historical.TEXT_LINKS}
+             {group}
+         ), distinct_hits AS (
+             SELECT DISTINCT ON (unit,identity) unit,kind,record_key,score
+--- a/src/archive_research/web/search/workbench_records.py
++++ b/src/archive_research/web/search/workbench_records.py
+@@ -122,8 +122,7 @@
+             {vector_target_join('candidate')}
+             WHERE candidate.unit = 'wf-sender' AND candidate.kind = 'embedding'
+               AND candidate.embedding IS NOT NULL
+-              AND candidate.payload->>'image_role' = 'newspaper-crop'
+-              AND candidate.payload->>'compatibility' = 'compatible' AND {vector_is_current('candidate')}
++              AND candidate.{historical.CROP_FLAG} AND target_revision IS NOT NULL
+         ), nearest AS (
+             SELECT region_key, vector_space, method, photo_revision, crop_revision, min(distance) AS distance
+             FROM ranked WHERE distance IS NOT NULL
+--- a/tests/test_workbench_postgres.py
++++ b/tests/test_workbench_postgres.py
+@@ -187,6 +187,42 @@
+             self.assertEqual([f['payload'] for f in results[0]['files']], [content])
+             transaction.set_rollback(True, using=self.alias)
+
++    def test_local_flags_follow_restrictions_and_do_not_cache_passage_owners(self):
++        from django.db import transaction
++        from archive_research.web.ingest.postgres_projection import initialize
++        from archive_research.web.search import historical as h
++
++        source = dict(root='holdings', path='units/tfa/masters/photo.tif', sha256='a'*64)
++        owner = dict(metadata=dict(master_relative_path='masters/photo.tif', master_sha256='a'*64))
++        passage = dict(object_key='photo', source=source)
++        crop = dict(image_role='newspaper-crop', compatibility='compatible',
++                    source=dict(source, path='units/wf-sender/masters/issue.pdf'))
++        with transaction.atomic(using=self.alias), self.conn.cursor() as cur:
++            initialize(cur)
++            cur.executemany("""INSERT INTO workbench.record
++                (unit,kind,record_key,payload,search_text,content_sha256)
++                VALUES (%s,%s,%s,%s,'Kupfer','test')""",
++                [('tfa', 'catalogue.objects', 'photo', json.dumps(owner)),
++                 ('tfa', 'passage', 'p', json.dumps(passage)),
++                 ('wf-sender', 'embedding', 'e', json.dumps(crop))])
++
++            def check(local, current, visible):
++                cur.execute(f"""SELECT {h.TEXT_FLAG}, ({h.TEXT_FLAG} AND {h.TEXT_LINKS}) IS TRUE,
++                                ({h.TEXT_SQL}) IS TRUE FROM workbench.record WHERE record_key='p'""")
++                self.assertEqual(cur.fetchone(), (local, current, current))
++                cur.execute(f"""SELECT {h.CROP_FLAG}, {h.visual_sql('record')}
++                                FROM workbench.record WHERE record_key='e'""")
++                self.assertEqual(cur.fetchone(), (visible, visible))
++
++            check(True, True, True)
++            cur.execute("UPDATE workbench.record SET payload=payload || %s::jsonb WHERE record_key='photo'",
++                        [json.dumps(dict(access_restriction='closed'))])
++            check(True, False, True)
++            cur.execute("UPDATE workbench.record SET payload=payload || %s::jsonb WHERE record_key IN ('p','e')",
++                        [json.dumps(dict(representation_access_restriction='closed'))])
++            check(False, False, False)
++            transaction.set_rollback(True, using=self.alias)
++
+     def test_stored_search_vector_tracks_refresh_and_preserves_positions(self):
+         from unittest.mock import patch
+         from django.db import transaction
+--- a/tests/workbench/test_archive_research.py
++++ b/tests/workbench/test_archive_research.py
+@@ -140,7 +140,11 @@
+             archive_search._word_part_rows('Brigadebuch', '', 40)
+         for call in rows.call_args_list:
+             sql = call.args[1]
+-            self.assertIn(archive_search.historical.TEXT_SQL, sql)
++            if 'search_vector @@ q' in sql:
++                self.assertIn(archive_search.historical.TEXT_FLAG, sql)
++                self.assertIn(archive_search.historical.TEXT_LINKS, sql)
++            else:
++                self.assertIn(archive_search.historical.TEXT_SQL, sql)
+             self.assertNotIn("extract.catalogue_paths", sql)
+             self.assertIn("payload->'content'->>'record_key'", sql)
+             self.assertIn("SELECT DISTINCT ON (unit,identity)", sql)
+--- a/experiments/search_trial.py
++++ b/experiments/search_trial.py
+@@ -74,6 +74,9 @@
+     if vector:
+         db.execute("""ALTER TABLE workbench.record ADD COLUMN search_vector tsvector
+                       GENERATED ALWAYS AS (to_tsvector('german'::regconfig, search_text)) STORED""")
++        from archive_research.web.search.historical import LOCAL_COLUMNS
++        for column in LOCAL_COLUMNS:
++            db.execute("ALTER TABLE workbench.record ADD COLUMN " + column)
+     restore('--section=data')
+     restore('--section=post-data')
+     if vector:

@@ -802,13 +802,15 @@ def _caption_hits(query, cases, store):
     return list(hits.values())
 
 
-def readings(request, query, unit, *, store=None):
+def readings(request, query, unit, *, store=None, warnings=None):
     if store is None:
         store = caption_review.configured_store()
     if not store:
         return []
     hits = []
-    cases = baseline._assignments(request)
+    # Parse optional workbook assignments once. Bound page and caption reviews
+    # remain usable when the workbook is unavailable.
+    cases = baseline._assignments(request, warnings=warnings if warnings is not None else [])
     for saved in store.iter_page_hits(query, unit):
         key = saved['evidence']['key']
         try:

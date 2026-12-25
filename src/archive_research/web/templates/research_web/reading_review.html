@@ -59,6 +59,7 @@
           </details>
         {% endfor %}
         {% if variants|length == 1 %}<small>Für diese Quelle liegt eine Lesung vor. Bitte mit dem Scan vergleichen.</small>{% endif %}
+        {% if workbook_error %}<p class="notice">Die Arbeitsmappe der manuellen Testfälle konnte nicht geladen werden. Die Seitenlesung bleibt verfügbar.</p>{% endif %}
         {% for item in excerpts %}
           <details open><summary>Testfall {{ item.number }} · {{ item.origin }}</summary>
             <p>Der Test betrifft einen Ausschnitt oder Vergleich. Die Lesung gilt nur für die dort gezeigte Stelle.</p>

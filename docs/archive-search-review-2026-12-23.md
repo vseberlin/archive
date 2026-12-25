@@ -1,5 +1,7 @@
 # Peer review of shared archive search
 
+See the [24–25 December follow-up](archive-search-review-2026-12-25.md) for the repeated photo comparisons and graph-free OCR control.
+
 23 December 2026 · PostgreSQL 17.12 · Django 5.2.19 · Python 3.13.5
 
 **The shared implementation matched all 95 ordered reference traces.** Reusing stored German text vectors in a separate experiment reduced summed lookup time from 907 to 555 seconds. One staff request still timed out in the full sweep. Seven of the eleven previously interrupted requests completed on both trial passes.
@@ -15,7 +17,7 @@ The source in this revision runs against the existing expression index. The [sto
 
 ## Measurements
 
-The private snapshot contained 2,440,156 records across 14 collections. The panel grouped 98 cases into 95 questions with 38 photo seeds. Each replay made 290 lookups. The [comparison](../src/archive_research/web/research/baseline_checks.py) checks ordered traces including revisions, evidence spans, empty results and paths. Equality measures reproducibility. It cannot establish that a historical attribution is correct.
+The private snapshot contained 2,440,156 records across 14 collections. The panel grouped 98 cases into 95 questions with 38 photo seeds. Each replay made 290 lookups. The [comparison](../benchmarks/baseline_checks.py) checks ordered traces including revisions, evidence spans, empty results and paths. Equality measures reproducibility. It cannot establish that a historical attribution is correct.
 
 | Private run | Ordered traces matched | Sum of lookup times | Time in ranked statements | Time in 53 broad retries |
 | --- | ---: | ---: | ---: | ---: |
@@ -76,12 +78,12 @@ patch --batch --fuzz=0 -p1 < docs/stored-search-vector.patch
 
 Build the trial projection from scratch. An existing expression-index dump restored unchanged cannot exercise the patch. For the private trial, the restore created the table definitions, added the generated column before loading the original data, omitted the old expression index, built the new GIN index and analyzed the result. Both application aliases then ran read-only. No migration or deployment is included.
 
-With a configured synthetic project, run `archive-research web test -v1`. For the [PostgreSQL tests](../tests/test_workbench_postgres.py), use the documented disposable setup with an empty workbench schema, a test-only socket, and `ARCHIVE_WORKBENCH_TEST_DATABASE` set to a distinct test database. The suite creates and drops its own tables.
+With a configured synthetic project, run `python -IBm archive_research web test tests/workbench --top-level-directory . -v1`. For the [PostgreSQL tests](../tests/test_workbench_postgres.py), use the documented disposable setup with an empty workbench schema, a test-only socket, and `ARCHIVE_WORKBENCH_TEST_DATABASE` set to a distinct test database. The suite creates and drops its own tables.
 
 ```sh
-PYTHONPATH=src:tests DJANGO_SETTINGS_MODULE=archive_research.web.settings \
-  python -B -m unittest test_workbench_postgres \
-  archive_research.web.test_passage_batches.PostgresPassageBatchTests
+DJANGO_SETTINGS_MODULE=archive_research.web.settings \
+  python -B -m unittest tests.test_workbench_postgres \
+  tests.workbench.test_passage_batches.PostgresPassageBatchTests
 ```
 
 ### Checks on the publication files

@@ -73,10 +73,14 @@ other runserver arguments. Stop the owned foreground process with Ctrl-C.
 Open <http://127.0.0.1:8785/> and read credentials locally from
 the configured runtime's `operator-login.txt` (mode 0600 on Linux).
 Use `archive-research web init` only for a fresh synthetic project.
-The installed workbench runs on demand. Its private Python environment loads
-the maintained checkout through a `.pth` file. For local review, set
-`workbench.django_runtime` in the private machine file to the absolute runtime
-root. This binds the project to the existing PostgreSQL account and case tables.
+For staff use, install the approved wheel in its own virtual environment.
+Use its Python with `-I -B -m archive_research` from outside the checkout.
+Verify that the imported package resolves inside that environment. Keep
+the previous installation until the replacement passes review. For local
+review, bind `workbench.django_runtime` to the absolute private runtime root.
+
+The [evaluation code](../../../experiments/README.md) runs separately.
+Staff routes never register the newspaper or roof-tracing views.
 
 ## Unified review workspace
 
@@ -485,7 +489,7 @@ archive-research web rebuild
 archive-research web export --case photo
 archive-research web ocr --view report-figure
 archive-research web storage-check
-archive-research web test -v1
+python -IBm archive_research web test tests/workbench --top-level-directory . -v1
 ```
 
 Storage checks exercise cross-process lock exclusion, atomic replacement and
@@ -511,22 +515,6 @@ review/correction/export/restart flow were verified in an isolated cache runtime
 This is technical portability evidence on one workstation, not a second human's
 usability result or verification on different hardware. Real sample clearance,
 curator outcomes and independent operator/machine acceptance remain required.
-
-## Newspaper caption evaluation
-
-The homepage links to the configured, hash-verified blind evaluation packet when the project supplies one.
-
-## Roof tracing evaluation
-
-Set `ARCHIVE_ROOF_TRACE_PACKET` to an explicitly prepared manifest under the private trial’s `inputs` directory before launching the workbench. Open **Roof trace evaluation** on the homepage. The packet pairs a practice photograph with a different photograph for an independent reading.
-
-Click along the visible edge, adding corners around vertical chimney sides. Use **Mark hidden span** between the two points where the edge disappears and reappears. It also supports an obstruction at either end. **Start separate span** starts another section without scoring the space between. Ctrl+wheel zooms at the pointer. Shift+drag pans. Drag a vertex to correct it or choose **Undo**. Drafts are kept in this browser profile. **Save human trace** writes the first completed reference to a source-bound JSON file in the trial’s `outputs` directory. The saved reference reopens from disk. **Reveal prediction** then compares it with the frozen extractor output. The fresh case requires its own saved reference.
-
-Comparison measures the arc length of the human’s visible lines within or beyond the tolerance, and the horizontal width of predicted edges across explicitly marked hidden spans. Mean distance samples along the human line and uses the nearest predicted edge in native pixels. The comparison highlights out-of-tolerance and hidden-span claims. Selecting a mismatch zooms to its image location.
-
-Each manifest case specifies its id, role, title, native width and height, tolerance in native pixels, Master SHA-256, and the flat names and SHA-256 digests of its prepared full-size JPEG and frozen profile JSON. Use `python -m archive_research.web.research.roof_trace_profile MASK NATIVE_WIDTH NATIVE_HEIGHT PROFILE_JSON` in the existing image-processing environment to prepare the sky-facing profile of a registered, full-frame binary mask. The web request only needs the prepared files.
-
-For a focused follow-up on a reviewed practice photograph, set `ARCHIVE_ROOF_TRACE_OCCLUSION` to its case id at launch. The additional case accepts a separate pair of endpoints for each hidden span and reports the horizontal width claimed by the frozen prediction within their union. Reappearing roof between pairs is excluded from that measurement. Its case id and receipt name use the suffix `-hidden`. Existing references retain their original bindings.
 
 ## PostgreSQL workbench and retrieval checks
 
@@ -963,7 +951,7 @@ It excluded the optional PostgreSQL integration suite and the full legacy suite.
 
 | Test runner | Modules | Passed |
 | --- | --- | ---: |
-| Django under `archive_research.web` | `test_entities`, `test_archive_research`, `test_workbench_interface`, `test_page_readings`, `test_incoming`, `test_archive_neighbors`, `test_physical_inventory`, `test_save_integrity` | 86 |
+| Django under `tests/workbench/` | `test_entities`, `test_archive_research`, `test_workbench_interface`, `test_page_readings`, `test_incoming`, `test_archive_neighbors`, `test_physical_inventory`, `test_save_integrity` | 86 |
 | Python unittest under `tests/` | `test_workbench_inputs`, `test_workbench_reviews`, `test_authored_history`, `test_sift_retrieval`, `test_workbench_dinov3_batch` | 51 |
 
 A separate read-only check found all three previously reviewed comparisons

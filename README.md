@@ -43,8 +43,10 @@ archive/
 │   ├── external_evidence.py     # retained external references and provenance
 │   ├── sift.py                 # selected geometric comparisons
 │   ├── assessment/             # request preparation, transport and validation
-│   └── web/                    # Django application, templates and web tests
-├── tests/                       # application tests and retained harness tests
+│   └── web/                    # Django application and templates
+├── tests/                       # regression suites, including workbench/
+├── benchmarks/                  # offline replay and measurements
+├── experiments/                 # optional trials outside the installed package
 ├── Archive-tools/               # retained tools and research compatibility paths
 ├── tools/
 │   ├── repo-guard.py           # guarded repository operations

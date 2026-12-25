@@ -51,8 +51,8 @@
                    AND (pattern = '' OR search_text ~* pattern)
                  OFFSET 0
              ) candidates
---- a/src/archive_research/web/test_search_recall.py
-+++ b/src/archive_research/web/test_search_recall.py
+--- a/tests/workbench/test_search_recall.py
++++ b/tests/workbench/test_search_recall.py
 @@ -16,7 +16,9 @@
 
          def query_rows(alias, sql, params, **options):

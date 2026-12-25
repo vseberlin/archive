@@ -10,11 +10,10 @@ import importlib.metadata
 import xml.etree.ElementTree as ET
 
 from ..contracts import Recipe, Source, Region, encoded, require
-from ..geometry import source_region, processed_region
+from ..geometry import inside, source_region, processed_region
 from ..imaging import RENDER_POLICY
 from ..receipts import read_origin
 from .document_layout import text_selection
-from .document_evaluation import inside
 
 NS='http://www.loc.gov/standards/alto/ns-v4#'
 REGIONAL_WORD_DEDUPLICATION = 'exact-text-source-box-iou-0.8-v1'

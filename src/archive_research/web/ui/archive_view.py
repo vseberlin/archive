@@ -118,8 +118,11 @@ def _results(request, context):
                 # The photo result already includes its caption, original OCR and scan.
                 # Preserve separate Testfall judgments even if the passage is shared.
                 linked = {line['detail'] for pair in context['matches'] for line in pair['lines']}
-                context['readings'] = [hit for hit in search.readings(request, query, unit, store=store)
+                warnings = []
+                context['readings'] = [hit for hit in search.readings(request, query, unit, store=store, warnings=warnings)
                                        if hit.get('review') or hit.get('detail') not in linked]
+                if 'workbook_error' in warnings:
+                    context['workbook_error'] = True
         except DatabaseError:
             raise
         except READ_ERRORS:

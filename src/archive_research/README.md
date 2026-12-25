@@ -231,14 +231,14 @@ cosine similarity ≥ 0.95. That threshold is a conservative leakage control,
 not proof of a duplicate. Museum-digital republications are not independent
 archive evidence. Person-name voting is not exposed.
 
-`archive-research reference-diagnostics` reads only the completed projection
+`python -m experiments.reference_diagnostics` reads only the completed projection
 (`index.sqlite`) and optionally the capture; it decodes no image and loads no model:
 
 ```sh
-archive-research reference-diagnostics diagnose --work-root WORK --run LABEL
-archive-research reference-diagnostics preview-gaps --capture CAPTURE
-archive-research reference-diagnostics review-export --work-root WORK --run LABEL
-archive-research reference-diagnostics review-score --review JUDGED.csv
+python -m experiments.reference_diagnostics diagnose --work-root WORK --run LABEL
+python -m experiments.reference_diagnostics preview-gaps --capture CAPTURE
+python -m experiments.reference_diagnostics review-export --work-root WORK --run LABEL
+python -m experiments.reference_diagnostics review-score --review JUDGED.csv
 ```
 
 `diagnose` adds what catalogue agreement alone cannot show: a prevalence baseline
@@ -426,7 +426,7 @@ bindings before serving either side. An offline original is shown as unavailable
 
 ### Geographic comparison of building views
 
-For the separate geographic-matching pilot, use `archive-research geomatch INPUT.json REPORT.json --overlays`.
+For the separate geographic-matching pilot, use `python -m experiments.geomatching INPUT.json REPORT.json --overlays`.
 The input contains the source crop, pixel dimensions, traced line segments, period when known and a list of candidate
 areas with their coordinate reference systems, provider provenance and 3D segments. All candidates share one
 search configuration. The report records matched lines, scores, the margin between candidates and period

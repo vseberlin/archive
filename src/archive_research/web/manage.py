@@ -33,8 +33,9 @@ def main(argv=None):
     if command[0] == 'runserver':
         require(command[1:] == ['127.0.0.1:8785', '--noreload'],
                 'Workbench launch requires runserver 127.0.0.1:8785 --noreload')
-    if command[0] == 'test' and (len(command) == 1 or command[1].startswith('-')):
-        command.insert(1, 'archive_research.web')
+    if command[0] == 'test':
+        require(len(command) > 1 and not command[1].startswith('-'),
+                'Specify the external suite: web test tests/workbench --top-level-directory .')
     from django.core.management import execute_from_command_line
     execute_from_command_line(['archive-research web', *command])
 

@@ -64,7 +64,7 @@ def _restore_list(recovery, root, path):
     return use_list, sorted(omitted)
 
 
-def _restore(recovery, root, path):
+def _restore(recovery, root, path, *, load=None):
     name = recovery['RESTORE']
     with psycopg.connect(**recovery['target'](root, name), autocommit=True) as db:
         recovery['verify_target'](db, root, name)
@@ -74,9 +74,17 @@ def _restore(recovery, root, path):
         db.execute('CREATE EXTENSION pg_trgm')
         db.execute('CREATE EXTENSION vector')
         use_list, omitted = _restore_list(recovery, root, path)
-        subprocess.run([recovery['BIN'] / 'pg_restore', '-h', str(root), '-p', str(recovery['PORT']),
-                        '--dbname', name, '--exit-on-error', '--single-transaction', '--no-owner',
-                        '--no-acl', '--use-list', use_list, path], check=True, timeout=1800)
+        def restore(*options):
+            subprocess.run([recovery['BIN'] / 'pg_restore', '-h', str(root), '-p', str(recovery['PORT']),
+                            '--dbname', name, '--exit-on-error', '--single-transaction', '--no-owner',
+                            '--no-acl', '--use-list', use_list, *options, path], check=True, timeout=3600)
+
+        if load is None:
+            restore()
+        else:
+            # Offline experiments may load the same checked dump section by
+            # section. This connection exists only inside isolated().
+            load(db, restore, use_list)
         _check({row[0] for row in db.execute("SELECT tablename FROM pg_tables WHERE schemaname='workbench'")}
                == TABLES, 'Unexpected restored table set')
         db.execute('ANALYZE')
@@ -102,7 +110,7 @@ def read_snapshot():
 
 
 @contextmanager
-def restored_index(path, sha256, *, request_transactions=False):
+def restored_index(path, sha256, *, request_transactions=False, load=None):
     """After guarded Django setup, redirect both aliases until the checked copy is destroyed.
 
     The dump must contain definitions and data for exactly the four workbench tables.
@@ -120,7 +128,7 @@ def restored_index(path, sha256, *, request_transactions=False):
     replaced = []
     try:
         with recovery['isolated'](directory=path.parent) as root:
-            info = _restore(recovery, root, path)
+            info = _restore(recovery, root, path, load=load)
             info['dump_sha256'] = sha256
             for alias in ALIASES:
                 original = originals[alias]

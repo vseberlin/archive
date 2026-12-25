@@ -6,16 +6,6 @@
 {% else %}
   <h1>{% if workbench_enabled %}Recherchefälle{% else %}Assessments and evaluations{% endif %}</h1>
   <nav aria-label="Weitere Recherchewerkzeuge" class="wb-tools"><a href="{% url 'page_search' %}">Seitensuche</a><a href="{% url 'image_leads' %}">Bildspuren</a>{% if user.is_staff %}<a href="{% url 'admin:index' %}">Verwaltung</a>{% endif %}</nav>
-  {% if newspaper_evaluation %}
-    <article class="card">
-      <h2><a href="{% url 'newspaper_evaluation' %}">WF-Sender photograph and caption evaluation</a></h2>
-    </article>
-  {% endif %}
-  {% if roof_trace_evaluation %}
-    <article class="card">
-      <h2><a href="{% url 'roof_trace' %}">Roof trace evaluation</a></h2>
-    </article>
-  {% endif %}
 {% endif %}
 {% for heading, cases in sections %}
   {% if cases %}
@@ -29,5 +19,5 @@
     {% endfor %}
   {% endif %}
 {% endfor %}
-{% if not has_cases and not newspaper_evaluation and not roof_trace_evaluation %}<p>No cases available.</p>{% endif %}
+{% if not has_cases %}<p>No cases available.</p>{% endif %}
 {% endblock %}

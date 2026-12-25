@@ -336,8 +336,7 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
     seen = set()
     trace = []
 
-    def collect(expression, anchor, lead=None, *, parent=(), hop=0, limit=PARENT_LIMIT, context=None):
-        anchor_strong, anchor_words = ((strong, words) if anchor == query else ([anchor], []))
+    def collect(expression, anchor, lead=None, *, parents=(), hop=0, limit=PARENT_LIMIT):
         # Count each distinct indexed candidate once, before the result limit.
         # The second pass below can see cleaned OCR or a substituted excerpt.
         decisions = {}
@@ -358,21 +357,31 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
                 return 'already_seen'
             if leaf in seeds or exclude(row):
                 return 'excluded'
-            for bind in scopes(row['text'], anchor_strong, anchor_words, lead):
-                if context is not None:
-                    passage = row['text'][slice(*bind[0])]
-                    shared = context & _shared_context(passage, lead, strong, words)
-                    if not _supported(shared, strong, words):
-                        continue
-                # The eponym of an explicitly named group is not a mention of
-                # a member. Skip competing personnel-only contexts and check
-                # later occurrences before rejecting the entire document.
-                if anchor != query and question_people:
-                    passage = row['text'][slice(*bind[0])]
-                    people = {_phrase_key(name) for _, name in _full_names(_pattern(anchor).sub(' ', passage), names)}
-                    if people and not question_people.intersection(people):
-                        continue
-                return leaf, _evidence(row, leaf, *bind), row
+            # One ranked lookup can have several independent parent witnesses.
+            # Keep each parent's anchors and passage checks together. Reserve
+            # the source only after finding a complete qualifying witness.
+            for index, parent in enumerate(parents or (None,)):
+                current_anchor = parent['anchor'] if parent else anchor
+                current_lead = parent['binding']['phrase'] if parent else lead
+                context = parent['context'] if parent else None
+                anchor_strong, anchor_words = ((strong, words) if current_anchor == query
+                                               else ([current_anchor], []))
+                for bind in scopes(row['text'], anchor_strong, anchor_words, current_lead):
+                    if context is not None:
+                        passage = row['text'][slice(*bind[0])]
+                        shared = context & _shared_context(passage, current_lead, strong, words)
+                        if not _supported(shared, strong, words):
+                            continue
+                    # The eponym of an explicitly named group is not a mention of
+                    # a member. Skip competing personnel-only contexts and check
+                    # later occurrences before rejecting the entire document.
+                    if current_anchor != query and question_people:
+                        passage = row['text'][slice(*bind[0])]
+                        people = {_phrase_key(name) for _, name in _full_names(
+                            _pattern(current_anchor).sub(' ', passage), names)}
+                        if people and not question_people.intersection(people):
+                            continue
+                    return leaf, _evidence(row, leaf, *bind), row, index
             return 'outside_question'
 
         # Apply eligibility and independent-source deduplication before the
@@ -385,40 +394,45 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
             if isinstance(found, str):
                 decisions[key] = found
                 return True
-            leaf, evidence, _ = found
+            leaf, evidence, _, _ = found
             duplicate = not evidence_search.reserve(offered, leaf, evidence['key'])
             decisions[key] = 'duplicate' if duplicate else 'eligible'
             return duplicate
 
         rows = search(expression, limit=CANDIDATES_PER_LOOKUP, exclude=skipped)
-        accepted, display = [], []
+        accepted, witnesses, display = [], [], []
         for raw in rows[:CANDIDATES_PER_LOOKUP]:
             found = candidate(raw)
             if not isinstance(found, str):
-                leaf, evidence, resolved = found
+                leaf, evidence, resolved, index = found
                 seen.add(leaf)
                 accepted.append(evidence)
+                witnesses.append(index)
                 if on_direct_batch and not hop:
                     display.append((resolved, evidence))
                 if len(accepted) == limit:
                     break
         if display:
             on_direct_batch(display)
-        trace.append(dict(hop=hop, question=query, query=expression, anchor=anchor,
-                          lead=lead, parent=list(parent), examined=len(decisions),
-                          screening=dict(Counter(decisions.values())),
-                          accepted=accepted))
-        return accepted
+        step = dict(hop=hop, question=query, query=expression, anchor=anchor,
+                    lead=lead, parent=parents[0]['path'] if parents else [],
+                    examined=len(decisions), screening=dict(Counter(decisions.values())),
+                    accepted=accepted)
+        if len(parents) > 1:
+            step['parents'] = [parent['path'] for parent in parents]
+            step['accepted_parent_indexes'] = witnesses
+        trace.append(step)
+        return list(zip(accepted, witnesses))
 
     # Fallback hits must not mutate the record of the first lookup.
-    direct = [] if alternatives_only else list(collect(query, query, limit=DIRECT_LIMIT))
+    direct = [] if alternatives_only else [evidence for evidence, _ in collect(query, query, limit=DIRECT_LIMIT)]
     # Multi-term historical questions may have no exact indexed AND match.
     # Use up to two explicitly recorded fallback lookups, retaining the same
     # question evidence checks and aggregate direct-source budget.
     for expression in fallbacks(query, strong, words)[:DIRECT_LOOKUPS - 1]:
         if len(direct) == DIRECT_LIMIT:
             break
-        direct.extend(collect(expression, query, limit=DIRECT_LIMIT - len(direct)))
+        direct.extend(evidence for evidence, _ in collect(expression, query, limit=DIRECT_LIMIT - len(direct)))
     used_terms = [_phrase_key(term) for term in [query, *strong, *words]]
     group_context = bool(words) and any(GROUP_NAME.fullmatch(term) for term in strong)
     frontier = [(query, [evidence], used_terms, []) for evidence in direct[:PARENT_LIMIT]]
@@ -426,7 +440,7 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
     searched = set()
     for hop in range(1, hops + 1):
         following = []
-        lookups = 0
+        grouped = {}
         for anchor, path, used, bindings in frontier:
             for role, phrase, span in _leads(path[-1], names):
                 normalized = _phrase_key(phrase)
@@ -445,27 +459,40 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
                     if not _supported(context, strong, words):
                         continue
                 search_key = (_phrase_key(new_anchor), normalized)
-                if search_key in searched:
+                signature = (search_key, None if context is None else frozenset(context))
+                if signature in searched:
                     continue
-                if lookups == LOOKUPS_PER_HOP or len(additional) == ADDITIONAL_LIMIT:
-                    break
-                searched.add(search_key)
-                lookups += 1
+                # Retain later parents even after selecting the last permitted
+                # lookup for this hop. New lookup keys still obey the limit.
+                if search_key not in grouped and len(grouped) == LOOKUPS_PER_HOP:
+                    continue
+                parents = grouped.setdefault(search_key, [])
+                if any(parent['path'] is path for parent in parents):
+                    continue
                 expression = (f'"{phrase}"' if new_anchor == phrase or len(anchor.split()) > 2
                               else followup_query(anchor, f'"{phrase}"'))
                 binding = dict(role=role, phrase=phrase, span=[path[-1]['scope_span'][0] + n for n in span])
-                remaining = min(PARENT_LIMIT, ADDITIONAL_LIMIT - len(additional))
-                for evidence in collect(expression, new_anchor, phrase, parent=path, hop=hop,
-                                        limit=remaining, context=context):
-                    next_path = [*path, evidence]
-                    links = [*bindings, binding]
-                    following.append((new_anchor, next_path, [*used, normalized], links))
-                    context_only = new_anchor != query or (group_context and not any(
-                        _word_pattern(word).search(_scope_text(evidence)) for word in words))
-                    additional.append(dict(hop=hop, question=query, lead=binding, links=links, path=next_path,
-                                           scope='named_group_context' if context_only else 'question'))
-            if lookups == LOOKUPS_PER_HOP or len(additional) == ADDITIONAL_LIMIT:
+                parents.append(dict(anchor=new_anchor, path=path, used=used, links=bindings,
+                                    binding=binding, context=context, expression=expression,
+                                    signature=signature))
+        for parents in grouped.values():
+            if len(additional) == ADDITIONAL_LIMIT:
                 break
+            searched.update(parent['signature'] for parent in parents)
+            first = parents[0]
+            remaining = min(PARENT_LIMIT, ADDITIONAL_LIMIT - len(additional))
+            for evidence, index in collect(first['expression'], first['anchor'], first['binding']['phrase'],
+                                           parents=parents, hop=hop, limit=remaining):
+                parent = parents[index]
+                binding = parent['binding']
+                new_anchor = parent['anchor']
+                next_path = [*parent['path'], evidence]
+                links = [*parent['links'], binding]
+                following.append((new_anchor, next_path, [*parent['used'], _phrase_key(binding['phrase'])], links))
+                context_only = new_anchor != query or (group_context and not any(
+                    _word_pattern(word).search(_scope_text(evidence)) for word in words))
+                additional.append(dict(hop=hop, question=query, lead=binding, links=links, path=next_path,
+                                       scope='named_group_context' if context_only else 'question'))
         if len(additional) == ADDITIONAL_LIMIT:
             break
         frontier = following[:PARENT_LIMIT]

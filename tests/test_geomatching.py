@@ -14,7 +14,7 @@ from xml.etree import ElementTree as ET
 
 from PIL import Image
 
-from archive_research.geomatching import compare, main, publish_output
+from experiments.geomatching import compare, main, publish_output
 
 
 def area(area_id, edges):
@@ -146,7 +146,7 @@ class GeometryMatching(unittest.TestCase):
                 publish_output(path, content)
 
             command = [str(source), str(receipt), '--overlays']
-            with patch('archive_research.geomatching.publish_output', side_effect=stop_after_first_overlay):
+            with patch('experiments.geomatching.publish_output', side_effect=stop_after_first_overlay):
                 self.assert_cli_error(command, 'interrupted publication')
             first_identity = (first.stat().st_ino, first.read_bytes())
             self.assertFalse(second.exists())
@@ -155,7 +155,7 @@ class GeometryMatching(unittest.TestCase):
             self.assertEqual((first.stat().st_ino, first.read_bytes()), first_identity)
             self.assertTrue(second.is_file())
             receipt_bytes = receipt.read_bytes()
-            with patch('archive_research.geomatching.publish_output', side_effect=AssertionError):
+            with patch('experiments.geomatching.publish_output', side_effect=AssertionError):
                 main(command)
             second.write_bytes(b'conflicting SVG')
             self.assert_cli_error(command, 'File exists with conflicting contents')
