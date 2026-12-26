@@ -1,0 +1,356 @@
+--- a/src/archive_research/web/search/historical.py
++++ b/src/archive_research/web/search/historical.py
+@@ -168,10 +168,16 @@
+     return _visual_local(record)
+
+
++def wf_source_identity(source):
++    return {k: v for k, v in source.items() if k not in RESTRICTIONS}
++
++
+ def wf_parent_sql(region, page):
+     """Bind a region to its own page: same key, same file, same leaf, and unrestricted."""
+-    same = ' AND '.join(f"{page}.payload#>>'{{source,{field}}}'={region}.payload#>>'{{source,{field}}}'"
+-                        for field in ('path', 'sha256', 'page'))
++    fields = ",".join(f"'{name}'" for name in sorted(RESTRICTIONS))
++    same = f"""(({page}.payload->'source') - ARRAY[{fields}]::text[]) =
++              (({region}.payload->'source') - ARRAY[{fields}]::text[])
++              AND {page}.payload#>>'{{source,page}}' ~ '^[1-9][0-9]*$'"""
+     return f"""({page}.unit='wf-sender' AND {page}.kind='page'
+         AND {page}.record_key='wf-sender:page:[' || to_json({region}.payload->>'page_key')::text || ']'
+         AND {same} AND {wf_page_sql(page)})"""
+--- a/src/archive_research/web/search/reproduction_search.py
++++ b/src/archive_research/web/search/reproduction_search.py
+@@ -54,6 +54,11 @@
+     photo = ('tfa', 'photo', 'object_key')
+     crop = ('wf-sender', 'newspaper-crop', 'region_key')
+     source, target = (crop, photo) if reverse else (photo, crop)
++    # Restrictions belong to the region and its page, never to one receipt of
++    # the view. Checking them in rank order keeps the same canonical record.
++    open_view = 'TRUE' if reverse else f"""EXISTS (
++        SELECT 1 FROM workbench.record region WHERE region.unit='wf-sender' AND region.kind='region'
++          AND region.record_key=ordered.view_key AND {historical.wf_region_sql('region')} OFFSET 0)"""
+     with transaction.atomic(using=alias), connections[alias].cursor() as cur:
+         cur.execute("SET LOCAL statement_timeout = '30s'")
+         cur.execute(f"""
+@@ -76,14 +81,15 @@
+                        CASE WHEN vector_dims(r.embedding) = vector_dims(seed.embedding)
+                             THEN r.embedding <=> seed.embedding END AS distance
+                 FROM workbench.record r JOIN seed USING (vector_space)
+-                {vector_target_join('r')}
++                {vector_target_join('r', defer_region_access=True)}
+                 WHERE r.unit=%s AND r.kind='embedding' AND r.payload->>'image_role'=%s
+                   AND r.embedding IS NOT NULL AND r.payload->>'compatibility'='compatible'
+                   AND {vector_is_current('r')}
+                 ORDER BY view_key, r.record_key
+             )
+             SELECT view_key, photo_sha, crop_sha, master, raster
+-            FROM ranked WHERE distance IS NOT NULL ORDER BY distance, view_key LIMIT %s
++            FROM (SELECT * FROM ranked WHERE distance IS NOT NULL ORDER BY distance, view_key OFFSET 0) ordered
++            WHERE {open_view} ORDER BY distance, view_key LIMIT %s
+         """, [*source, key, BATCH_SPACE, target[2], target[0], target[1], DEPTH])
+         found = cur.fetchall()
+     if not found:
+--- a/src/archive_research/web/search/vector_bindings.py
++++ b/src/archive_research/web/search/vector_bindings.py
+@@ -12,8 +12,13 @@
+     return f"{record}.payload->>'image_role'"
+
+
+-def vector_target_join(record='record'):
+-    """Join the current target by its primary key and expose its bound revision."""
++def vector_target_join(record='record', *, defer_region_access=False):
++    """Join the current target by its primary key and expose its bound revision.
++
++    ``defer_region_access`` is only for a query that ranks every newspaper crop.
++    It must then apply ``historical.wf_region_sql`` to each region it returns,
++    before its limit. The binding itself is always checked here.
++    """
+     payload = f'{record}.payload'
+     current = 'current_target.payload'
+     role = _role(record)
+@@ -26,6 +31,8 @@
+     member = _digest(f"{payload}#>>'{{crop,member_sha256}}'")
+     current_member = _digest(f"{current}#>>'{{crop,member_sha256}}'")
+     page_source = _digest(f"{current}#>>'{{source,sha256}}'")
++    region = (f"{current}->>'method' = 'wf-figure'" if defer_region_access
++              else historical.wf_region_sql('current_target'))
+     return f"""
+         LEFT JOIN LATERAL (
+             SELECT current_target.content_sha256 AS target_revision
+@@ -42,7 +49,7 @@
+                     WHEN {payload}->>'method' = 'dinov3' THEN {source} IN ({master}, {access})
+                     ELSE {source} = {master}
+                 END
+-                WHEN 'region' THEN {historical.wf_region_sql('current_target')}
++                WHEN 'region' THEN {region}
+                     AND {member} = {current_member} AND {source} = {page_source}
+                     AND ({payload}#>>'{{source,page}}') IS NOT DISTINCT FROM
+                         ({current}#>>'{{source,page}}')
+--- a/src/archive_research/web/search/visual_context.py
++++ b/src/archive_research/web/search/visual_context.py
+@@ -55,15 +55,12 @@
+         groups[unit, kind].append(key)
+     records = {}
+     for (unit, kind), group in groups.items():
+-        eligibility = ''
+-        if unit == 'wf-sender' and kind == 'region':
+-            eligibility = 'AND ' + historical.wf_region_sql('record')
+-        elif unit == 'wf-sender' and kind == 'page':
+-            eligibility = 'AND ' + historical.wf_page_sql('record')
++        access = {('wf-sender', 'region'): historical.wf_region_sql,
++                  ('wf-sender', 'page'): historical.wf_page_sql}.get((unit, kind))
++        eligible = 'AND ' + access('record') if access else ''
+         records.update((row['key'], row) for row in _rows('workbench', f"""
+             SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
+-            FROM workbench.record WHERE unit=%s AND kind=%s AND record_key=ANY(%s)
+-              {eligibility}
++            FROM workbench.record WHERE unit=%s AND kind=%s AND record_key=ANY(%s) {eligible}
+         """, [unit, kind, group]))
+     return records
+
+--- a/src/archive_research/web/search/workbench_records.py
++++ b/src/archive_research/web/search/workbench_records.py
+@@ -1,4 +1,5 @@
+ """Read source records, page geometry and linked WF crops from PostgreSQL."""
++from contextlib import ExitStack
+ import json
+ from math import isfinite
+ from uuid import uuid4
+@@ -99,63 +100,75 @@
+
+
+ def visual_neighbors(photo_key, *, alias='workbench'):
+-    """Rank WF crop regions by exact cosine distance in the configured visual space."""
++    """Rank WF crop regions by exact cosine distance in the configured visual space.
++
++    Measure every crop first, then check them in rank order until the list is
++    full. Checking access and bindings before ranking gives the same list, but
++    reads the region and page behind every crop in the archive.
++    """
+     if not photo_key:
+         return []
+-    hits = _rows(alias, f"""
+-        WITH query_view AS MATERIALIZED (
+-            SELECT embedding, vector_space, target_revision AS photo_revision
+-            FROM workbench.record {vector_target_join()}
+-            WHERE unit = 'tfa' AND kind = 'embedding' AND embedding IS NOT NULL
+-              AND vector_space = %s AND payload->>'object_key' = %s
+-              AND payload->>'image_role' = 'photo'
+-              AND payload->>'compatibility' = 'compatible' AND {vector_is_current()}
+-            ORDER BY record_key
+-            LIMIT 1
+-        ), ranked AS (
+-            SELECT candidate.payload->>'region_key' AS region_key,
+-                   candidate.vector_space, candidate.payload->>'method' AS method,
+-                   query_view.photo_revision, target_revision AS crop_revision,
+-                   CASE WHEN vector_dims(candidate.embedding) = vector_dims(query_view.embedding)
+-                        THEN candidate.embedding <=> query_view.embedding END AS distance
+-            FROM query_view JOIN workbench.record candidate USING (vector_space)
+-            {vector_target_join('candidate')}
+-            WHERE candidate.unit = 'wf-sender' AND candidate.kind = 'embedding'
+-              AND candidate.embedding IS NOT NULL
+-              AND candidate.payload->>'image_role' = 'newspaper-crop'
+-              AND candidate.payload->>'compatibility' = 'compatible' AND {vector_is_current('candidate')}
+-        ), nearest AS (
+-            SELECT region_key, vector_space, method, photo_revision, crop_revision, min(distance) AS distance
+-            FROM ranked WHERE distance IS NOT NULL
+-            GROUP BY region_key, vector_space, method, photo_revision, crop_revision
+-            ORDER BY distance, region_key LIMIT %s
+-        )
+-        SELECT region.record_key AS key, region.payload::text,
+-               page.record_key AS page_record_key, page.payload::text AS page_payload,
+-               page.content_sha256 AS page_digest,
+-               nearest.distance, nearest.vector_space, nearest.method,
+-               nearest.photo_revision, nearest.crop_revision, nearest.crop_revision AS digest
+-        FROM nearest JOIN workbench.record region ON region.record_key = nearest.region_key
+-        JOIN workbench.record page ON {historical.wf_parent_sql('region', 'page')}
+-        WHERE region.unit = 'wf-sender' AND region.kind = 'region'
+-          AND region.payload->>'method' = 'wf-figure'
+-        ORDER BY nearest.distance, region.record_key
+-    """, [settings.WORKBENCH_VISUAL_SPACE, photo_key, settings.WORKBENCH_VISUAL_LIMIT])
+-    for hit in hits:
+-        hit['page'] = dict(key=hit.pop('page_record_key'), payload=json.loads(hit.pop('page_payload')),
+-                           digest=hit.pop('page_digest'))
+-    return hits
++    limit = settings.WORKBENCH_VISUAL_LIMIT
++    hits = {}
++    with ExitStack() as resources:
++        for hit in _rows(alias, f"""
++            WITH query_view AS MATERIALIZED (
++                SELECT embedding, vector_space, target_revision AS photo_revision
++                FROM workbench.record {vector_target_join()}
++                WHERE unit = 'tfa' AND kind = 'embedding' AND embedding IS NOT NULL
++                  AND vector_space = %s AND payload->>'object_key' = %s
++                  AND payload->>'image_role' = 'photo'
++                  AND payload->>'compatibility' = 'compatible' AND {vector_is_current()}
++                ORDER BY record_key
++                LIMIT 1
++            ), measured AS MATERIALIZED (
++                SELECT view.record_key, view.payload->>'region_key' AS region_key, photo_revision,
++                       CASE WHEN vector_dims(view.embedding) = vector_dims(query_view.embedding)
++                            THEN view.embedding <=> query_view.embedding END AS distance
++                FROM query_view JOIN workbench.record view USING (vector_space)
++                WHERE view.unit = 'wf-sender' AND view.kind = 'embedding' AND view.embedding IS NOT NULL
++            )
++            SELECT ordered.region_key AS key, open.payload, open.page_key, open.page_payload, open.page_digest,
++                   ordered.distance, open.vector_space, open.method, ordered.photo_revision,
++                   open.crop_revision, open.crop_revision AS digest
++            FROM (SELECT * FROM measured WHERE distance IS NOT NULL
++                  ORDER BY distance, region_key, record_key) AS ordered
++            CROSS JOIN LATERAL (
++                SELECT region.payload::text, page.record_key AS page_key, page.payload::text AS page_payload,
++                       page.content_sha256 AS page_digest, candidate.vector_space,
++                       candidate.payload->>'method' AS method, target_revision AS crop_revision
++                FROM workbench.record candidate
++                {vector_target_join('candidate', defer_region_access=True)}
++                JOIN workbench.record region ON region.unit = 'wf-sender' AND region.kind = 'region'
++                    AND region.record_key = ordered.region_key
++                JOIN workbench.record page ON {historical.wf_parent_sql('region', 'page')}
++                WHERE candidate.unit = 'wf-sender' AND candidate.kind = 'embedding'
++                  AND candidate.record_key = ordered.record_key
++                  AND candidate.payload->>'image_role' = 'newspaper-crop'
++                  AND candidate.payload->>'compatibility' = 'compatible'
++                  AND {vector_is_current('candidate')} AND {historical.wf_region_sql('region')}
++                LIMIT 1
++            ) AS open
++            ORDER BY ordered.distance, ordered.region_key, ordered.record_key
++        """, [settings.WORKBENCH_VISUAL_SPACE, photo_key], resources=resources):
++            hit['page'] = dict(key=hit.pop('page_key'), payload=json.loads(hit.pop('page_payload')),
++                               digest=hit.pop('page_digest'))
++            # A region can have several receipts by one method. Keep its closest.
++            hits.setdefault((hit['key'], hit['method']), hit)
++            if len(hits) == limit:
++                break
++    return list(hits.values())
+
+
+ def _wf_record(kind, key, alias):
+     if not key:
+         return None
+-    eligibility = {'page': historical.wf_page_sql, 'region': historical.wf_region_sql}.get(
++    eligible = {'region': historical.wf_region_sql, 'page': historical.wf_page_sql}.get(
+         kind, historical.visual_sql)
+     matches = _rows(alias, f"""
+         SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
+         FROM workbench.record WHERE unit = 'wf-sender' AND kind = %s AND record_key = %s
+-          AND {eligibility('record')}
++          AND {eligible('record')}
+     """, [kind, key])
+     return next(iter(matches), None)
+
+@@ -166,7 +179,7 @@
+
+
+ def _same_source_page(payload, page):
+-    if page and page['payload']['source'] == payload['source']:
++    if page and historical.wf_source_identity(page['payload']['source']) == historical.wf_source_identity(payload['source']):
+         return page
+     return None
+
+@@ -280,11 +293,14 @@
+     payload = page['payload']
+     return _rows(alias, f"""
+         SELECT record_key AS key, payload::text
+-        FROM workbench.record WHERE unit = 'wf-sender' AND kind = 'region'
+-          AND payload->>'method' = 'wf-figure' AND payload->>'page_key' = %s
+-          AND payload->'source' = %s::jsonb
+-          AND {historical.wf_region_sql('record')}
++        FROM (
++            -- Select this page's crops before opening the page behind each one.
++            SELECT unit, record_key, payload FROM workbench.record
++            WHERE unit = 'wf-sender' AND kind = 'region'
++              AND payload->>'method' = 'wf-figure' AND payload->>'page_key' = %s
++              AND 'wf-sender:page:[' || to_json(payload->>'page_key')::text || ']' = %s OFFSET 0
++        ) AS record WHERE {historical.wf_region_sql('record')}
+         ORDER BY (payload->'page_box_xyxy'->>1)::integer,
+                  (payload->'page_box_xyxy'->>0)::integer, record_key
+         LIMIT 30
+-    """, [payload['page_key'], json.dumps(payload['source'])])
++    """, [payload['page_key'], page_key])
+--- a/tests/test_workbench_postgres.py
++++ b/tests/test_workbench_postgres.py
+@@ -390,7 +390,7 @@
+             self.assertEqual(dino(photo), crops)
+             self.assertEqual(dino(crops[0], reverse=True), [photo])
+             self.assertIsNotNone(bound()[crops[0]])
+-            self.assertIsNotNone(workbench_records.get_crop(crops[0], alias=self.alias))
++            self.assertEqual(workbench_records.get_crop(crops[0], alias=self.alias)['page']['key'], leaves[0])
+             self.assertEqual([r['key'] for r in workbench_records.page_crops(leaves[0], alias=self.alias)],
+                              crops[:1])
+
+@@ -429,7 +429,18 @@
+             denied()
+             update(leaves[0], dict(leaf, access_restriction='publication blocked'))
+             visible()
++            for field, value in [('sha256', '9' * 64), ('page', 3), ('root', 'research')]:
++                update(leaves[0], dict(leaf, source=dict(leaf['source'], **{field: value})))
++                denied()
++            update(leaves[0], dict(leaf, source=dict(leaf['source'], access_restriction='publication blocked')))
++            visible()
+             update(leaves[0], leaf)
++            update(crops[0], dict(region, source=dict(region['source'], access_restriction='publication blocked')))
++            visible()
++            update(crops[0], dict(region, source=dict(region['source'], access_restriction='closed')))
++            denied()
++            update(crops[0], region)
++            visible()
+
+             photo_metadata['accession_hold_reason'] = 'duplicate'
+             load(['tfa'], core)
+@@ -469,6 +480,55 @@
+             self.assertEqual([r['key'] for r in comparison()], crops[:1])
+             self.assertEqual(general(photo_embedding), crop_embeddings[:1])
+             self.assertEqual(dino(crops[0], reverse=True), [photo])
++            transaction.set_rollback(True, using=self.alias)
++
++    def test_photo_comparison_fills_the_list_past_restricted_and_repeated_crops(self):
++        """Ranking before checking must neither shorten the list nor repeat a region."""
++        from django.db import transaction
++        from django.test import override_settings
++        from archive_research.workbench_inputs import ProjectionRow, _key
++        from archive_research.web.ingest.postgres_projection import refresh
++        from archive_research.web.search.workbench_records import visual_neighbors
++
++        space, blocked, total = 'dinov3:test', 90, 186  # 96 eligible regions with interleaved receipts.
++        regions = [_key('wf-sender', 'region', 'wf-figure', f'crop-{n:03}') for n in range(total)]
++
++        def read(unit, **roots):
++            yield ProjectionRow(unit, 'catalogue.objects', 'photo', {
++                'metadata': {'master_relative_path': 'masters/photo.tif', 'master_sha256': 'a' * 64}})
++            common = {'method': 'dinov3', 'compatibility': 'compatible'}
++            if unit == 'tfa':
++                yield ProjectionRow(unit, 'embedding', 'view', {
++                    **common, 'object_key': 'photo', 'image_role': 'photo',
++                    'source': {'root': 'holdings', 'path': 'units/tfa/masters/photo.tif', 'sha256': 'a' * 64}},
++                    '', [1., 0.], space)
++                return
++            for n, region in enumerate(regions):
++                evidence = {'source': {'root': 'holdings', 'path': 'units/wf-sender/masters/issue.pdf',
++                                       'sha256': 'b' * 64, 'page': n + 1},
++                            'page_key': f'p{n:03}', 'crop': {'member_sha256': 'c' * 64}}
++                page = {'source': evidence['source'], 'page_key': evidence['page_key']}
++                if n < blocked:
++                    page['access_restriction'] = 'closed'
++                yield ProjectionRow(unit, 'page', _key(unit, 'page', page['page_key']), page)
++                yield ProjectionRow(unit, 'region', region, {**evidence, 'method': 'wf-figure'})
++                # Two receipts of one view. The closer one decides the rank.
++                for name, offset in (('near', 0), ('far', .5)):
++                    yield ProjectionRow(unit, 'embedding', f'{name}-{n:03}', {
++                        **evidence, **common, 'region_key': region, 'image_role': 'newspaper-crop'},
++                        '', [1., (n + offset) / 100], space)
++
++        with transaction.atomic(using=self.alias):
++            refresh(['tfa', 'wf-sender'], Path('/fixture'), Path('/fixture'), alias=self.alias, reader=read)
++            for limit, expected in ((1, regions[90:91]), (4, regions[90:94]), (20, regions[90:110]), (85, regions[90:175]), (100, regions[90:])):
++                with self.subTest(limit=limit), override_settings(WORKBENCH_VISUAL_SPACE=space,
++                                                                  WORKBENCH_VISUAL_LIMIT=limit):
++                    hits = visual_neighbors('photo', alias=self.alias)
++                    self.assertEqual([h['key'] for h in hits], expected)
++                    self.assertEqual([h['page']['payload']['page_key'] for h in hits],
++                                     [h['payload']['page_key'] for h in hits])
++                    for n, hit in enumerate(hits, start=blocked):
++                        self.assertAlmostEqual(hit['distance'], 1 - 1 / (1 + (n / 100) ** 2) ** .5, places=5)
+             transaction.set_rollback(True, using=self.alias)
+
+     def test_import_cannot_enter_between_final_photo_lookup_and_save(self):

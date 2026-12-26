@@ -1,0 +1,61 @@
+--- a/src/archive_research/web/search/historical.py
++++ b/src/archive_research/web/search/historical.py
+@@ -168,7 +168,7 @@
+
+
+ def wf_page_sql(record):
+-    return _visual_local(record+'.unit', record+'.payload')
++    return f"{record}.{WF_FLAG}"
+
+
+ def wf_parent_sql(record, page):
+@@ -185,9 +185,7 @@
+
+ def wf_region_sql(record):
+     """Check the current region and its separately stored parent page."""
+-    p = record+'.payload'
+-    return f"""({p}->>'method'='wf-figure' AND {_visual_local(record+'.unit', p)}
+-        AND {_local(p+"->'content'", p+"->'crop'")}
++    return f"""({record}.{WF_FLAG}
+         AND EXISTS (SELECT 1 FROM workbench.record wf_page WHERE {wf_parent_sql(record, 'wf_page')}))"""
+
+
+@@ -201,3 +199,12 @@
+ CROP_FLAG = 'crop_local_' + sha256(CROP_RULE.encode()).hexdigest()[:20]
+ LOCAL_COLUMNS = (f"{TEXT_FLAG} boolean GENERATED ALWAYS AS ({TEXT_RULE}) STORED",
+                  f"{CROP_FLAG} boolean GENERATED ALWAYS AS ({CROP_RULE}) STORED")
++
++# Only the current row's own restrictions are stable until its next update.
++# The lookup still joins the current parent page on its key and source.
++WF_RULE = f"""CASE WHEN unit='wf-sender' AND kind='page' THEN {_visual_local('unit','payload')}
++   WHEN unit='wf-sender' AND kind='region' THEN payload->>'method'='wf-figure'
++       AND {_visual_local('unit','payload')} AND {_local("payload->'content'", "payload->'crop'")}
++   ELSE false END"""
++WF_FLAG = 'wf_local_' + sha256(WF_RULE.encode()).hexdigest()[:20]
++LOCAL_COLUMNS += (f"{WF_FLAG} boolean GENERATED ALWAYS AS ({WF_RULE}) STORED",)
+--- a/tests/workbench/test_passage_batches.py
++++ b/tests/workbench/test_passage_batches.py
+@@ -96,15 +96,15 @@
+         with transaction.atomic(using=alias):
+             with conn.cursor() as cursor:
+                 # The test-only schema must be empty. Roll back all fixture DDL and data.
+-                cursor.execute("""
+-                    CREATE TABLE workbench.record (
+-                        unit text, kind text, record_key text, payload jsonb,
+-                        search_text text, content_sha256 text,
+-                        PRIMARY KEY (unit,kind,record_key)
+-                    )
+-                """)
++                from archive_research.web.ingest.postgres_projection import initialize
++
++                cursor.execute("SELECT to_regclass('workbench.record'), to_regclass('workbench.unit_import')")
++                self.assertEqual(cursor.fetchone(), (None, None))
++                initialize(cursor)
+                 inputs = [dict(page, unit='wf-sender', kind='page', revision_hash=page['digest']), *rows]
+-                cursor.executemany("INSERT INTO workbench.record VALUES (%s,%s,%s,%s::jsonb,%s,%s)", [
++                cursor.executemany("""INSERT INTO workbench.record
++                    (unit, kind, record_key, payload, search_text, content_sha256)
++                    VALUES (%s,%s,%s,%s::jsonb,%s,%s)""", [
+                     (row['unit'], row['kind'], row['key'], json.dumps(row['payload']), row['text'],
+                      row['revision_hash']) for row in inputs
+                 ])

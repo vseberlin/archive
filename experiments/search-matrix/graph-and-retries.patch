@@ -1,0 +1,372 @@
+--- a/experiments/followup_trial.py
++++ b/experiments/followup_trial.py
+@@ -100,13 +100,26 @@
+         yield
+
+
+-def additions(reference, result):
+-    """Reject changes to direct evidence or the order of previous sources."""
+-    def keys(trace):
+-        return [item['path'][-1]['key'] for item in trace['additional']]
++def additions(reference, result, *, diff_path=None):
++    """Require complete old evidence as an ordered subsequence, allowing new sources."""
++    import json
++    from difflib import unified_diff
+
+-    original = keys(reference)
+-    current = keys(result)
+-    if reference['direct'] != result['direct'] or [key for key in current if key in original] != original:
+-        raise ValueError('Direct evidence changed or a previous source was lost or reordered')
+-    return [key for key in current if key not in original]
++    def snapshot(trace):
++        return json.loads(json.dumps({k: trace[k] for k in ('direct', 'additional')}, allow_nan=False))
++
++    before, after = snapshot(reference), snapshot(result)
++    old = [item['path'][-1]['key'] for item in before['additional']]
++    current = [item['path'][-1]['key'] for item in after['additional']]
++    retained = [item for item in after['additional'] if item['path'][-1]['key'] in old]
++    direct = [item['key'] for item in after['direct']]
++    if (before['direct'] != after['direct'] or before['additional'] != retained
++            or len(set(direct + current)) != len(direct + current)):
++        def lines(value):
++            return json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False).splitlines(True)
++        diff = ''.join(unified_diff(lines(before), lines(after), 'reference', 'trial'))
++        if diff_path is not None:
++            with open(diff_path, 'x', encoding='utf-8') as output:
++                output.write(diff)
++        raise ValueError('Evidence changed, duplicated, lost or reordered\n' + diff)
++    return [key for key in current if key not in old]
+--- a/experiments/trial_graph.py
++++ b/experiments/trial_graph.py
+@@ -451,6 +451,22 @@
+                 if len(result) == limit:
+                     return result
+     return result
++
++
++def _inject(indexed, rows, reached, exclude, limit, tested):
++    indexed_keys = {row['key'] for row in indexed}
++    extra = []
++    for key, origins in reached.items():
++        if key not in rows or key in indexed_keys:
++            continue
++        indexes = {i for i, path in enumerate(exclude.parent_paths)
++                   if len(path) == 1 and path[0]['key'] in origins}
++        if indexes:
++            tested.add(key)
++            exclude.eligible_parents[key] = indexes
++            if not exclude(rows[key]):
++                extra.append(rows[key])
++    return _interleave(indexed, extra, limit)
+
+
+ def _evaluate(reference, graph, corpus):
+@@ -493,6 +509,7 @@
+         result = original
+         status = 'identical_no_independent_graph_candidate'
+         admitted = []
++        tested = set()
+         evaluated_seconds = 0.0
+         if reached and len(original['trace']) <= direct_lookups:
+             status = 'independent_graph_candidate_without_shared_recursive_slot'
+@@ -514,23 +531,11 @@
+                     calls += 1
+                     indexed = search(query, limit=limit, exclude=exclude, **options)
+                     index = calls - 1
+-                    if index >= len(original['trace']):
++                    if not any(len(path) == 1 for path in exclude.parent_paths):
+                         return indexed
+-                    pinned = original['trace'][index]
+-                    if pinned['hop'] != 1 or pinned['query'] != query:
+-                        return indexed
+-                    # The engine may group several parent witnesses for one lookup.
+-                    # Supply a candidate only if its graph path supports every witness
+-                    # it could be credited to by this shared screening call.
+-                    parents = {path[-1]['key'] for path in pinned.get('parents', [pinned['parent']]) if path}
+-                    if not parents:
+-                        return indexed
++                    corpus.prepare(rows.values())
++                    merged = _inject(indexed, rows, reached, exclude, limit, tested)
+                     indexed_keys = {row['key'] for row in indexed}
+-                    eligible = [rows[key] for key, origins in reached.items()
+-                                if key in rows and key not in indexed_keys and parents <= origins.keys()]
+-                    corpus.prepare(eligible)
+-                    added = [row for row in eligible if not exclude(row)]
+-                    merged = _interleave(indexed, added, limit)
+                     injected[index] = {row['key'] for row in merged if row['key'] not in indexed_keys}
+                     return merged
+                 return with_graph
+@@ -538,6 +543,8 @@
+             result = question_search.research(topic, corpus, directory[1], observe=observe)
+             if result['direct'] != original['direct']:
+                 raise RuntimeError('Graph trial changed the pinned direct results')
++            if not tested:
++                status = 'unreachable_no_matching_parent_lookup'
+             allocated = set()
+             for index, keys in injected.items():
+                 step = result['trace'][index]
+@@ -549,12 +556,18 @@
+                         parent_key = paths[witness][-1]['key']
+                         if parent_key not in reached[key]:
+                             raise RuntimeError('Shared engine admitted an orphan graph candidate')
+-                        allocated.add((key, parent_key))
+-            admitted = [item for item in result['additional']
+-                        if (item['path'][-1]['key'], item['path'][-2]['key']) in allocated]
++                        allocated.add((key, parent_key, index, witness))
++            for key, parent_key, index, witness in sorted(allocated):
++                step = result['trace'][index]
++                path = step.get('parents', [step['parent']])[witness]
++                child = next(row for row in step['accepted'] if row['key'] == key)
++                item, = [entry for entry in result['additional'] if entry['path'] == [*path, child]]
++                admitted.append(dict(item, graph_edges=reached[key][parent_key],
++                                     lookup=index, parent_index=witness))
+             evaluated_seconds = perf_counter() - started
+         results[topic['id']] = dict(cohort=topic['kind'], status=status, direct_unchanged=True,
+-                                   independent_candidate_paths=reached, shared_graph_candidates=admitted,
++                                   independent_candidate_paths=reached,
++                                   tested_keys=sorted(tested), untested_keys=sorted(reached.keys() - tested), shared_graph_candidates=admitted,
+                                    binding_mismatches=binding_mismatch, duplicate_source_paths=same_source,
+                                    graph_seconds=round(graph_time, 6), replay_seconds=round(evaluated_seconds, 6),
+                                    baseline_additional=len(original['additional']),
+@@ -616,6 +629,8 @@
+                    nodes=len(graph.nodes), edges=len(graph.edges),
+                    cross_unit_edges=sum(graph.nodes[edge['source']]['unit'] != graph.nodes[edge['target']]['unit']
+                                         for edge in graph.edges),
++                   untested_candidates=sum(len(r['untested_keys']) for r in results.values()),
++                   untested_questions=sum(bool(r['untested_keys']) and not r['tested_keys'] for r in results.values()),
+                    status_counts=dict(states), bounds=dict(direct_parents=3, edges=2, degree=MAX_DEGREE),
+                    independent_candidate_questions=independent, questions_with_shared_admissions=hits,
+                    identical_without_candidates=states['identical_no_independent_graph_candidate'],
+--- a/src/archive_research/web/research/question_search.py
++++ b/src/archive_research/web/research/question_search.py
+@@ -1,5 +1,7 @@
+ """Shared question retrieval, bounded evidence checks, retries and follow-ups."""
+ from collections import Counter
++from contextlib import contextmanager, nullcontext
++from contextvars import ContextVar
+ from itertools import combinations
+ import json
+ import re
+@@ -95,12 +97,31 @@
+     return strong, list(dict.fromkeys(words))
+
+
++_retry_settings = ContextVar('retry_settings', default=('T0', None))
++
++
++@contextmanager
++def retry_trial(mode, observer=None):
++    """Observe actual lookups in this context. T2 retains T0 pending a safe predicate."""
++    if mode not in ('T0', 'T1', 'T2'):
++        raise ValueError(mode)
++    token = _retry_settings.set((mode, observer))
++    try:
++        yield
++    finally:
++        _retry_settings.reset(token)
++
++
+ def fallbacks(query, strong, words):
++    return [expression for stage, expression in _retry_plan(query, strong, words)]
++
++
++def _retry_plan(query, strong, words):
+     """Spend at most two retries. The longest word can be missing in OCR."""
+     if len(query.split()) <= 2:
+         return []
+     if strong:
+-        alternatives = [f'"{term}"' for term in strong]
++        alternatives = [('narrow', f'"{term}"') for term in strong]
+     elif words:
+         # Try the original pair first. The last query also tests other pairs
+         # of distinctive terms in one indexed OR, with the same scope check.
+@@ -113,10 +134,14 @@
+         others = [word for word in ranked[1:] if len(word) >= 4 and word not in clauses]
+         clauses.extend(f'{a} {b}' for a, b in combinations(others[:4], 2)
+                        if len(a) >= 6 and (a[0].isupper() or b[0].isupper()))
+-        alternatives = [first, ' OR '.join(clauses)]
++        alternatives = [('narrow', first), ('broad', ' OR '.join(clauses))]
+     else:
+         return []
+-    return [term for term in dict.fromkeys(alternatives) if term != query][:2]
++    unique = {}
++    for stage, expression in alternatives:
++        if expression != query:
++            unique.setdefault(expression, stage)
++    return [(stage, expression) for expression, stage in unique.items()][:2]
+
+
+ def _word_pattern(word):
+@@ -336,10 +361,21 @@
+     seen = set()
+     trace = []
+
+-    def collect(expression, anchor, lead=None, *, parents=(), hop=0, limit=PARENT_LIMIT):
++    mode, observer = _retry_settings.get()
++
++    def collect(expression, *args, stage='direct', **kwargs):
++        if kwargs.get('hop'):
++            stage = 'followup'
++        with observer(stage, expression) if observer is not None else nullcontext():
++            return screened_lookup(expression, *args, **kwargs)
++
++    def screened_lookup(expression, anchor, lead=None, *, parents=(), hop=0, limit=PARENT_LIMIT):
+         # Count each distinct indexed candidate once, before the result limit.
+         # The second pass below can see cleaned OCR or a substituted excerpt.
+         decisions = {}
++        # A lookup may supply a restricted set of witnesses for an extra row.
++        # Keep this binding local to both screening passes of this exact lookup.
++        eligible_parents = {}
+
+         def candidate(raw):
+             row = resolve(dict(raw))
+@@ -361,6 +397,8 @@
+             # Keep each parent's anchors and passage checks together. Reserve
+             # the source only after finding a complete qualifying witness.
+             for index, parent in enumerate(parents or (None,)):
++                if index not in eligible_parents.get(row['key'], range(len(parents) or 1)):
++                    continue
+                 current_anchor = parent['anchor'] if parent else anchor
+                 current_lead = parent['binding']['phrase'] if parent else lead
+                 context = parent['context'] if parent else None
+@@ -399,6 +437,8 @@
+             decisions[key] = 'duplicate' if duplicate else 'eligible'
+             return duplicate
+
++        skipped.parent_paths = tuple(parent['path'] for parent in parents)
++        skipped.eligible_parents = eligible_parents
+         rows = search(expression, limit=CANDIDATES_PER_LOOKUP, exclude=skipped)
+         accepted, witnesses, display = [], [], []
+         for raw in rows[:CANDIDATES_PER_LOOKUP]:
+@@ -429,10 +469,13 @@
+     # Multi-term historical questions may have no exact indexed AND match.
+     # Use up to two explicitly recorded fallback lookups, retaining the same
+     # question evidence checks and aggregate direct-source budget.
+-    for expression in fallbacks(query, strong, words)[:DIRECT_LOOKUPS - 1]:
++    for stage, expression in _retry_plan(query, strong, words)[:DIRECT_LOOKUPS - 1]:
+         if len(direct) == DIRECT_LIMIT:
+             break
+-        direct.extend(evidence for evidence, _ in collect(expression, query, limit=DIRECT_LIMIT - len(direct)))
++        if mode == 'T1' and stage == 'broad':
++            continue
++        direct.extend(evidence for evidence, _ in collect(expression, query, stage=stage,
++                                                           limit=DIRECT_LIMIT - len(direct)))
+     used_terms = [_phrase_key(term) for term in [query, *strong, *words]]
+     group_context = bool(words) and any(GROUP_NAME.fullmatch(term) for term in strong)
+     frontier = [(query, [evidence], used_terms, []) for evidence in direct[:PARENT_LIMIT]]
+--- /dev/null
++++ b/tests/workbench/test_graph_proofs.py
+@@ -0,0 +1,59 @@
++from copy import deepcopy
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from django.test import SimpleTestCase
++from experiments import followup_trial, trial_graph
++from .test_offline_baseline import fixture_search, row, topic
++
++
++class GraphProofTests(SimpleTestCase):
++    def test_graph_witness(self):
++        query = "produktion montage schulung"
++        a = row("A", "SRS 461 Produktion Montage. Schulung.")
++        b = row("B", "Produktion. Montage Schulung SRS 461.")
++        c = row("C", "Montage Schulung mit SRS 461.")
++        for parents in ([a, b], [b, a]):
++            for origins, expected in [('A', []), ('B', ['B']), ('AB', ['B']), ('Z', [])]:
++                with self.subTest(origins=origins, first=parents[0]['key']):
++                    lookup = fixture_search({query: parents})
++                    def search(expression, *, limit, exclude):
++                        indexed = lookup(expression, limit=limit, exclude=exclude)
++                        paths = {'C': {key: [4, 7] for key in origins}}
++                        return trial_graph._inject(indexed, {'C': c}, paths, exclude, limit, set())
++                    result = followup_trial.search.run_topic(topic(query), search=search)
++                    self.assertEqual([x['path'][-2]['key'] for x in result['additional']], expected)
++
++    def test_no_second_hop_reuse(self):
++        def exclude(row):
++            self.fail('unexpected screening')
++        exclude.parent_paths = ([{'key': 'A'}, {'key': 'B'}],)
++        exclude.eligible_parents = {}
++        self.assertEqual(trial_graph._inject([], {'C': {}}, {'C': {'B': [1]}}, exclude, 5, set()), [])
++
++    def test_evidence_diff(self):
++        def item(key):
++            return dict(path=[dict(key='A'), dict(key=key, revision='1', text='source')],
++                        links=[dict(span=[1, 2])])
++        base = dict(direct=[dict(key='A', text='question')], additional=[item('C'), item('D')])
++        for change in ('parent', 'text', 'revision', 'duplicate', 'loss', 'order', 'direct', 'span'):
++            trial = deepcopy(base)
++            items = trial['additional']
++            if change == 'parent':
++                items[0]['path'][0]['key'] = 'B'
++            elif change == 'duplicate':
++                items.append(item('C'))
++            elif change == 'loss':
++                items.pop(0)
++            elif change == 'order':
++                items.reverse()
++            elif change == 'direct':
++                trial['direct'][0]['text'] = 'changed'
++            elif change == 'span':
++                items[0]['links'][0]['span'][0] = 0
++            else:
++                items[0]['path'][-1][change] = 'changed'
++            with self.subTest(change=change), TemporaryDirectory() as directory:
++                path = Path(directory) / 'diff'
++                with self.assertRaises(ValueError):
++                    followup_trial.additions(base, trial, diff_path=path)
++                self.assertIn('+++ trial', path.read_text())
+--- /dev/null
++++ b/tests/workbench/test_retry_stages.py
+@@ -0,0 +1,51 @@
++from contextlib import contextmanager
++from unittest.mock import patch
++from django.test import SimpleTestCase
++from archive_research.web.research import question_search as search
++from .test_offline_baseline import fixture_search, row, topic
++
++
++class RetryStageTests(SimpleTestCase):
++    def test_exact_retry_roles_and_default_trace(self):
++        for strong, words, expected in [
++            ([], ['Fernsehproduktion', 'bau'], [('narrow', 'Fernsehproduktion bau'), ('broad', 'Fernsehproduktion')]),
++            (['TT 9', 'SRS 461'], [], [('narrow', '"TT 9"'), ('narrow', '"SRS 461"')]),
++        ]:
++            query = 'Frage OR Test'
++            active = []
++            calls = []
++
++            @contextmanager
++            def observe(stage, expression):
++                active.append((stage, expression))
++                try:
++                    yield
++                finally:
++                    active.pop()
++
++            def lookup(expression, **kwargs):
++                self.assertEqual(active[-1][1], expression)
++                calls.append(active[-1])
++                return []
++
++            with patch.object(search, 'question_terms', return_value=(strong, words)):
++                reference = search.run_topic(topic(query), search=fixture_search({}))
++                for mode in ('T0', 'T1', 'T2'):
++                    calls.clear()
++                    with search.retry_trial(mode, observe):
++                        result = search.run_topic(topic(query), search=lookup)
++                    self.assertFalse(active)
++                    self.assertEqual(calls, [('direct', query)] + [
++                        pair for pair in expected if mode != 'T1' or pair[0] != 'broad'])
++                    if mode != 'T1':
++                        self.assertEqual(reference, result)
++                self.assertEqual(reference, search.run_topic(topic(query), search=fixture_search({})))
++
++    def test_split_ocr_discovery_is_attributed_to_broad_retry(self):
++        query = 'Forschungsinstitut besucht Straßenbahndepot in Grünwald'
++        broad = search.fallbacks(query, *search.question_terms(query, {}))[-1]
++        lookup = fixture_search({broad: [row('two', 'Ein Straßenbahn¬ depot in Grünwald.')]})
++        for mode, keys in [('T0', ['two']), ('T1', []), ('T2', ['two'])]:
++            with search.retry_trial(mode):
++                result = search.run_topic(topic(query), search=lookup)
++            self.assertEqual([item['key'] for item in result['direct']], keys)

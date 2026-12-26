@@ -5,6 +5,14 @@ engine. Use a disposable build of the application for each change. Experimental
 routes, fixtures, and measurements stay outside the wheel and portable package.
 Never point a trial at the staff environment, socket, writable journals or backups.
 
+## Reconstruct the 25 December builds
+
+The [peer review](../docs/archive-search-review-2026-12-26.md) lists the eight
+variants, test commands, coverage and open questions. Use
+[search_matrix.py](search_matrix.py) from a full clone to prepare a fresh
+tree for one variant. It reads a fixed Git commit and checks the resulting
+Python sources against the measured build before reporting success.
+
 ## Search comparison
 
 Use two private installations named `corrected/env` and `vector/env` in a fresh

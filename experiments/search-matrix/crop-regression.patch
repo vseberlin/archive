@@ -1,0 +1,153 @@
+--- a/tests/test_workbench_postgres.py
++++ b/tests/test_workbench_postgres.py
+@@ -249,7 +249,7 @@
+     def test_visual_search_uses_configured_space_and_shortlist_size(self):
+         from django.db import transaction
+         from django.test import override_settings
+-        from archive_research.workbench_inputs import CLIP_SPACE, ProjectionRow
++        from archive_research.workbench_inputs import CLIP_SPACE, ProjectionRow, _key
+         from archive_research.web.ingest.postgres_projection import refresh
+         from archive_research.web.search.workbench_records import visual_neighbors
+
+@@ -264,9 +264,12 @@
+                 yield ProjectionRow(unit, 'embedding', 'dino-view', photo, '', [1., 0.], 'dinov3:test')
+                 yield ProjectionRow(unit, 'embedding', 'clip-view', photo, '', clip, CLIP_SPACE)
+             else:
++                source = {'root': 'holdings', 'path': 'units/wf-sender/masters/issue.pdf',
++                          'sha256': 'b' * 64, 'page': 1}
++                yield ProjectionRow(unit, 'page', _key(unit, 'page', 'page'),
++                                    {'source': source, 'page_key': 'page'})
+                 for key, vector in [('admin', clip), ('closest', clip), ('second', [0., 1.] + [0.] * 510)]:
+-                    evidence = {'source': {'root': 'holdings', 'path': 'units/wf-sender/masters/issue.pdf',
+-                                           'sha256': 'b' * 64, 'page': 1},
++                    evidence = {'source': dict(source),
+                                 'crop': {'member_sha256': 'c' * 64}}
+                     if key == 'admin':
+                         # Even an otherwise current crop with a perfect score must stay out.
+@@ -292,6 +295,7 @@
+             transaction.set_rollback(True, using=self.alias)
+
+     def test_visual_search_binds_vectors_to_current_photo_and_crop(self):
++        from unittest.mock import patch
+         from django.db import transaction
+         from django.test import override_settings
+         from archive_research.workbench_dinov3_batch import BATCH_PROJECTION, BATCH_SPACE
+@@ -310,12 +314,21 @@
+         }
+         page = {'root': 'holdings', 'path': 'units/wf-sender/masters/issue.pdf',
+                 'sha256': 'd' * 64, 'page': 2, 'representation': 'master'}
++        leaf_ids = ['Heft "Übung" p002', 'issue-p003']
++        leaves = [_key('wf-sender', 'page', leaf) for leaf in leaf_ids]
+         members = ['e' * 64, 'f' * 64]
+
++        def page_payload(index):
++            return {'source': dict(page, page=index + 2), 'page_key': leaf_ids[index],
++                    'metadata': {'source_path': page['path']}}
++
+         def crop_payload(index):
+-            return {'source': page, 'page_key': 'issue-p002', 'region_key': crops[index],
++            return {**page_payload(index), 'region_key': crops[index],
+                     'crop': {'root': 'research', 'path': 'crops.zip',
+                              'member': f'views/{index}.png', 'member_sha256': members[index]}}
++
++        def region_payload(index):
++            return {**crop_payload(index), 'method': 'wf-figure', 'page_box_xyxy': [10, 20, 50, 60]}
+
+         def core(unit, **roots):
+             if unit == 'tfa':
+@@ -323,7 +336,8 @@
+             else:
+                 yield ProjectionRow(unit, 'catalogue.objects', _key(unit, 'catalogue.objects', 'issue'), {})
+                 for index, key in enumerate(crops):
+-                    yield ProjectionRow(unit, 'region', key, {**crop_payload(index), 'method': 'wf-figure'})
++                    yield ProjectionRow(unit, 'page', leaves[index], page_payload(index))
++                    yield ProjectionRow(unit, 'region', key, region_payload(index))
+
+         def vectors(unit, **roots):
+             common = {'method': 'dinov3', 'projection': BATCH_PROJECTION, 'compatibility': 'compatible'}
+@@ -356,21 +370,71 @@
+         def dino(seed, reverse=False):
+             return [key for key, _ in reproduction_search._dino(seed, reverse, alias=self.alias)[1]]
+
++        def update(key, payload):
++            # Keep the embedding, digest and import stamp unchanged. A current
++            # target restriction must still apply to every image search.
++            with self.conn.cursor() as cur:
++                cur.execute("UPDATE workbench.record SET payload=%s::jsonb WHERE record_key=%s",
++                            [json.dumps(payload), key])
++                self.assertEqual(cur.rowcount, 1)
++
++        def bound():
++            with patch.object(reproduction_search, 'connections', {'workbench': self.conn}):
++                return reproduction_search._bound_views(crops)
++
++        def visible():
++            hit, = comparison()
++            self.assertEqual(hit['key'], crops[0])
++            self.assertEqual(hit['page']['key'], leaves[0])
++            self.assertEqual(general(photo), crop_embeddings[:1])
++            self.assertEqual(dino(photo), crops)
++            self.assertEqual(dino(crops[0], reverse=True), [photo])
++            self.assertIsNotNone(bound()[crops[0]])
++            self.assertIsNotNone(workbench_records.get_crop(crops[0], alias=self.alias))
++            self.assertEqual([r['key'] for r in workbench_records.page_crops(leaves[0], alias=self.alias)],
++                             crops[:1])
++
++        def denied():
++            self.assertEqual([r['key'] for r in comparison()], crops[1:])
++            self.assertEqual(general(photo), crop_embeddings[1:])
++            self.assertEqual(dino(photo), crops[1:])
++            self.assertEqual(dino(crops[0], reverse=True), [])
++            self.assertIsNone(bound()[crops[0]])
++            self.assertIsNotNone(bound()[crops[1]])
++            self.assertIsNone(archive_neighbors.get_vector(crop_embeddings[0], alias=self.alias))
++            self.assertIsNone(workbench_records.get_crop(crops[0], alias=self.alias))
++            self.assertEqual(workbench_records.page_crops(leaves[0], alias=self.alias), [])
++
+         both = ['tfa', 'wf-sender']
+         with transaction.atomic(using=self.alias), override_settings(
+                 WORKBENCH_VISUAL_SPACE=BATCH_SPACE, WORKBENCH_VISUAL_LIMIT=1):
+             load(both, core)
+             load(both, vectors, embedding_projection=BATCH_PROJECTION)
+             first, = comparison()
+-            self.assertEqual(first['key'], crops[0])
+-            self.assertEqual(general(photo), crop_embeddings[:1])
+-            self.assertEqual(dino(photo), crops)
+-            self.assertEqual(dino(crops[0], reverse=True), [photo])
++            visible()
++
++            region = region_payload(0)
++            update(crops[0], dict(region, representation_access_restriction='closed'))
++            denied()
++            update(crops[0], dict(region, crop=dict(region['crop'], access_restriction='closed')))
++            denied()
++            update(crops[0], region)
++
++            leaf = page_payload(0)
++            update(leaves[0], dict(leaf, metadata=dict(leaf['metadata'], access_restriction='restricted')))
++            denied()
++            update(leaves[0], dict(leaf, source=dict(leaf['source'], representation_access_restriction='closed')))
++            denied()
++            update(leaves[0], dict(leaf, source=dict(leaf['source'], path='units/wf-sender/masters/copy.pdf')))
++            denied()
++            update(leaves[0], dict(leaf, access_restriction='publication blocked'))
++            visible()
++            update(leaves[0], leaf)
+
+             photo_metadata['accession_hold_reason'] = 'duplicate'
+             load(['tfa'], core)
+             self.assertFalse(comparison())
+-            self.assertFalse(general(crops[0]))
++            self.assertEqual(general(crops[0]), crop_embeddings[1:])  # The second crop remains visible.
+             self.assertFalse(dino(photo))
+             del photo_metadata['accession_hold_reason']
+             load(['tfa'], core)
+@@ -391,7 +455,7 @@
+             load(['tfa'], core)
+             self.assertEqual(comparison(), [])
+             self.assertEqual(general(photo), [])
+-            self.assertEqual(general(crops[0]), [])
++            self.assertEqual(general(crops[0]), crop_embeddings[1:])
+             self.assertEqual(dino(photo), [])
+             self.assertEqual(dino(crops[0], reverse=True), [])
+             load(['tfa'], vectors, embedding_projection=BATCH_PROJECTION)

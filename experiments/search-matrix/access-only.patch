@@ -1,0 +1,159 @@
+--- a/src/archive_research/web/search/historical.py
++++ b/src/archive_research/web/search/historical.py
+@@ -145,14 +145,45 @@
+      AND {_paragon('unit', "payload#>>'{source,path}'", "payload#>>'{source,sha256}'")}))"""
+
+
+-def visual_sql(record):
+-    """Check media and image sources, including views without a native target."""
++def _visual_local(record):
++    """Check everything the row itself states about its image source."""
+     p = record+'.payload'
+     unit = record+'.unit'
+     path = p+"#>>'{source,path}'"
+     digest = p+"#>>'{source,sha256}'"
+-    role = _role(p)
+     return f"""({p}#>>'{{source,root}}'='holdings' AND {digest} ~ '{SHA}'
+         AND {_local(p, p+"->'source'", p+"->'metadata'")}
+-        AND {_representation(unit, p)} AND {_location(path, role, unit=unit)}
+-        AND {_paragon(unit, path, digest)})"""
++        AND {_representation(unit, p)} AND {_location(path, _role(p), unit=unit)})"""
++
++
++def visual_sql(record):
++    """Check media and image sources, including views without a native target."""
++    p = record+'.payload'
++    return f"""({_visual_local(record)}
++        AND {_paragon(record+'.unit', p+"#>>'{source,path}'", p+"#>>'{source,sha256}'")})"""
++
++
++def wf_page_sql(record):
++    """A newspaper page. WF-Sender never needs the Paragon Master selection."""
++    return _visual_local(record)
++
++
++def wf_parent_sql(region, page):
++    """Bind a region to its own page: same key, same file, same leaf, and unrestricted."""
++    same = ' AND '.join(f"{page}.payload#>>'{{source,{field}}}'={region}.payload#>>'{{source,{field}}}'"
++                        for field in ('path', 'sha256', 'page'))
++    return f"""({page}.unit='wf-sender' AND {page}.kind='page'
++        AND {page}.record_key='wf-sender:page:[' || to_json({region}.payload->>'page_key')::text || ']'
++        AND {same} AND {wf_page_sql(page)})"""
++
++
++def wf_region_sql(record):
++    """A newspaper crop is only as open as its region, its crop file and its page.
++
++    An embedding repeats the source it was computed from, so it cannot show a
++    restriction added later. Check the current rows on every read instead.
++    """
++    p = record+'.payload'
++    return f"""({p}->>'method'='wf-figure' AND {_visual_local(record)}
++        AND {_local(p+"->'content'", p+"->'crop'")}
++        AND EXISTS (SELECT 1 FROM workbench.record wf_page WHERE {wf_parent_sql(record, 'wf_page')}))"""
+--- a/src/archive_research/web/search/reproduction_search.py
++++ b/src/archive_research/web/search/reproduction_search.py
+@@ -112,7 +112,7 @@
+             SELECT record_key, content_sha256, payload#>>'{{metadata,master_sha256}}',
+                    payload#>>'{{crop,member_sha256}}', payload#>>'{{metadata,inventory}}',
+                    payload#>>'{{metadata,title}}', payload->>'page_key', payload#>>'{{metadata,access_sha256}}',
+-                   {historical.OBJECT_SQL} OR (unit='wf-sender' AND {historical.visual_sql('record')})
++                   {historical.OBJECT_SQL} OR (unit='wf-sender' AND {historical.wf_region_sql('record')})
+             FROM workbench.record
+             WHERE (unit,kind) IN (('tfa','catalogue.objects'),('wf-sender','region'))
+               AND record_key=ANY(%s)
+--- a/src/archive_research/web/search/vector_bindings.py
++++ b/src/archive_research/web/search/vector_bindings.py
+@@ -42,7 +42,7 @@
+                     WHEN {payload}->>'method' = 'dinov3' THEN {source} IN ({master}, {access})
+                     ELSE {source} = {master}
+                 END
+-                WHEN 'region' THEN {current}->>'method' = 'wf-figure'
++                WHEN 'region' THEN {historical.wf_region_sql('current_target')}
+                     AND {member} = {current_member} AND {source} = {page_source}
+                     AND ({payload}#>>'{{source,page}}') IS NOT DISTINCT FROM
+                         ({current}#>>'{{source,page}}')
+--- a/src/archive_research/web/search/visual_context.py
++++ b/src/archive_research/web/search/visual_context.py
+@@ -9,6 +9,7 @@
+ from ..history import caption_review
+ from ..research import wf_directory
+ from ..links import _url
++from . import historical
+ from .workbench_records import _rows
+
+
+@@ -54,9 +55,15 @@
+         groups[unit, kind].append(key)
+     records = {}
+     for (unit, kind), group in groups.items():
+-        records.update((row['key'], row) for row in _rows('workbench', """
++        eligibility = ''
++        if unit == 'wf-sender' and kind == 'region':
++            eligibility = 'AND ' + historical.wf_region_sql('record')
++        elif unit == 'wf-sender' and kind == 'page':
++            eligibility = 'AND ' + historical.wf_page_sql('record')
++        records.update((row['key'], row) for row in _rows('workbench', f"""
+             SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
+             FROM workbench.record WHERE unit=%s AND kind=%s AND record_key=ANY(%s)
++              {eligibility}
+         """, [unit, kind, group]))
+     return records
+
+--- a/src/archive_research/web/search/workbench_records.py
++++ b/src/archive_research/web/search/workbench_records.py
+@@ -131,31 +131,31 @@
+             ORDER BY distance, region_key LIMIT %s
+         )
+         SELECT region.record_key AS key, region.payload::text,
++               page.record_key AS page_record_key, page.payload::text AS page_payload,
++               page.content_sha256 AS page_digest,
+                nearest.distance, nearest.vector_space, nearest.method,
+                nearest.photo_revision, nearest.crop_revision, nearest.crop_revision AS digest
+         FROM nearest JOIN workbench.record region ON region.record_key = nearest.region_key
++        JOIN workbench.record page ON {historical.wf_parent_sql('region', 'page')}
+         WHERE region.unit = 'wf-sender' AND region.kind = 'region'
+           AND region.payload->>'method' = 'wf-figure'
+         ORDER BY nearest.distance, region.record_key
+     """, [settings.WORKBENCH_VISUAL_SPACE, photo_key, settings.WORKBENCH_VISUAL_LIMIT])
+-    if hits:
+-        page_keys = {_key('wf-sender', 'page', hit['payload']['page_key']) for hit in hits}
+-        pages = {row['key']: row for row in _rows(alias, """
+-            SELECT record_key AS key, payload::text, content_sha256 AS digest FROM workbench.record
+-            WHERE unit = 'wf-sender' AND kind = 'page' AND record_key = ANY(%s)
+-        """, [sorted(page_keys)])}
+-        for hit in hits:
+-            hit['page'] = pages.get(_key('wf-sender', 'page', hit['payload']['page_key']))
++    for hit in hits:
++        hit['page'] = dict(key=hit.pop('page_record_key'), payload=json.loads(hit.pop('page_payload')),
++                           digest=hit.pop('page_digest'))
+     return hits
+
+
+ def _wf_record(kind, key, alias):
+     if not key:
+         return None
++    eligibility = {'page': historical.wf_page_sql, 'region': historical.wf_region_sql}.get(
++        kind, historical.visual_sql)
+     matches = _rows(alias, f"""
+         SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
+         FROM workbench.record WHERE unit = 'wf-sender' AND kind = %s AND record_key = %s
+-          AND {historical.visual_sql('record')}
++          AND {eligibility('record')}
+     """, [kind, key])
+     return next(iter(matches), None)
+
+@@ -278,11 +278,12 @@
+     if not page:
+         return []
+     payload = page['payload']
+-    return _rows(alias, """
++    return _rows(alias, f"""
+         SELECT record_key AS key, payload::text
+         FROM workbench.record WHERE unit = 'wf-sender' AND kind = 'region'
+           AND payload->>'method' = 'wf-figure' AND payload->>'page_key' = %s
+           AND payload->'source' = %s::jsonb
++          AND {historical.wf_region_sql('record')}
+         ORDER BY (payload->'page_box_xyxy'->>1)::integer,
+                  (payload->'page_box_xyxy'->>0)::integer, record_key
+         LIMIT 30
