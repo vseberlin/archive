@@ -7,9 +7,24 @@ import json
 
 from django.db import connections, transaction
 
+from archive_research.web.search.historical import LOCAL_COLUMNS
 from archive_research.workbench_dinov3 import PILOT_PROJECTION
 from archive_research.workbench_dinov3_batch import BATCH_PROJECTION
 from archive_research.workbench_inputs import InputOfflineError, iter_unit_rows
+
+
+SEARCH_COLUMNS = ("""search_vector tsvector STORAGE MAIN GENERATED ALWAYS AS
+                     (to_tsvector('german'::regconfig, search_text)) STORED""", *LOCAL_COLUMNS)
+
+
+def require_search_projection(cursor):
+    """Do not stage or replace records in a projection from an older release."""
+    cursor.execute("""SELECT attname FROM pg_attribute
+                      WHERE attrelid='workbench.record'::regclass AND attgenerated='s'
+                        AND NOT attisdropped""")
+    generated = {name for name, in cursor.fetchall()}
+    if any(column.split()[0] not in generated for column in SEARCH_COLUMNS):
+        raise ValueError('Incompatible search projection. Rebuild separately before switching releases.')
 
 
 def encode(value):
@@ -18,7 +33,7 @@ def encode(value):
 
 
 def initialize(cursor):
-    cursor.execute("""
+    cursor.execute(f"""
         CREATE TABLE IF NOT EXISTS workbench.record (
             unit text NOT NULL,
             kind text NOT NULL,
@@ -28,6 +43,7 @@ def initialize(cursor):
             embedding vector,
             vector_space text,
             content_sha256 text NOT NULL,
+            {", ".join(SEARCH_COLUMNS)},
             PRIMARY KEY (unit, kind, record_key),
             CHECK (vector_space IS NULL OR embedding IS NOT NULL)
         )
@@ -141,6 +157,7 @@ def refresh(units, holdings_root, research_root, *, alias='workbench', reader=it
         # Serialize importing processes, including first-time schema creation.
         cursor.execute("SELECT pg_advisory_xact_lock(hashtext('iss_archive_workbench_import'))")
         initialize(cursor)
+        require_search_projection(cursor)
         cursor.execute("""CREATE TEMP TABLE workbench_stage
                           (LIKE workbench.record INCLUDING CONSTRAINTS) ON COMMIT DROP""")
         available = []
@@ -228,7 +245,7 @@ def refresh(units, holdings_root, research_root, *, alias='workbench', reader=it
                               SET source_counts=excluded.source_counts, imported_at=now()""",
                            [unit, encode(total_counts)])
         cursor.execute("""CREATE INDEX IF NOT EXISTS record_german_text ON workbench.record
-                          USING gin (to_tsvector('german',search_text)) WHERE search_text <> ''""")
+                          USING gin (search_vector) WHERE search_text <> ''""")
         cursor.execute("""CREATE INDEX IF NOT EXISTS record_title_trgm ON workbench.record
                           USING gin ((payload->'metadata'->>'title') gin_trgm_ops)
                           WHERE kind='catalogue.objects'""")
@@ -260,6 +277,7 @@ def append_supplements(units, holdings_root, research_root, *, alias='workbench'
     report = {}
     with transaction.atomic(using=alias), connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(hashtext('iss_archive_workbench_import'))")
+        require_search_projection(cursor)
         cursor.execute("""CREATE TEMP TABLE workbench_stage
                           (LIKE workbench.record INCLUDING CONSTRAINTS) ON COMMIT DROP""")
         for unit in units:

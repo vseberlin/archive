@@ -140,7 +140,11 @@ class ResearchTests(SimpleTestCase):
             archive_search._word_part_rows('Brigadebuch', '', 40)
         for call in rows.call_args_list:
             sql = call.args[1]
-            self.assertIn(archive_search.historical.TEXT_SQL, sql)
+            if 'search_vector @@ q' in sql:
+                self.assertIn(archive_search.historical.TEXT_FLAG, sql)
+                self.assertIn(archive_search.historical.TEXT_LINKS, sql)
+            else:
+                self.assertIn(archive_search.historical.TEXT_SQL, sql)
             self.assertNotIn("extract.catalogue_paths", sql)
             self.assertIn("payload->'content'->>'record_key'", sql)
             self.assertIn("SELECT DISTINCT ON (unit,identity)", sql)

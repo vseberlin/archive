@@ -4,6 +4,7 @@ SQL predicates refer to one workbench.record row. Apply them before grouping,
 ranking and pagination. A file can illustrate a description without ever being
 a search result in its own right. Local access never grants publication rights.
 """
+from hashlib import sha256
 import re
 
 from archive_research.unit_config import UNIT_FOLDERS
@@ -140,9 +141,21 @@ _OWNER = f"""(unit<>'tfa' OR (kind='passage' AND
         FROM (SELECT record_key,kind,unit,payload || '{{}}'::jsonb AS payload
               FROM workbench.record WHERE unit='tfa' AND kind='catalogue.objects' OFFSET 0) photos
         WHERE {OBJECT_SQL})))"""
-TEXT_SQL = f"""({OBJECT_SQL} OR
-    (kind IN {_values(TEXT_KINDS-{'catalogue.objects'})} AND {_SOURCE} AND {_OWNER}
-     AND {_paragon('unit', "payload#>>'{source,path}'", "payload#>>'{source,sha256}'")}))"""
+# Freeze only predicates on the same row. Current owners and selected
+# Paragon masters can change without rewriting the candidate.
+TEXT_LOCAL = f"""({OBJECT_SQL} OR
+    (kind IN {_values(TEXT_KINDS-{'catalogue.objects'})} AND {_SOURCE}))"""
+TEXT_LINKS = f"""(kind='catalogue.objects' OR ({_OWNER}
+    AND {_paragon('unit', "payload#>>'{source,path}'", "payload#>>'{source,sha256}'")}))"""
+TEXT_SQL = f"({TEXT_LOCAL} AND {TEXT_LINKS})"
+
+
+def _visual_local(unit, p):
+    path = p+"#>>'{source,path}'"
+    digest = p+"#>>'{source,sha256}'"
+    return f"""({p}#>>'{{source,root}}'='holdings' AND {digest} ~ '{SHA}'
+        AND {_local(p, p+"->'source'", p+"->'metadata'")}
+        AND {_representation(unit, p)} AND {_location(path, _role(p), unit=unit)})"""
 
 
 def visual_sql(record):
@@ -151,8 +164,43 @@ def visual_sql(record):
     unit = record+'.unit'
     path = p+"#>>'{source,path}'"
     digest = p+"#>>'{source,sha256}'"
-    role = _role(p)
-    return f"""({p}#>>'{{source,root}}'='holdings' AND {digest} ~ '{SHA}'
-        AND {_local(p, p+"->'source'", p+"->'metadata'")}
-        AND {_representation(unit, p)} AND {_location(path, role, unit=unit)}
-        AND {_paragon(unit, path, digest)})"""
+    return f"({_visual_local(unit, p)} AND {_paragon(unit, path, digest)})"
+
+
+def wf_page_sql(record):
+    return _visual_local(record+'.unit', record+'.payload')
+
+
+def wf_source_identity(source):
+    return {k: v for k, v in source.items() if k not in RESTRICTIONS}
+
+
+def wf_parent_sql(region, page):
+    """Bind a region to its own page: same key, same file, same leaf, and unrestricted."""
+    fields = ",".join(f"'{name}'" for name in sorted(RESTRICTIONS))
+    same = f"""(({page}.payload->'source') - ARRAY[{fields}]::text[]) =
+              (({region}.payload->'source') - ARRAY[{fields}]::text[])
+              AND {page}.payload#>>'{{source,page}}' ~ '^[1-9][0-9]*$'"""
+    return f"""({page}.unit='wf-sender' AND {page}.kind='page'
+        AND {page}.record_key='wf-sender:page:[' || to_json({region}.payload->>'page_key')::text || ']'
+        AND {same} AND {wf_page_sql(page)})"""
+
+
+def wf_region_sql(record):
+    """Check the current region and its separately stored parent page."""
+    p = record+'.payload'
+    return f"""({p}->>'method'='wf-figure' AND {_visual_local(record+'.unit', p)}
+        AND {_local(p+"->'content'", p+"->'crop'")}
+        AND EXISTS (SELECT 1 FROM workbench.record wf_page WHERE {wf_parent_sql(record, 'wf_page')}))"""
+
+
+# A rule or unit-folder change must fail closed on an older projection.
+# WF is never subject to Paragon selection. Still bind the current region at read time.
+TEXT_RULE = f"CASE WHEN search_text<>'' THEN {TEXT_LOCAL} ELSE false END"
+CROP_RULE = f"""CASE WHEN unit='wf-sender' AND kind='embedding'
+    AND payload->>'image_role'='newspaper-crop' AND payload->>'compatibility'='compatible'
+    THEN {_visual_local('unit', 'payload')} ELSE false END"""
+TEXT_FLAG = 'text_local_' + sha256(TEXT_RULE.encode()).hexdigest()[:20]
+CROP_FLAG = 'crop_local_' + sha256(CROP_RULE.encode()).hexdigest()[:20]
+LOCAL_COLUMNS = (f"{TEXT_FLAG} boolean GENERATED ALWAYS AS ({TEXT_RULE}) STORED",
+                 f"{CROP_FLAG} boolean GENERATED ALWAYS AS ({CROP_RULE}) STORED")

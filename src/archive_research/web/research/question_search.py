@@ -509,22 +509,31 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
 
 def research(topic, corpus, names, *, observe=None, **options):
     """Apply the same source, correction, and evidence rules at every lookup."""
-    search = observe(corpus.search) if observe else corpus.search
+    search = corpus.question_candidates
+    if observe:
+        search = observe(search)
     return run_topic(topic, search=search, names=names, resolve=corpus.resolve,
                      identity=corpus.identity, exclude=corpus.policy(topic), **options)
 
 
-def related_hits(query, unit, *, completed=None):
-    """Show alternatives only after the caller has exhausted the original query."""
+def retry_empty_page(query, unit, *, on_direct_batch=None, observe=None):
+    """Run the same bounded retry for staff and replay. None means ineligible."""
     query = query.rstrip('?!').rstrip()
     if (len(query.split()) <= 2 or not re.fullmatch(r'[\w\s.,-]+', query)
             or re.search(r'(?:^|\s)-|\b(?:OR|AND|NOT)\b', query, re.I)):
-        return []
+        return None
     directory = wf_directory.snapshot()
     names = directory[1] if directory else {}
     strong, words = question_terms(query, names)
     if not strong and len(words) < 2:
-        return []
+        return None
+    corpus = evidence_search.Corpus(caption_review.configured_store(), unit=unit)
+    return research(dict(id='question', query=query, kind='text', seeds=[]), corpus, names,
+                    alternatives_only=True, hops=0, on_direct_batch=on_direct_batch, observe=observe)
+
+
+def related_hits(query, unit, *, completed=None):
+    """Publish only complete, formatted batches from an empty-page retry."""
     hits = [] if completed is None else completed
 
     def present(batch):
@@ -534,7 +543,5 @@ def related_hits(query, unit, *, completed=None):
                     for row, evidence in batch]
         hits.extend(rendered)
 
-    corpus = evidence_search.Corpus(caption_review.configured_store(), unit=unit)
-    research(dict(id='question', query=query, kind='text', seeds=[]), corpus, names,
-             alternatives_only=True, hops=0, on_direct_batch=present)
+    retry_empty_page(query, unit, on_direct_batch=present)
     return hits

@@ -16,7 +16,9 @@ class SearchRecallTests(SimpleTestCase):
 
         def query_rows(alias, sql, params, **options):
             if "to_tsquery('german', value)" in sql and params[0].endswith(' & !Pumpgestell'):
-                self.assertIn("to_tsvector('german',search_text) @@ q", sql)
+                self.assertIn('search_vector @@ q', sql)
+                self.assertIn('ts_rank_cd(search_vector,q,32)', sql)
+                self.assertNotIn('to_tsvector(', sql)
                 self.assertIn("search_text ~* pattern", sql)
                 self.assertEqual(params[1:4], [r'\mPumpgestell[[:alpha:]]+', 'wf-sender', 'wf-sender'])
                 return [compound]

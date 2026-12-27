@@ -34,6 +34,7 @@
 {% block content %}
 <div class="reviewed">
   <p class="muted"><a href="{% url 'archive_research' %}">Recherche</a> / WF-Sender · Geprüfter Suchlauf vom 21.12.2026</p>
+  {% if location_enabled %}<p><a href="{% url 'location_review' %}">Ortsvergleich · Bildgruppen prüfen</a></p>{% endif %}
   <h1>Geprüfte WF-Sender-Recherche</h1>
   <p>{{ count }} Ausgangsfälle mit bisheriger Suche und menschlichen Bewertungen. Die Bewertungen beschreiben den damaligen Prüfbefund. Die Quellen bleiben für weitere Recherche verfügbar.</p>
   <div class="reviewed-grid">

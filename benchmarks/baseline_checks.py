@@ -170,7 +170,9 @@ def _observe(profile):
                 statement = str(sql)
                 fetch = re.match(r'FETCH FORWARD [0-9]+ FROM (rank_\w+)', statement, re.I)
                 label = stage
-                if fetch:
+                if statement.startswith('FETCH FORWARD 512 FROM scores_'):
+                    label = 'score_fetch'
+                elif fetch:
                     label = 'next_fetch' if fetch[1] in seen else 'first_fetch'
                     seen.add(fetch[1])
                 elif 'ts_rank_cd' in statement:
@@ -185,7 +187,11 @@ def _observe(profile):
                     item = bucket(label)
                     item['sql_seconds'] += elapsed
                     item['sql_calls'] += 1
-                    if label == 'rank_sql':
+                    timing['max_statement_seconds'] = max(timing.get('max_statement_seconds', 0), elapsed)
+                    if label == 'score_fetch':
+                        timing['score_rows'] = timing.get('score_rows', 0) + max(0, context['cursor'].rowcount)
+                        timing['ranked_seconds'] += elapsed
+                    elif label == 'rank_sql':
                         timing['ranked'] += 1
                         timing['ranked_seconds'] += elapsed
                     elif fetch:

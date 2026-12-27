@@ -187,6 +187,239 @@ class PostgresImportRecoveryTest(unittest.TestCase):
             self.assertEqual([f['payload'] for f in results[0]['files']], [content])
             transaction.set_rollback(True, using=self.alias)
 
+    def test_local_flags_follow_restrictions_and_do_not_cache_passage_owners(self):
+        from django.db import transaction
+        from archive_research.web.ingest.postgres_projection import initialize
+        from archive_research.web.search import historical as h
+
+        source = dict(root='holdings', path='units/tfa/masters/photo.tif', sha256='a'*64)
+        owner = dict(metadata=dict(master_relative_path='masters/photo.tif', master_sha256='a'*64))
+        passage = dict(object_key='photo', source=source)
+        crop = dict(image_role='newspaper-crop', compatibility='compatible',
+                    source=dict(source, path='units/wf-sender/masters/issue.pdf'))
+        with transaction.atomic(using=self.alias), self.conn.cursor() as cur:
+            initialize(cur)
+            cur.executemany("""INSERT INTO workbench.record
+                (unit,kind,record_key,payload,search_text,content_sha256)
+                VALUES (%s,%s,%s,%s,'Kupfer','test')""",
+                [('tfa', 'catalogue.objects', 'photo', json.dumps(owner)),
+                 ('tfa', 'passage', 'p', json.dumps(passage)),
+                 ('wf-sender', 'embedding', 'e', json.dumps(crop))])
+
+            def check(local, current, visible):
+                cur.execute(f"""SELECT {h.TEXT_FLAG}, ({h.TEXT_FLAG} AND {h.TEXT_LINKS}) IS TRUE,
+                                ({h.TEXT_SQL}) IS TRUE FROM workbench.record WHERE record_key='p'""")
+                self.assertEqual(cur.fetchone(), (local, current, current))
+                cur.execute(f"""SELECT {h.CROP_FLAG}, {h.visual_sql('record')}
+                                FROM workbench.record WHERE record_key='e'""")
+                self.assertEqual(cur.fetchone(), (visible, visible))
+
+            check(True, True, True)
+            cur.execute("UPDATE workbench.record SET payload=payload || %s::jsonb WHERE record_key='photo'",
+                        [json.dumps(dict(access_restriction='closed'))])
+            check(True, False, True)
+            cur.execute("UPDATE workbench.record SET payload=payload || %s::jsonb WHERE record_key IN ('p','e')",
+                        [json.dumps(dict(representation_access_restriction='closed'))])
+            check(False, False, False)
+            transaction.set_rollback(True, using=self.alias)
+
+    def test_stored_search_vector_tracks_refresh_and_preserves_positions(self):
+        from unittest.mock import patch
+        from django.db import transaction
+        from archive_research.workbench_inputs import ProjectionRow, _key
+        from archive_research.web.ingest.postgres_projection import refresh
+        from archive_research.web.search import archive_search, workbench_records
+
+        unit = 'tfa'
+        rows = {'one': 'WF Sender', 'two': 'WF neuer Sender', 'empty': ''}
+        def read(unit, **roots):
+            for key, text in rows.items():
+                meta = {'master_relative_path': 'masters/' + key + '.tif'}
+                yield ProjectionRow(unit, 'catalogue.objects', _key(unit, 'catalogue.objects', key),
+                                    {'metadata': meta}, text)
+
+        fetch = workbench_records._rows
+        def redirect(alias, sql, params, **options):
+            self.assertEqual(alias, 'workbench')
+            return fetch(self.alias, sql, params, **options)
+
+        def apply():
+            changes = refresh([unit], Path('/fixture'), Path('/fixture'), alias=self.alias, reader=read)
+            with self.conn.cursor() as cur:
+                cur.execute("SELECT count(*), bool_and(search_vector IS NOT DISTINCT FROM "
+                            "to_tsvector('german',search_text)) FROM workbench.record")
+                self.assertEqual(cur.fetchone(), (len(rows), True))
+            return changes['changes']
+
+        with transaction.atomic(using=self.alias), patch.object(workbench_records, '_rows', redirect):
+            self.assertEqual(apply(), {'added': 3, 'updated': 0, 'deleted': 0})
+            for scope in ('', unit):
+                matches = archive_search.text_hits('"WF Sender"', scope)
+                self.assertEqual([m['text'] for m in matches], ['WF Sender'])
+            self.assertEqual(apply(), {'added': 0, 'updated': 0, 'deleted': 0})
+            rows['one'] = 'Warnowwerft Rostock'
+            del rows['two']
+            self.assertEqual(apply(), {'added': 0, 'updated': 1, 'deleted': 1})
+            self.assertEqual(archive_search.text_hits('Sender'), [])
+            self.assertEqual([m['text'] for m in archive_search.text_hits('Warnowwerft')],
+                             ['Warnowwerft Rostock'])
+            with self.conn.cursor() as cur:
+                cur.execute("ALTER TABLE workbench.record RENAME COLUMN search_vector TO previous_vector")
+            with self.assertRaisesRegex(ValueError, 'Incompatible search projection'):
+                refresh([unit], Path('/fixture'), Path('/fixture'), alias=self.alias,
+                        reader=lambda *a, **kw: self.fail('Should reject before reading a unit'))
+            transaction.set_rollback(True, using=self.alias)
+
+    def test_broad_rank_batches_preserve_exact_keys_ties_and_rejections(self):
+        from unittest.mock import patch
+        from django.db import transaction, OperationalError
+        from archive_research.unit_config import UNIT_FOLDERS
+        from archive_research.workbench_inputs import ProjectionRow, _key
+        from archive_research.web.ingest.postgres_projection import refresh
+        from archive_research.web.search import archive_search, workbench_records
+
+        def records(unit, **roots):
+            for kind in ('extract.artifact', 'extract.inventory'):
+                yield ProjectionRow(unit, kind, _key(unit, kind, 'fixture'), {}, '')
+            for i in reversed(range(1100)):
+                src = dict(root='holdings', path=f'units/{UNIT_FOLDERS[unit]}/masters/book.pdf',
+                           sha256='d' * 64, page=i+1)
+                if i == 22:
+                    src['access_restriction'] = 'closed'
+                key = _key(unit, 'extract.ocr', f'{i:04d} ü "a"')
+                yield ProjectionRow(unit, 'extract.ocr', key, dict(source=src),
+                                    'Röhre' if i % 2 else 'Kupfer')
+            for i in range(2):
+                content = dict(record_key='derselbe', role='preservation_master')
+                src = dict(root='holdings', path=f'units/{UNIT_FOLDERS[unit]}/masters/book.pdf', sha256='d' * 64)
+                yield ProjectionRow(unit, 'extract.catalogue_record', _key(unit, 'extract.catalogue_record', str(i)),
+                                    dict(content=content, source=src), 'Kupfer Kupfer Röhre')
+
+        statements = []
+        def measure(execute, sql, params, many, context):
+            statements.append(sql)
+            return execute(sql, params, many, context)
+
+        rows = workbench_records._rows
+        def redirect(alias, sql, params, **options):
+            return rows(self.alias, sql, params, **options)
+
+        def lookup():
+            return [r['key'] for r in archive_search.text_hits('Kupfer OR Röhre', limit=4000)]
+
+        with transaction.atomic(using=self.alias), patch.object(workbench_records, '_rows', redirect):
+            with self.conn.cursor() as cur:
+                cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+            refresh(['bibliothek', 'feb'], Path('/fixture'), Path('/fixture'), alias=self.alias,
+                    reader=records, extracts=True)
+            with patch.object(workbench_records, '_score_batches', return_value=None):
+                control = lookup()
+            self.assertEqual(len(control), 2200)
+            with self.conn.execute_wrapper(measure):
+                self.assertEqual(lookup(), control)
+            self.assertEqual(sum('ts_rank_cd' in q for q in statements), 1)
+            self.assertEqual(sum(q.startswith('FETCH FORWARD 512 FROM scores_') for q in statements), 5)
+            self.assertEqual(sum('json_to_recordset' in q for q in statements), 1)
+            self.assertFalse(any('0022 ü' in k for k in control))
+            self.assertEqual(sum(':extract.catalogue_record:' in k for k in control), 2)
+            accepted = archive_search.text_hits('Kupfer OR Röhre', limit=1,
+                                                exclude=lambda r: r['key'] != control[1025])
+            self.assertEqual([r['key'] for r in accepted], [control[1025]])
+            self.assertEqual(archive_search.text_hits('Unfindbar OR Fehlanzeige'), [])
+
+            with self.conn.cursor() as cur:
+                cur.execute("SET LOCAL extra_float_digits = -2")
+                cur.execute("SELECT 0.12345677::real, 0.12345679::real, 0.12345677::real < 0.12345679::real")
+                left, right, distinct = cur.fetchone()
+                self.assertTrue(distinct)
+                self.assertEqual(left, right)
+                statements.clear()
+                with self.conn.execute_wrapper(measure):
+                    self.assertEqual(lookup(), control)
+                self.assertFalse(any('scores_' in sql or 'json_to_recordset' in sql for sql in statements))
+                cur.execute("SET LOCAL extra_float_digits = 1")
+
+            def interrupt(execute, sql, params, many, context):
+                if sql.startswith('FETCH FORWARD 512 FROM scores_'):
+                    execute("SET LOCAL statement_timeout = '10ms'", None, False, context)
+                    execute('SELECT pg_sleep(0.1)', None, False, context)
+                return execute(sql, params, many, context)
+
+            with self.assertRaises(OperationalError) as error, transaction.atomic(using=self.alias):
+                with self.conn.execute_wrapper(interrupt):
+                    lookup()
+            self.assertEqual(error.exception.__cause__.sqlstate, '57014')
+            with self.conn.cursor() as cur:
+                cur.execute("SELECT name FROM pg_cursors WHERE name LIKE 'scores_%' OR name LIKE 'rank_%'")
+                self.assertEqual(cur.fetchall(), [])
+            transaction.set_rollback(True, using=self.alias)
+
+    def test_deferred_trafo_readings_keep_full_results_and_eligibility(self):
+        from unittest.mock import patch
+        from django.db import transaction
+        from archive_research.unit_config import UNIT_FOLDERS
+        from archive_research.workbench_inputs import ProjectionRow, _key
+        from archive_research.web.ingest.postgres_projection import refresh
+        from archive_research.web.search import archive_search, workbench_records
+
+        def records(unit, **roots):
+            for kind in ('extract.artifact', 'extract.inventory'):
+                yield ProjectionRow(unit, kind, _key(unit, kind, 'fixture'), {}, '')
+            for i in range(165):
+                kind = 'extract.ocr' if i % 2 else 'extract.native_text'
+                src = dict(root='holdings', path=f'units/{UNIT_FOLDERS[unit]}/masters/test.pdf',
+                           sha256='c'*64, page=i+1)
+                if i == 7:
+                    src['access_restriction'] = 'closed'
+                payload = dict(source=src, value=dict(words=[dict(text='Kupfer', box=[1, 2, 3, i])]),
+                               object_key='source', related_source_map='map', related_source=src)
+                yield ProjectionRow(unit, kind, _key(unit, kind, f'{i:03d}'), payload, 'Kupfer')
+
+        rows = workbench_records._rows
+        def redirect(alias, sql, params, **options):
+            return rows(self.alias, sql, params, **options)
+
+        with transaction.atomic(using=self.alias), patch.object(workbench_records, '_rows', redirect):
+            with self.conn.cursor() as cur:
+                cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+            refresh(['trafo'], Path('/fixture'), Path('/fixture'), alias=self.alias, reader=records, extracts=True)
+            query = 'Kupfer OR Metall'
+            control = archive_search.text_hits(query, limit=200)
+            self.assertEqual(len(control), 164)
+            self.assertNotIn(8, [r['payload']['source']['page'] for r in control])
+            seen = []
+            def skip(row):
+                self.assertNotIn('value', row['payload'])
+                self.assertEqual(row['payload']['related_source_map'], 'map')
+                seen.append(row['key'])
+                return len(seen) <= 150
+
+            with patch.object(archive_search, 'documents', wraps=archive_search.documents) as load:
+                hits = archive_search.text_hits(query, limit=10, exclude=skip, defer_readings=True)
+                self.assertEqual(hits, control[150:160])
+                self.assertEqual(load.call_count, 1)
+            with patch.object(archive_search, 'documents', return_value={}):
+                with self.assertRaises(ValueError):
+                    archive_search.text_hits(query, limit=1, defer_readings=True)
+            with patch.object(archive_search, 'documents', return_value={control[0]['key']: dict(control[0], revision_hash='x')}):
+                with self.assertRaises(ValueError):
+                    archive_search.text_hits(query, limit=1, defer_readings=True)
+            wrong = dict(control[0], unit='wf-sender')
+            with patch.object(archive_search, 'documents', return_value={wrong['key']: wrong}):
+                with self.assertRaises(ValueError):
+                    archive_search.text_hits(query, limit=1, defer_readings=True)
+            # A legacy producer may have emitted a key that cannot be decoded
+            # by documents(). Its own tuple still identifies a valid hit.
+            with self.conn.cursor() as cur:
+                cur.execute("""UPDATE workbench.record SET record_key='legacy-key'
+                               WHERE unit='trafo' AND kind=%s AND record_key=%s""",
+                            [control[0]['kind'], control[0]['key']])
+                self.assertEqual(cur.rowcount, 1)
+            legacy = archive_search.text_hits(query, limit=200)
+            self.assertIn('legacy-key', [r['key'] for r in legacy])
+            self.assertEqual(archive_search.text_hits(query, limit=200, defer_readings=True), legacy)
+            transaction.set_rollback(True, using=self.alias)
+
     def test_rank_once_past_320_rejections_and_close_even_on_error(self):
         from unittest.mock import patch
         from django.db import transaction, OperationalError
@@ -249,7 +482,7 @@ class PostgresImportRecoveryTest(unittest.TestCase):
     def test_visual_search_uses_configured_space_and_shortlist_size(self):
         from django.db import transaction
         from django.test import override_settings
-        from archive_research.workbench_inputs import CLIP_SPACE, ProjectionRow
+        from archive_research.workbench_inputs import CLIP_SPACE, ProjectionRow, _key
         from archive_research.web.ingest.postgres_projection import refresh
         from archive_research.web.search.workbench_records import visual_neighbors
 
@@ -264,9 +497,12 @@ class PostgresImportRecoveryTest(unittest.TestCase):
                 yield ProjectionRow(unit, 'embedding', 'dino-view', photo, '', [1., 0.], 'dinov3:test')
                 yield ProjectionRow(unit, 'embedding', 'clip-view', photo, '', clip, CLIP_SPACE)
             else:
+                source = {'root': 'holdings', 'path': 'units/wf-sender/masters/issue.pdf',
+                          'sha256': 'b' * 64, 'page': 1}
+                yield ProjectionRow(unit, 'page', _key(unit, 'page', 'page'),
+                                    {'source': source, 'page_key': 'page'})
                 for key, vector in [('admin', clip), ('closest', clip), ('second', [0., 1.] + [0.] * 510)]:
-                    evidence = {'source': {'root': 'holdings', 'path': 'units/wf-sender/masters/issue.pdf',
-                                           'sha256': 'b' * 64, 'page': 1},
+                    evidence = {'source': dict(source),
                                 'crop': {'member_sha256': 'c' * 64}}
                     if key == 'admin':
                         # Even an otherwise current crop with a perfect score must stay out.
@@ -292,6 +528,7 @@ class PostgresImportRecoveryTest(unittest.TestCase):
             transaction.set_rollback(True, using=self.alias)
 
     def test_visual_search_binds_vectors_to_current_photo_and_crop(self):
+        from unittest.mock import patch
         from django.db import transaction
         from django.test import override_settings
         from archive_research.workbench_dinov3_batch import BATCH_PROJECTION, BATCH_SPACE
@@ -310,12 +547,21 @@ class PostgresImportRecoveryTest(unittest.TestCase):
         }
         page = {'root': 'holdings', 'path': 'units/wf-sender/masters/issue.pdf',
                 'sha256': 'd' * 64, 'page': 2, 'representation': 'master'}
+        leaf_ids = ['Heft "Übung" p002', 'issue-p003']
+        leaves = [_key('wf-sender', 'page', leaf) for leaf in leaf_ids]
         members = ['e' * 64, 'f' * 64]
 
+        def page_payload(index):
+            return {'source': dict(page, page=index + 2), 'page_key': leaf_ids[index],
+                    'metadata': {'source_path': page['path']}}
+
         def crop_payload(index):
-            return {'source': page, 'page_key': 'issue-p002', 'region_key': crops[index],
+            return {**page_payload(index), 'region_key': crops[index],
                     'crop': {'root': 'research', 'path': 'crops.zip',
                              'member': f'views/{index}.png', 'member_sha256': members[index]}}
+
+        def region_payload(index):
+            return {**crop_payload(index), 'method': 'wf-figure', 'page_box_xyxy': [10, 20, 50, 60]}
 
         def core(unit, **roots):
             if unit == 'tfa':
@@ -323,7 +569,8 @@ class PostgresImportRecoveryTest(unittest.TestCase):
             else:
                 yield ProjectionRow(unit, 'catalogue.objects', _key(unit, 'catalogue.objects', 'issue'), {})
                 for index, key in enumerate(crops):
-                    yield ProjectionRow(unit, 'region', key, {**crop_payload(index), 'method': 'wf-figure'})
+                    yield ProjectionRow(unit, 'page', leaves[index], page_payload(index))
+                    yield ProjectionRow(unit, 'region', key, region_payload(index))
 
         def vectors(unit, **roots):
             common = {'method': 'dinov3', 'projection': BATCH_PROJECTION, 'compatibility': 'compatible'}
@@ -356,21 +603,82 @@ class PostgresImportRecoveryTest(unittest.TestCase):
         def dino(seed, reverse=False):
             return [key for key, _ in reproduction_search._dino(seed, reverse, alias=self.alias)[1]]
 
+        def update(key, payload):
+            # Keep the embedding, digest and import stamp unchanged. A current
+            # target restriction must still apply to every image search.
+            with self.conn.cursor() as cur:
+                cur.execute("UPDATE workbench.record SET payload=%s::jsonb WHERE record_key=%s",
+                            [json.dumps(payload), key])
+                self.assertEqual(cur.rowcount, 1)
+
+        def bound():
+            with patch.object(reproduction_search, 'connections', {'workbench': self.conn}):
+                return reproduction_search._bound_views(crops)
+
+        def visible():
+            hit, = comparison()
+            self.assertEqual(hit['key'], crops[0])
+            self.assertEqual(hit['page']['key'], leaves[0])
+            self.assertEqual(general(photo), crop_embeddings[:1])
+            self.assertEqual(dino(photo), crops)
+            self.assertEqual(dino(crops[0], reverse=True), [photo])
+            self.assertIsNotNone(bound()[crops[0]])
+            self.assertEqual(workbench_records.get_crop(crops[0], alias=self.alias)['page']['key'], leaves[0])
+            self.assertEqual([r['key'] for r in workbench_records.page_crops(leaves[0], alias=self.alias)],
+                             crops[:1])
+
+        def denied():
+            self.assertEqual([r['key'] for r in comparison()], crops[1:])
+            self.assertEqual(general(photo), crop_embeddings[1:])
+            self.assertEqual(dino(photo), crops[1:])
+            self.assertEqual(dino(crops[0], reverse=True), [])
+            self.assertIsNone(bound()[crops[0]])
+            self.assertIsNotNone(bound()[crops[1]])
+            self.assertIsNone(archive_neighbors.get_vector(crop_embeddings[0], alias=self.alias))
+            self.assertIsNone(workbench_records.get_crop(crops[0], alias=self.alias))
+            self.assertEqual(workbench_records.page_crops(leaves[0], alias=self.alias), [])
+
         both = ['tfa', 'wf-sender']
         with transaction.atomic(using=self.alias), override_settings(
                 WORKBENCH_VISUAL_SPACE=BATCH_SPACE, WORKBENCH_VISUAL_LIMIT=1):
             load(both, core)
             load(both, vectors, embedding_projection=BATCH_PROJECTION)
             first, = comparison()
-            self.assertEqual(first['key'], crops[0])
-            self.assertEqual(general(photo), crop_embeddings[:1])
-            self.assertEqual(dino(photo), crops)
-            self.assertEqual(dino(crops[0], reverse=True), [photo])
+            visible()
+
+            region = region_payload(0)
+            update(crops[0], dict(region, representation_access_restriction='closed'))
+            denied()
+            update(crops[0], dict(region, crop=dict(region['crop'], access_restriction='closed')))
+            denied()
+            update(crops[0], region)
+
+            leaf = page_payload(0)
+            update(leaves[0], dict(leaf, metadata=dict(leaf['metadata'], access_restriction='restricted')))
+            denied()
+            update(leaves[0], dict(leaf, source=dict(leaf['source'], representation_access_restriction='closed')))
+            denied()
+            update(leaves[0], dict(leaf, source=dict(leaf['source'], path='units/wf-sender/masters/copy.pdf')))
+            denied()
+            update(leaves[0], dict(leaf, access_restriction='publication blocked'))
+            visible()
+            for field, value in [('sha256', '9' * 64), ('page', 3), ('root', 'research')]:
+                update(leaves[0], dict(leaf, source=dict(leaf['source'], **{field: value})))
+                denied()
+            update(leaves[0], dict(leaf, source=dict(leaf['source'], access_restriction='publication blocked')))
+            visible()
+            update(leaves[0], leaf)
+            update(crops[0], dict(region, source=dict(region['source'], access_restriction='publication blocked')))
+            visible()
+            update(crops[0], dict(region, source=dict(region['source'], access_restriction='closed')))
+            denied()
+            update(crops[0], region)
+            visible()
 
             photo_metadata['accession_hold_reason'] = 'duplicate'
             load(['tfa'], core)
             self.assertFalse(comparison())
-            self.assertFalse(general(crops[0]))
+            self.assertEqual(general(crops[0]), crop_embeddings[1:])  # The second crop remains visible.
             self.assertFalse(dino(photo))
             del photo_metadata['accession_hold_reason']
             load(['tfa'], core)
@@ -391,7 +699,7 @@ class PostgresImportRecoveryTest(unittest.TestCase):
             load(['tfa'], core)
             self.assertEqual(comparison(), [])
             self.assertEqual(general(photo), [])
-            self.assertEqual(general(crops[0]), [])
+            self.assertEqual(general(crops[0]), crop_embeddings[1:])
             self.assertEqual(dino(photo), [])
             self.assertEqual(dino(crops[0], reverse=True), [])
             load(['tfa'], vectors, embedding_projection=BATCH_PROJECTION)
@@ -405,6 +713,55 @@ class PostgresImportRecoveryTest(unittest.TestCase):
             self.assertEqual([r['key'] for r in comparison()], crops[:1])
             self.assertEqual(general(photo_embedding), crop_embeddings[:1])
             self.assertEqual(dino(crops[0], reverse=True), [photo])
+            transaction.set_rollback(True, using=self.alias)
+
+    def test_photo_comparison_fills_the_list_past_restricted_and_repeated_crops(self):
+        """Restricted crops and duplicate receipts must not shorten the eligible list."""
+        from django.db import transaction
+        from django.test import override_settings
+        from archive_research.workbench_inputs import ProjectionRow, _key
+        from archive_research.web.ingest.postgres_projection import refresh
+        from archive_research.web.search.workbench_records import visual_neighbors
+
+        space, blocked, total = 'dinov3:test', 90, 186  # 96 eligible regions with interleaved receipts.
+        regions = [_key('wf-sender', 'region', 'wf-figure', f'crop-{n:03}') for n in range(total)]
+
+        def read(unit, **roots):
+            yield ProjectionRow(unit, 'catalogue.objects', 'photo', {
+                'metadata': {'master_relative_path': 'masters/photo.tif', 'master_sha256': 'a' * 64}})
+            common = {'method': 'dinov3', 'compatibility': 'compatible'}
+            if unit == 'tfa':
+                yield ProjectionRow(unit, 'embedding', 'view', {
+                    **common, 'object_key': 'photo', 'image_role': 'photo',
+                    'source': {'root': 'holdings', 'path': 'units/tfa/masters/photo.tif', 'sha256': 'a' * 64}},
+                    '', [1., 0.], space)
+                return
+            for n, region in enumerate(regions):
+                evidence = {'source': {'root': 'holdings', 'path': 'units/wf-sender/masters/issue.pdf',
+                                       'sha256': 'b' * 64, 'page': n + 1},
+                            'page_key': f'p{n:03}', 'crop': {'member_sha256': 'c' * 64}}
+                page = {'source': evidence['source'], 'page_key': evidence['page_key']}
+                if n < blocked:
+                    page['access_restriction'] = 'closed'
+                yield ProjectionRow(unit, 'page', _key(unit, 'page', page['page_key']), page)
+                yield ProjectionRow(unit, 'region', region, {**evidence, 'method': 'wf-figure'})
+                # Two receipts of one view. The closer one decides the rank.
+                for name, offset in (('near', 0), ('far', .5)):
+                    yield ProjectionRow(unit, 'embedding', f'{name}-{n:03}', {
+                        **evidence, **common, 'region_key': region, 'image_role': 'newspaper-crop'},
+                        '', [1., (n + offset) / 100], space)
+
+        with transaction.atomic(using=self.alias):
+            refresh(['tfa', 'wf-sender'], Path('/fixture'), Path('/fixture'), alias=self.alias, reader=read)
+            for limit, expected in ((1, regions[90:91]), (4, regions[90:94]), (20, regions[90:110]), (85, regions[90:175]), (100, regions[90:])):
+                with self.subTest(limit=limit), override_settings(WORKBENCH_VISUAL_SPACE=space,
+                                                                  WORKBENCH_VISUAL_LIMIT=limit):
+                    hits = visual_neighbors('photo', alias=self.alias)
+                    self.assertEqual([h['key'] for h in hits], expected)
+                    self.assertEqual([h['page']['payload']['page_key'] for h in hits],
+                                     [h['payload']['page_key'] for h in hits])
+                    for n, hit in enumerate(hits, start=blocked):
+                        self.assertAlmostEqual(hit['distance'], 1 - 1 / (1 + (n / 100) ** 2) ** .5, places=5)
             transaction.set_rollback(True, using=self.alias)
 
     def test_import_cannot_enter_between_final_photo_lookup_and_save(self):

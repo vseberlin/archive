@@ -199,7 +199,11 @@ class Corpus:
                 if resolved and resolved.get('correction') and not exclude(raw):
                     yield raw
 
-    def search(self, query, *, limit, exclude, forms=None):
+    def question_candidates(self, query, *, limit, exclude):
+        """Question screening never reads TRAFO word coordinates."""
+        return self.search(query, limit=limit, exclude=exclude, _question=True)
+
+    def search(self, query, *, limit, exclude, forms=None, _question=False):
         """Apply one eligibility budget to corrected-only and indexed candidates."""
         self.passages.clear()
         literal, additional = self._correction_keys(query, forms)
@@ -216,6 +220,8 @@ class Corpus:
 
         scope = (self.unit,) if self.unit else ()
         options = {'prepare': self.prepare} if self.store else {}
+        if _question and ' OR ' in query:
+            options['defer_readings'] = True
         hits.extend(archive_search.text_hits(query, *scope, limit=limit - len(hits), exclude=skipped, **options))
         if additional and len(hits) < limit:
             hits.extend(islice(self._corrections(additional, exclude), limit - len(hits)))

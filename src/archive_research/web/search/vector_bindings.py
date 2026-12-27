@@ -42,7 +42,7 @@ def vector_target_join(record='record'):
                     WHEN {payload}->>'method' = 'dinov3' THEN {source} IN ({master}, {access})
                     ELSE {source} = {master}
                 END
-                WHEN 'region' THEN {current}->>'method' = 'wf-figure'
+                WHEN 'region' THEN {historical.wf_region_sql('current_target')}
                     AND {member} = {current_member} AND {source} = {page_source}
                     AND ({payload}#>>'{{source,page}}') IS NOT DISTINCT FROM
                         ({current}#>>'{{source,page}}')

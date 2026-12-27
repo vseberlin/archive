@@ -229,10 +229,10 @@ def _terms(term, prefix=False):
     return sql, [value for clause in clauses for value in clause]
 
 
-def _ranked_text_rows(term, unit, resources, *, prefix=False, passages_only=False):
+def _ranked_text_rows(term, unit, resources, *, prefix=False, passages_only=False, defer_readings=False):
     terms, params = _terms(term, prefix)
     kinds = "kind='passage' AND " if passages_only else ''
-    score = "ts_rank_cd(to_tsvector('german',search_text),q,32)"
+    score = "ts_rank_cd(search_vector,q,32)"
     group = ''
     if len(params) > 2:
         score = f'max({score})'
@@ -241,36 +241,60 @@ def _ranked_text_rows(term, unit, resources, *, prefix=False, passages_only=Fals
     # page before filtering to a small photo collection. Bound the text first
     # for these scoped phrase searches. Keep the shared index for broad searches.
     scoped = unit in UNITS and UNITS[unit].lookups == ('photo',) and ('-' in term or ' ' in term)
-    records = ("(SELECT unit, kind, record_key, search_text, payload FROM workbench.record "
+    records = (f"(SELECT unit,kind,record_key,search_text,search_vector,payload,{historical.TEXT_FLAG} "
+               "FROM workbench.record "
                "WHERE unit=%s AND search_text<>'' OFFSET 0) AS scoped" if scoped else 'workbench.record')
     if scoped:
         params.append(unit)
-    return search._rows('workbench', f"""
-        WITH term AS ({terms}), ranked AS (
+    # Keep the outer order on the ranked keys. The bounded primary-key join
+    # preserves their order, so the cursor can fetch payloads as it advances.
+    scan = f"""
+        WITH term AS ({terms})
             SELECT unit, kind, record_key, {_TEXT_ID} AS identity, {score} AS score
             FROM (
-                SELECT unit,kind,record_key,search_text,payload || '{{}}'::jsonb AS payload,q
+                SELECT unit,kind,record_key,search_vector,payload,q
                 FROM {records}, term
                 WHERE {kinds}(%s='' OR unit=%s) AND search_text <> '' AND querytree(q) <> 'T'
-                  AND to_tsvector('german',search_text) @@ q
+                  AND search_vector @@ q AND {historical.TEXT_FLAG}
                   AND (pattern = '' OR search_text ~* pattern)
                 OFFSET 0
             ) candidates
-            WHERE {historical.TEXT_SQL}
+            WHERE {historical.TEXT_LINKS}
             {group}
-        ), distinct_hits AS (
+    """
+    # Eligibility, source bindings and ranking still see the complete record.
+    # TRAFO's "value" contains dense word geometry. Question screening uses
+    # search_text and the remaining source fields. Fetch geometry for winners
+    # in the same snapshot, before handing anything to the caller.
+    payload = 'r.payload::text'
+    if defer_readings:
+        # documents() resolves the composite identity from the key. Older
+        # noncanonical keys must keep the original payload during screening.
+        condition = """r.unit='trafo' AND r.kind IN ('extract.ocr','extract.native_text')
+                       AND starts_with(r.record_key, r.unit || ':' || r.kind || ':')
+                       AND current_setting('transaction_isolation') IN ('repeatable read','serializable')"""
+        payload = f"""(CASE WHEN {condition} THEN r.payload - 'value' ELSE r.payload END)::text AS payload,
+                      ({condition}) AS deferred_geometry"""
+    order = f"""distinct_hits AS (
             SELECT DISTINCT ON (unit,identity) unit,kind,record_key,score
             FROM ranked ORDER BY unit,identity,score DESC,record_key
         ), chosen AS (
             SELECT *, row_number() OVER (PARTITION BY unit ORDER BY score DESC,record_key) AS n
             FROM distinct_hits
         )
-        SELECT r.unit, r.kind, r.record_key AS key, r.search_text AS text, r.payload::text, r.content_sha256 AS revision_hash
+        SELECT r.unit, r.kind, r.record_key AS key, r.search_text AS text, {payload}, r.content_sha256 AS revision_hash
         FROM (SELECT * FROM chosen ORDER BY n, score DESC, unit, record_key) AS hit
         CROSS JOIN LATERAL (
           SELECT * FROM workbench.record WHERE (unit,kind,record_key)=(hit.unit,hit.kind,hit.record_key) LIMIT 1
-        ) AS r ORDER BY hit.n, hit.score DESC, r.unit, r.record_key
-    """, params + [unit, unit], resources=resources)
+        ) AS r ORDER BY hit.n, hit.score DESC, hit.unit, hit.record_key
+    """
+    parameters = params + [unit, unit]
+    # One websearch disjunction can match many thousands of pages. Fetch
+    # scores incrementally, before deduplication forces a blocking sort.
+    # Multi-pattern codes need the existing per-record MAX first.
+    if not group and not prefix and re.search(r'(?i)\bOR\b', term):
+        return search._rows('workbench', order, parameters, resources=resources, score_scan=scan)
+    return search._rows('workbench', f'WITH ranked AS ({scan}), ' + order, parameters, resources=resources)
 
 
 def _prefix_rows(query, unit, resources, *, passages_only=False):
@@ -412,13 +436,13 @@ def _batch_excerpts(rows, size, prepare):
 
 
 def text_hits(query, unit='', limit=40, *, word_part=False, passages_only=False, exclude=None,
-              prepare=None):
+              prepare=None, defer_readings=False):
     """Rank across units. Only distinct, usable evidence counts toward the limit."""
     with ExitStack() as resources:
-        return _text_hits(query, unit, limit, word_part, passages_only, exclude, prepare, resources)
+        return _text_hits(query, unit, limit, word_part, passages_only, exclude, prepare, resources, defer_readings)
 
 
-def _text_hits(query, unit, limit, word_part, passages_only, exclude, prepare, resources):
+def _text_hits(query, unit, limit, word_part, passages_only, exclude, prepare, resources, defer_readings=False):
     if limit <= 0 or not query.strip():
         return []
     if passages_only and (unit != 'wf-sender' or word_part):
@@ -436,7 +460,8 @@ def _text_hits(query, unit, limit, word_part, passages_only, exclude, prepare, r
             return []
         rows = _word_part_rows(query, unit, resources)
     else:
-        rows = _ranked_text_rows(term, unit, resources, passages_only=passages_only)
+        options = {'defer_readings': True} if defer_readings and ' OR ' in term else {}
+        rows = _ranked_text_rows(term, unit, resources, passages_only=passages_only, **options)
     if not passages_only and (identifier or pattern):
         exact = search._rows('workbench', f"""
             WITH entries AS (
@@ -490,11 +515,20 @@ def _text_hits(query, unit, limit, word_part, passages_only, exclude, prepare, r
         if row['kind'] in ('extract.catalogue_paths', 'extract.catalogue_record'):
             identity = (row['unit'], _finding_identity(row))
         if identity not in seen:
-            hits.append(describe(row, query))
+            hits.append(row)
             seen.add(identity)
             if len(hits) == limit:
                 break
-    return hits
+    pending = [row for row in hits if row.pop('deferred_geometry', False)]
+    if pending:
+        full = documents([row['key'] for row in pending])
+        for row in pending:
+            fresh = full.get(row['key'])
+            if not fresh or any(fresh[field] != row[field]
+                                for field in ('unit', 'kind', 'key', 'revision_hash', 'text')):
+                raise ValueError('Missing or changed reading during search')
+            row['payload'] = fresh['payload']
+    return [describe(row, query) for row in hits]
 
 
 def source_of(row):

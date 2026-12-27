@@ -66,19 +66,12 @@ def validate(root, arm):
 def install_projection(db, restore, listing, *, vector):
     """Only invoked after the recovery guard verifies its new, empty PG17 target."""
     if vector:
-        lines = listing.read_text().splitlines()
-        indexes = [line for line in lines if ' INDEX workbench record_german_text ' in line]
-        check(len(indexes) == 1, 'Expected exactly one expression index')
-        listing.write_text(''.join(line + '\n' for line in lines if line not in indexes))
-    restore('--section=pre-data')
-    if vector:
-        db.execute("""ALTER TABLE workbench.record ADD COLUMN search_vector tsvector
-                      GENERATED ALWAYS AS (to_tsvector('german'::regconfig, search_text)) STORED""")
-    restore('--section=data')
-    restore('--section=post-data')
-    if vector:
-        db.execute("""CREATE INDEX record_german_text ON workbench.record
-                      USING gin (search_vector) WHERE search_text <> ''""")
+        from workbench_offline import restore_search_projection
+        restore_search_projection(db, restore, listing)
+    else:
+        restore('--section=pre-data')
+        restore('--section=data')
+        restore('--section=post-data')
     index, valid = db.execute("""SELECT pg_get_indexdef(indexrelid), indisvalid FROM pg_index
                                  WHERE indexrelid='workbench.record_german_text'::regclass
                                  AND indrelid='workbench.record'::regclass""").fetchone()

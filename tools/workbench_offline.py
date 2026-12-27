@@ -64,6 +64,27 @@ def _restore_list(recovery, root, path):
     return use_list, sorted(omitted)
 
 
+def restore_search_projection(db, restore, listing):
+    """Build the current search columns before loading a verified disposable dump."""
+    from archive_research.web.ingest.postgres_projection import SEARCH_COLUMNS, require_search_projection
+
+    lines = listing.read_text().splitlines()
+    indexes = [line for line in lines if ' INDEX workbench record_german_text ' in line]
+    _check(len(indexes) == 1, 'Expected one German search index in the dump')
+    listing.write_text(''.join(line + '\n' for line in lines if line not in indexes))
+    restore('--section=pre-data')
+    # A dump from the current release already defines these stored columns.
+    # Older dumps list only input columns in their COPY command.
+    with db.cursor() as cur:
+        for column in SEARCH_COLUMNS:
+            cur.execute("ALTER TABLE workbench.record ADD COLUMN IF NOT EXISTS " + column)
+        require_search_projection(cur)
+    restore('--section=data')
+    restore('--section=post-data')
+    db.execute("""CREATE INDEX record_german_text ON workbench.record
+                  USING gin (search_vector) WHERE search_text <> ''""")
+
+
 def _restore(recovery, root, path, *, load=None):
     name = recovery['RESTORE']
     with psycopg.connect(**recovery['target'](root, name), autocommit=True) as db:
@@ -80,7 +101,7 @@ def _restore(recovery, root, path, *, load=None):
                             '--no-acl', '--use-list', use_list, *options, path], check=True, timeout=3600)
 
         if load is None:
-            restore()
+            restore_search_projection(db, restore, use_list)
         else:
             # Offline experiments may load the same checked dump section by
             # section. This connection exists only inside isolated().
@@ -103,7 +124,7 @@ def read_snapshot():
         for alias in ALIASES:
             stack.enter_context(transaction.atomic(using=alias))
             with connections[alias].cursor() as cur:
-                cur.execute('SET TRANSACTION READ ONLY')
+                cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
                 cur.execute('SHOW transaction_read_only')
                 _check(cur.fetchone()[0] == 'on', 'Offline alias is writable')
         yield

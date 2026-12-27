@@ -1,4 +1,5 @@
 """Read source records, page geometry and linked WF crops from PostgreSQL."""
+from contextlib import ExitStack
 import json
 from math import isfinite
 from uuid import uuid4
@@ -23,14 +24,9 @@ def _decode(cursor):
         yield record
 
 
-def _stream_rows(alias, sql, parameters, resources):
-    """One lazy PostgreSQL ranking. The caller owns all interleaved cursors."""
-    connection = connections[alias]
-    if not connection.in_atomic_block:
-        resources.enter_context(transaction.atomic(using=alias))
+def _cursor(connection, resources, prefix, sql, parameters):
     cursor = resources.enter_context(connection.cursor())
-    # Only the generated identifier enters SQL. Values are bound as usual.
-    name = ('rank_' if 'ts_rank_cd' in sql else 'results_') + uuid4().hex
+    name = prefix + uuid4().hex
     cursor.execute(f'DECLARE {name} NO SCROLL CURSOR FOR {sql}', parameters)
 
     def close():
@@ -41,6 +37,60 @@ def _stream_rows(alias, sql, parameters, resources):
             cursor.execute(f'CLOSE {name}')
 
     resources.callback(close)
+    return cursor, name
+
+
+def _score_batches(connection, sql, parameters):
+    """Run the unsorted index scan once, before the blocking global sort.
+
+    Pass only eligible keys, identities and scores between the two cursors.
+    The second statement must see exactly the snapshot that supplied the keys.
+    Leave other isolation levels and oversized transfers on the original SQL.
+    """
+    with ExitStack() as stack:
+        cur = stack.enter_context(connection.cursor())
+        # Older float output settings can collapse distinct real scores on
+        # the wire before the final tie-break. Require round-trip output.
+        cur.execute("SELECT current_setting('transaction_isolation'), current_setting('extra_float_digits')::int")
+        isolation, digits = cur.fetchone()
+        if isolation not in ('repeatable read', 'serializable') or digits < 1:
+            return None
+        cursor, name = _cursor(connection, stack, 'scores_', sql, parameters)
+        blocks = []
+        size = 0
+        while True:
+            cursor.execute(f'FETCH FORWARD 512 FROM {name}')
+            rows = cursor.fetchall()
+            if not rows:
+                break
+            block = json.dumps([dict(zip(('unit', 'kind', 'record_key', 'identity', 'score'), row,
+                                         strict=True)) for row in rows],
+                               ensure_ascii=False, allow_nan=False, separators=(',', ':'))[1:-1]
+            size += len(block.encode('utf-8')) + 1
+            if size > 32 * 1024 * 1024:
+                return None
+            blocks.append(block)
+            if len(rows) < 512:
+                break
+        return '[' + ','.join(blocks) + ']'
+
+
+def _stream_rows(alias, sql, parameters, resources, score_scan=None):
+    """Keep global deduplication, collation, ranking and payload lookup in PostgreSQL."""
+    connection = connections[alias]
+    if not connection.in_atomic_block:
+        resources.enter_context(transaction.atomic(using=alias))
+    if score_scan is not None:
+        scores = _score_batches(connection, score_scan, parameters)
+        if scores is not None:
+            if scores == '[]':
+                return
+            score_scan = """SELECT * FROM json_to_recordset(%s::json)
+                AS s(unit text, kind text, record_key text, identity text, score real)"""
+            parameters = [scores]
+        sql = f'WITH ranked AS ({score_scan}), ' + sql
+    prefix = 'rank_' if score_scan is not None or 'ts_rank_cd' in sql else 'results_'
+    cursor, name = _cursor(connection, resources, prefix, sql, parameters)
     while True:
         cursor.execute(f'FETCH FORWARD 80 FROM {name}')
         count = cursor.rowcount
@@ -49,9 +99,11 @@ def _stream_rows(alias, sql, parameters, resources):
             return
 
 
-def _rows(alias, sql, parameters, *, resources=None):
+def _rows(alias, sql, parameters, *, resources=None, score_scan=None):
     if resources is not None:
-        return _stream_rows(alias, sql, parameters, resources)
+        return _stream_rows(alias, sql, parameters, resources, score_scan)
+    if score_scan is not None:
+        raise ValueError('Scored cursors require an owning context')
     with connections[alias].cursor() as cursor:
         cursor.execute(sql, parameters)
         return list(_decode(cursor))
@@ -122,8 +174,7 @@ def visual_neighbors(photo_key, *, alias='workbench'):
             {vector_target_join('candidate')}
             WHERE candidate.unit = 'wf-sender' AND candidate.kind = 'embedding'
               AND candidate.embedding IS NOT NULL
-              AND candidate.payload->>'image_role' = 'newspaper-crop'
-              AND candidate.payload->>'compatibility' = 'compatible' AND {vector_is_current('candidate')}
+              AND candidate.{historical.CROP_FLAG} AND target_revision IS NOT NULL
         ), nearest AS (
             SELECT region_key, vector_space, method, photo_revision, crop_revision, min(distance) AS distance
             FROM ranked WHERE distance IS NOT NULL
@@ -131,31 +182,31 @@ def visual_neighbors(photo_key, *, alias='workbench'):
             ORDER BY distance, region_key LIMIT %s
         )
         SELECT region.record_key AS key, region.payload::text,
+               page.record_key AS page_record_key, page.payload::text AS page_payload,
+               page.content_sha256 AS page_digest,
                nearest.distance, nearest.vector_space, nearest.method,
                nearest.photo_revision, nearest.crop_revision, nearest.crop_revision AS digest
         FROM nearest JOIN workbench.record region ON region.record_key = nearest.region_key
+        JOIN workbench.record page ON {historical.wf_parent_sql('region', 'page')}
         WHERE region.unit = 'wf-sender' AND region.kind = 'region'
           AND region.payload->>'method' = 'wf-figure'
         ORDER BY nearest.distance, region.record_key
     """, [settings.WORKBENCH_VISUAL_SPACE, photo_key, settings.WORKBENCH_VISUAL_LIMIT])
-    if hits:
-        page_keys = {_key('wf-sender', 'page', hit['payload']['page_key']) for hit in hits}
-        pages = {row['key']: row for row in _rows(alias, """
-            SELECT record_key AS key, payload::text, content_sha256 AS digest FROM workbench.record
-            WHERE unit = 'wf-sender' AND kind = 'page' AND record_key = ANY(%s)
-        """, [sorted(page_keys)])}
-        for hit in hits:
-            hit['page'] = pages.get(_key('wf-sender', 'page', hit['payload']['page_key']))
+    for hit in hits:
+        hit['page'] = dict(key=hit.pop('page_record_key'), payload=json.loads(hit.pop('page_payload')),
+                           digest=hit.pop('page_digest'))
     return hits
 
 
 def _wf_record(kind, key, alias):
     if not key:
         return None
+    eligibility = {'page': historical.wf_page_sql, 'region': historical.wf_region_sql}.get(
+        kind, historical.visual_sql)
     matches = _rows(alias, f"""
         SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
         FROM workbench.record WHERE unit = 'wf-sender' AND kind = %s AND record_key = %s
-          AND {historical.visual_sql('record')}
+          AND {eligibility('record')}
     """, [kind, key])
     return next(iter(matches), None)
 
@@ -166,7 +217,7 @@ def _parent_page(payload, alias):
 
 
 def _same_source_page(payload, page):
-    if page and page['payload']['source'] == payload['source']:
+    if page and historical.wf_source_identity(page['payload']['source']) == historical.wf_source_identity(payload['source']):
         return page
     return None
 
@@ -217,7 +268,9 @@ def get_crop(region_key, *, alias='workbench'):
             SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
             FROM workbench.record WHERE unit = 'wf-sender' AND kind = 'passage'
               AND record_key = ANY(%s) AND payload->>'method' = 'caption' AND {historical.TEXT_SQL}
-        """, [keys]) if record['payload']['source'] == payload['source']}
+        """, [keys]) if record['payload'].get('page_key') == payload['page_key']
+            and historical.wf_source_identity(record['payload']['source'])
+            == historical.wf_source_identity(payload['source'])}
     crop['captions'] = [captions[key] for key in keys if key in captions]
     return _with_page(crop, alias)
 
@@ -278,12 +331,16 @@ def page_crops(page_key, *, alias='workbench'):
     if not page:
         return []
     payload = page['payload']
-    return _rows(alias, """
+    return _rows(alias, f"""
         SELECT record_key AS key, payload::text
-        FROM workbench.record WHERE unit = 'wf-sender' AND kind = 'region'
-          AND payload->>'method' = 'wf-figure' AND payload->>'page_key' = %s
-          AND payload->'source' = %s::jsonb
+        FROM (
+            -- Select this page's crops before opening the page behind each one.
+            SELECT unit, record_key, payload FROM workbench.record
+            WHERE unit = 'wf-sender' AND kind = 'region'
+              AND payload->>'method' = 'wf-figure' AND payload->>'page_key' = %s
+              AND 'wf-sender:page:[' || to_json(payload->>'page_key')::text || ']' = %s OFFSET 0
+        ) AS record WHERE {historical.wf_region_sql('record')}
         ORDER BY (payload->'page_box_xyxy'->>1)::integer,
                  (payload->'page_box_xyxy'->>0)::integer, record_key
         LIMIT 30
-    """, [payload['page_key'], json.dumps(payload['source'])])
+    """, [payload['page_key'], page_key])

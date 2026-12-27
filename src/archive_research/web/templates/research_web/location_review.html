@@ -1,0 +1,176 @@
+{% extends 'research_web/base.html' %}
+{% block language %}de{% endblock %}
+{% block title %}Ortsvergleich{% endblock %}
+{% block extra_head %}
+<style>
+.controls,.pair {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}
+.controls select,.pair select,.pair input {margin:0;width:auto;padding:7px;max-width:100%}
+.pair input {flex:1;min-width:180px}
+#photos {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:8px}
+#photos button {background:#182122;padding:4px}
+#photos img {display:block;width:100%;height:34vh;object-fit:contain}
+dialog {background:#182122;max-width:96vw;padding:8px}
+dialog img {display:block;width:90vw;height:83vh;object-fit:contain}
+</style>
+{% endblock %}
+{% block content %}
+<a href="{% url 'archive_research' %}">Recherche</a>
+<h1>Ortsvergleich</h1>
+<p>Nur sichtbare Merkmale bewerten. Bilder zum Vergrößern anklicken. Bei mehreren Orten die Teilgruppen im Hinweis angeben.</p>
+<div class="controls">
+  <button id="prev" aria-label="Vorige Gruppe">←</button>
+  <select id="groups" aria-label="Gruppe"></select>
+  <button id="next" aria-label="Nächste Gruppe">→</button>
+  <button id="todo">Offene Gruppe</button>
+  <span id="count" role="status"></span>
+</div>
+<div id="photos"></div>
+<div class="controls">
+  <label for="batch">Alle offenen Paare dieser Gruppe</label>
+  <select id="batch"></select><button id="apply">Übernehmen</button>
+</div>
+<div id="pairs"></div>
+<div class="controls">
+  <button id="export">JSON exportieren</button>
+  <span id="status" role="status">Vor dem Schließen exportieren.</span>
+</div>
+<dialog><button id="close">Schließen ×</button><img alt="Vergrößerung"></dialog>
+{{ groups|json_script:"images" }}
+<script>
+(() => {
+  const byId = id => document.getElementById(id);
+  const images = JSON.parse(byId('images').textContent);
+  const groups = Object.keys(images);
+  const choices = ['Offen','Gleiches Gebäude','Gleicher Straßenabschnitt','Nur gleicher Komplex','Verschieden','Gleiche Aufnahme','Unklar'];
+  const changes = ['Wechsel ungeprüft','Blickwinkel geändert','Jahr geändert','Beides geändert','Kein Wechsel erkennbar'];
+  const storageKey = 'ortsvergleich:{{ request.user.pk|escapejs }}:{{ sheet_digest }}';
+  const rows = [];
+  for (const group of groups) {
+    const letters = Object.keys(images[group]);
+    letters.forEach((a, i) => {
+      for (const b of letters.slice(i+1)) {
+        rows.push({group, pair:a+b, decision:0, change:0, note:'', available:true});
+      }
+    });
+  }
+  let index = 0;
+  let writable = true;
+  try {
+    const draft = JSON.parse(localStorage.getItem(storageKey));
+    if (draft) {
+      if (draft.rows.length !== rows.length || !groups.includes(draft.group) ||
+          !rows.every(({group,pair}, i) => {
+            const row = draft.rows[i];
+            return row.group === group && row.pair === pair && typeof row.note === 'string'
+              && Object.hasOwn(choices,row.decision) && Number.isInteger(row.decision)
+              && Object.hasOwn(changes,row.change) && Number.isInteger(row.change);
+          })) throw new Error('Ungültiger Entwurf');
+      rows.forEach((row,i) => Object.assign(row,draft.rows[i]));
+      index = groups.indexOf(draft.group);
+      byId('status').textContent = 'Lokaler Entwurf geladen. Vor dem Schließen exportieren.';
+    }
+  } catch {
+    writable = false;
+    byId('status').textContent = 'Lokaler Entwurf nicht verfügbar. Vor dem Schließen exportieren.';
+  }
+
+  function save() {
+    if (!writable) return;
+    try {
+      localStorage.setItem(storageKey,JSON.stringify({group:groups[index],rows}));
+      byId('status').textContent = 'Entwurf in diesem Browser gespeichert. Für die Weitergabe exportieren.';
+    } catch {
+      byId('status').textContent = 'Speichern fehlgeschlagen. Vor dem Schließen exportieren.';
+    }
+  }
+
+  function update() {
+    byId('count').textContent = rows.filter(r => r.decision).length + ' / ' + rows.length + ' Paare bewertet';
+    byId('groups').replaceChildren();
+    for (const group of groups) {
+      const open = rows.filter(r => r.group === group && !r.decision).length;
+      byId('groups').add(new Option(group + ' · ' + open + ' offen',group));
+    }
+    byId('groups').selectedIndex = index;
+    byId('prev').disabled = index === 0;
+    byId('next').disabled = index === groups.length-1;
+    byId('todo').disabled = rows.every(r => r.decision);
+  }
+
+  function selector(row, field, options) {
+    const select = document.createElement('select');
+    select.setAttribute('aria-label',row.pair + (field === 'decision' ? ' Ort' : ' Wechsel'));
+    options.forEach(s => select.add(new Option(s)));
+    select.selectedIndex = row[field];
+    select.onchange = () => {
+      row[field] = select.selectedIndex;
+      update();
+      save();
+    };
+    return select;
+  }
+
+  function show(i) {
+    index = i;
+    update();
+    const group = groups[i];
+    byId('photos').replaceChildren();
+    byId('pairs').replaceChildren();
+    for (const [letter,src] of Object.entries(images[group])) {
+      const button = document.createElement('button');
+      const img = new Image();
+      img.src = 'data:image/jpeg;base64,' + src;
+      img.alt = 'Bild ' + letter;
+      button.append(letter,img);
+      button.onclick = () => {
+        document.querySelector('dialog img').src = img.src;
+        document.querySelector('dialog').showModal();
+      };
+      byId('photos').append(button);
+    }
+    for (const row of rows.filter(r => r.group === group)) {
+      const line = document.createElement('div');
+      line.className = 'pair';
+      const note = document.createElement('input');
+      note.placeholder = 'Merkmal, Ausnahme oder Teilgruppe';
+      note.setAttribute('aria-label',row.pair + ' Hinweis');
+      note.value = row.note;
+      note.oninput = () => {
+        row.note = note.value;
+        save();
+      };
+      line.append(row.pair,selector(row,'decision',choices),selector(row,'change',changes),note);
+      byId('pairs').append(line);
+    }
+  }
+
+  choices.forEach(s => byId('batch').add(new Option(s)));
+  byId('apply').onclick = () => {
+    for (const row of rows) {
+      if (row.group === groups[index] && !row.decision) row.decision = byId('batch').selectedIndex;
+    }
+    show(index);
+    save();
+  };
+  byId('prev').onclick = () => show(index-1);
+  byId('next').onclick = () => show(index+1);
+  byId('groups').onchange = e => show(e.target.selectedIndex);
+  byId('close').onclick = () => document.querySelector('dialog').close();
+  byId('todo').onclick = () => {
+    for (let n=1; n<=groups.length; n++) {
+      const i = (index+n)%groups.length;
+      if (rows.some(r => r.group === groups[i] && !r.decision)) return show(i);
+    }
+  };
+  byId('export').onclick = () => {
+    const link = document.createElement('a');
+    const data = {sheet_digest:'{{ sheet_digest }}',choices,changes,rows};
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+    link.download = 'ortsvergleich.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href),1000);
+  };
+  show(index);
+})();
+</script>
+{% endblock %}

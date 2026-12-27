@@ -19,7 +19,7 @@ def topic(query, *, seeds=(), id='question'):
 
 def fixture_search(routes):
     """Use the production exclude-before-limit contract on ranked fixtures."""
-    def search(query, *, limit, exclude, prepare=None):
+    def search(query, *, limit, exclude, prepare=None, defer_readings=False):
         return [r for r in routes.get(query, []) if not exclude(r)][:limit]
     return search
 

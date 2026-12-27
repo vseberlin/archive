@@ -210,6 +210,35 @@ class OfflineInputsTests(SimpleTestCase):
         self.assertGreater(trace['trace'][0]['examined'], 320)
         self.assertEqual(trace['additional'], [])
 
+    def test_staff_and_replay_share_retry_order_and_stop_at_ten_sources(self):
+        query = 'Versuch im Werkstattgebäude in Dresden'
+        self.enterContext(patch.object(question_search.wf_directory, 'snapshot', return_value=None))
+        first, second = question_search.fallbacks(query, *question_search.question_terms(query, {}))
+        rows = [row(str(i), query, page_key=str(i)) for i in range(12)]
+        for count in (0, 3, 10):
+            with self.subTest(first_batch=count):
+                calls = []
+                def lookup(expression, unit, **options):
+                    self.assertEqual(unit, 'wf-sender')
+                    calls.append(expression)
+                    return fixture_search({first: rows[:count], second: rows})(expression, **options)
+                self.search.side_effect = lookup
+                hits = question_search.related_hits(query + '?', 'wf-sender')
+                trace = question_search.retry_empty_page(query + '?', 'wf-sender')
+                expected = [first] if count == 10 else [first, second]
+                self.assertEqual(calls, expected * 2)
+                self.assertEqual([step['query'] for step in trace['trace']], expected)
+                self.assertEqual([e['key'] for e in trace['direct']], [str(i) for i in range(10)])
+                self.assertEqual([hit['key'] for hit in hits], [e['key'] for e in trace['direct']])
+                self.assertEqual(trace['budget']['hops'], 0)
+                self.assertEqual(trace['topic']['query'], query)
+
+    def test_retry_replay_skips_ineligible_queries_like_staff(self):
+        for query in ('Werk Berlin', 'Werk OR Gebäude', 'Werk -Berlin Montage'):
+            self.assertIsNone(question_search.retry_empty_page(query, ''))
+            self.assertEqual(question_search.related_hits(query, ''), [])
+        self.search.assert_not_called()
+
     def test_corrected_only_terms_can_be_separated_but_quoted_phrase_stays_whole(self):
         raw = row('line', 'Fehlstelle', method='caption')
         self.store.iter_transcriptions.side_effect = lambda term: (

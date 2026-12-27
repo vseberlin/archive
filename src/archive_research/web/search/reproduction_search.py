@@ -112,7 +112,7 @@ def _bound_views(keys):
             SELECT record_key, content_sha256, payload#>>'{{metadata,master_sha256}}',
                    payload#>>'{{crop,member_sha256}}', payload#>>'{{metadata,inventory}}',
                    payload#>>'{{metadata,title}}', payload->>'page_key', payload#>>'{{metadata,access_sha256}}',
-                   {historical.OBJECT_SQL} OR (unit='wf-sender' AND {historical.visual_sql('record')})
+                   {historical.OBJECT_SQL} OR (unit='wf-sender' AND {historical.wf_region_sql('record')})
             FROM workbench.record
             WHERE (unit,kind) IN (('tfa','catalogue.objects'),('wf-sender','region'))
               AND record_key=ANY(%s)

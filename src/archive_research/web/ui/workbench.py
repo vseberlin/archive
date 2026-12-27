@@ -1,5 +1,11 @@
 """One authenticated archive workspace for catalogue, comparison and research cases."""
 
+import json
+import os
+import re
+from hashlib import sha256
+from pathlib import Path
+
 from django.contrib import messages
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
@@ -24,6 +30,7 @@ def shell_context(request):
 
     enabled = 'workbench' in settings.DATABASES and settings.PROJECT.get('mode') == 'local_review'
     return {'workbench_enabled': enabled,
+            'location_enabled': enabled and bool(os.environ.get('ARCHIVE_LOCATION_REVIEW')),
             'reviewed_enabled': enabled and bool(settings.PROJECT.get('reviewed_discovery')),
             'active_study': STUDY if enabled else {},
             'reproduction_enabled': enabled and bool(settings.PROJECT.get('reproduction_panel')),
@@ -59,6 +66,7 @@ def workbench_routes(case_list):
         path('', start, name='index'),
         path('start/', start, name='workbench_home'),
         path('recherche/', research, name='archive_research'),
+        path('recherche/ortsvergleich/', location_review, name='location_review'),
         path('recherche/suchhinweise/', reviewed, name='reviewed_discovery'),
         path(f"recherche/{STUDY['slug']}/", study, name='study'),
         path('recherche/foto/', study, {'photo_only': True}, name='photo_study'),
@@ -81,6 +89,34 @@ def workbench_routes(case_list):
     if len({str(route.pattern) for route in routes}) != len(routes):
         raise ValueError('Study route conflicts with an existing view')
     return routes
+
+
+@login_required
+@require_GET
+def location_review(request):
+    operator(request)
+    if not shell_context(request)['location_enabled']:
+        raise Http404()
+    try:
+        path = Path(os.environ['ARCHIVE_LOCATION_REVIEW'])
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            raise Http404()
+        raw = path.read_bytes()
+        groups = json.loads(raw)
+        if not isinstance(groups, dict) or not groups:
+            raise Http404()
+        for group, images in groups.items():
+            if not re.fullmatch(r'G[0-9]+', group) or not isinstance(images, dict) or len(images) < 2:
+                raise Http404()
+            for letter, image in images.items():
+                if not re.fullmatch('[A-Z]', letter) or not isinstance(image, str) or not re.fullmatch(
+                        r'/9j/[A-Za-z0-9+/]+=*', image):
+                    raise Http404()
+    except (OSError, ValueError) as error:
+        raise Http404() from error
+    return render(request, 'research_web/location_review.html', {
+        'groups': groups, 'sheet_digest': sha256(raw).hexdigest(),
+    })
 
 
 def archive_query(request):

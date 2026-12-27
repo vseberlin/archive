@@ -9,6 +9,7 @@ from archive_research.workbench_inputs import InputIntegrityError, _key
 from ..history import caption_review
 from ..research import wf_directory
 from ..links import _url
+from . import historical
 from .workbench_records import _rows
 
 
@@ -54,9 +55,14 @@ def _lookup(keys):
         groups[unit, kind].append(key)
     records = {}
     for (unit, kind), group in groups.items():
-        records.update((row['key'], row) for row in _rows('workbench', """
+        access = {('wf-sender', 'region'): historical.wf_region_sql,
+                  ('wf-sender', 'page'): historical.wf_page_sql}.get((unit, kind))
+        eligible = 'AND ' + access('record') if access else ''
+        if (unit, kind) == ('wf-sender', 'passage'):
+            eligible = 'AND ' + historical.TEXT_SQL
+        records.update((row['key'], row) for row in _rows('workbench', f"""
             SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
-            FROM workbench.record WHERE unit=%s AND kind=%s AND record_key=ANY(%s)
+            FROM workbench.record WHERE unit=%s AND kind=%s AND record_key=ANY(%s) {eligible}
         """, [unit, kind, group]))
     return records
 
@@ -129,7 +135,8 @@ def corroborate(seed, rows):
         page = crop.get('page') or pages.get(_key('wf-sender', 'page', p.get('page_key')))
         lines = [captions[k] for k in _caption_keys(crop) if k in captions
                  and captions[k]['payload'].get('method') == 'caption'
-                 and captions[k]['payload'].get('source') == p.get('source')
+                 and historical.wf_source_identity(captions[k]['payload']['source'])
+                 == historical.wf_source_identity(p['source'])
                  and captions[k]['payload'].get('page_key') == p['page_key']]
         targets[crop['key']] = dict(crop, page=page, captions=lines)
     root = targets.get(seed_ref)
