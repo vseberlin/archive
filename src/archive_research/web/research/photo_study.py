@@ -18,7 +18,7 @@ from . import (
     photo_leads,
     photo_ranking,
 )
-from ..search import reproduction_search
+from ..search import historical, reproduction_search
 from ..links import _media_url, _url
 from ..history.workbench_reviews import ReviewConflict
 
@@ -48,6 +48,11 @@ def _document(key, store=None):
             title += ' · ' + str(source['row'])
     item = dict(id=key, title=label(unit)+' · '+title, caption=hit['label'], kind='Text',
                 revision=row['revision_hash'], text=row['text'][:30000], href=hit.get('reading') or hit['url'])
+    if historical.staff_only(row):
+        # Keep a manual link to the current staff citation. The study must not
+        # turn supplied excerpts into machine suggestions or a saved text copy.
+        item.update(staff_only=True, markable=False, text=row['payload']['metadata']['title'])
+        return item
     if unit == 'trafo':
         item['issue_source'] = PurePosixPath(hit.get('path') or '').stem
     if kind == 'extract.ocr_excerpt':
@@ -231,7 +236,8 @@ def _shorter_queries(query):
 def comparison_context(original, sources, state, query, case=None):
     def current(k):
         source = sources.get(k)
-        return source and not source.get('stale') and not findings.ignored(state,k,source['revision'])
+        return (source and not source.get('stale') and not source.get('staff_only')
+                and not findings.ignored(state,k,source['revision']))
 
     peers = [original]
     for k,link in state.get('links',{}).items():
@@ -428,7 +434,8 @@ def discovery(case, method, query, unit='', offset=0, *, state=None):
                 item = resolve(target)
             kind = row['kind'] if target==row['key'] else 'passage'
             item.update(unit=row['unit'],reason=label(row['unit'])+' · '+archive_search.LABELS.get(kind,item['caption']))
-            _highlight(item,term,row['text'] if target==row['key'] and not item.get('correction') else item['text'])
+            if not item.get('staff_only'):
+                _highlight(item,term,row['text'] if target==row['key'] and not item.get('correction') else item['text'])
             hits.append(item)
         hits = _visible(hits,state)
         if hits and original.get('kind') == 'Foto':

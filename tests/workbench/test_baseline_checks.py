@@ -65,12 +65,16 @@ class OfflineInputsTests(SimpleTestCase):
         derived = row('derived', 'Empfänger', kind='extract.regional_comparison', source=dict(path='data'))
         crop_key = 'wf-sender:region:dismissed'
         crop = row(crop_key, '', crop=dict(member_sha256='f'*64))
-        self.enterContext(patch.object(evidence_search.workbench_records, 'get_crop', return_value=crop))
+        get_crop = self.enterContext(patch.object(evidence_search.workbench_records, 'get_crop', return_value=crop))
         crop_copy = row('other-crop', 'Empfänger', crop=dict(member_sha256='f'*64))
         corpus = evidence_search.Corpus(self.store, dismissed={seed: {'original': 'r1', crop_key: 'r1'}})
         self.search.side_effect = fixture_search({'Empfänger': [derived, duplicate, original, copy, crop_copy, other]})
         result = question_search.research(topic('Empfänger', seeds=[seed]), corpus, {})
         self.assertEqual([r['key'] for r in result['direct']], ['other'])
+        get_crop.return_value = None
+        question_search.research(topic('Empfänger', seeds=[seed]), corpus, {}, replay=result)
+        get_crop.return_value = crop
+        question_search.research(topic('Empfänger', seeds=[seed]), corpus, {}, replay=result)
         self.assertTrue(question_search.research(topic('Empfänger'), corpus, {})['direct'])
 
     def test_alternate_index_terms_search_verified_corrections_literally(self):
@@ -209,6 +213,91 @@ class OfflineInputsTests(SimpleTestCase):
         self.assertEqual(len(timings), len(trace['trace']))
         self.assertGreater(trace['trace'][0]['examined'], 320)
         self.assertEqual(trace['additional'], [])
+
+    def test_full_staff_handler_matches_independent_measured_replay(self):
+        from types import SimpleNamespace
+        from django.test import RequestFactory
+        from django.db import DatabaseError
+        from django.http import Http404
+        from django.core.exceptions import PermissionDenied
+        from archive_research.web.ui import archive_view
+
+        query = 'Empfänger'
+        seed = 'tfa:catalogue.objects:seed'
+        question = dict(id='Q11', query=query, kind='photo', seeds=[seed])
+        routes = {query: [row('a', 'Empfänger SRS 461 in der Erprobung.', page_key='A')],
+                  '"Empfänger" "SRS 461"': [row('b', 'Empfänger SRS461 mit TT 9.', page_key='B')],
+                  '"Empfänger" "TT 9"': [row('c', 'Empfänger TT9 für den Messplatz.', page_key='C')]}
+        self.search.side_effect = fixture_search(routes)
+        principal = SimpleNamespace(is_authenticated=True, is_staff=True)
+        names = {'test': []}
+        self.enterContext(patch.object(archive_view, 'shell_context', return_value={'workbench_enabled': True}))
+        self.enterContext(patch.object(archive_view, 'transaction'))
+        self.enterContext(patch.object(archive_view, 'connections'))
+        self.enterContext(patch.object(archive_view.wf_directory, 'snapshot', return_value=({}, names)))
+        self.enterContext(patch.object(archive_view.authored.Journal, 'read', return_value=b''))
+        self.enterContext(patch.object(evidence_search.workbench_records, 'get_photo', return_value=row(
+            seed, '', unit='tfa', kind='catalogue.objects', metadata=dict(master_relative_path='masters/a.jpg'))))
+        shared = self.enterContext(patch.object(question_search, 'research', wraps=question_search.research))
+        rendered = self.enterContext(patch.object(archive_view, 'render', wraps=archive_view.render))
+        connection = checks.connections['default']
+        self.enterContext(patch.object(checks, 'connections', {'default': connection, 'workbench': connection}))
+
+        def request(**options):
+            params = dict(q=query, scope='full', question_id='Q11', seed=[seed])
+            req = RequestFactory().get('/recherche/', {**params, **options})
+            req.user = principal
+            return archive_view.research(req)
+
+        principal.is_staff = False
+        with self.assertRaises(PermissionDenied):
+            request()
+        principal.is_staff = True
+        for invalid in (dict(page='1'), dict(seed=[seed, seed]), dict(hops='1'), dict(q=''),
+                        dict(scope=['full', '']), dict(seed=['unknown:catalogue.objects:x'])):
+            with self.assertRaises(Http404):
+                request(**invalid)
+        shared.assert_not_called()
+        response = request()
+        self.assertEqual(response.status_code, 200)
+        context = rendered.call_args.args[2]
+        self.assertEqual(shared.call_count, 1)
+        self.assertEqual(shared.call_args.args[0], question)
+        lookups = [call.args for call in self.search.call_args_list]
+        self.search.reset_mock()
+        corpus = evidence_search.Corpus(self.store, dismissed=checks._audit(b'')[1])
+        replay = checks.measured_question(question, corpus, names, [])
+        self.assertEqual(shared.call_count, 2)
+        self.assertIsNot(shared.call_args_list[0].args[1], corpus)
+        self.assertEqual(lookups, [call.args for call in self.search.call_args_list])
+        self.assertEqual(context['full_result'], replay)
+        self.assertEqual([x['hop'] for x in replay['additional']], [1, 2])
+        self.assertEqual([e['key'] for e in replay['additional'][-1]['path']], ['a', 'b', 'c'])
+        html = response.content.decode()
+        self.assertIn('name="question_id" value="Q11"', html)
+        for item in context['direct'] + context['further']:
+            self.assertIn(item['evidence']['text'], html)
+            self.assertIn(item['hit']['url'], html)
+        self.assertEqual([html.index('item=' + key) for key in 'abc'], sorted(
+            html.index('item=' + key) for key in 'abc'))
+        for state in ('57014', '08006'):
+            error = DatabaseError('test')
+            error.__cause__ = Exception()
+            error.__cause__.sqlstate = state
+            self.search.side_effect = [routes[query], error]
+            failed = request()
+            self.assertEqual(failed.status_code, 503)
+            self.assertNotIn('full_result', rendered.call_args.args[2])
+            self.assertEqual('item=a' in failed.content.decode(), state == '57014')
+            self.search.side_effect = [routes[query], routes['"Empfänger" "SRS 461"'], error]
+            interrupted = request()
+            self.assertEqual(interrupted.status_code, 503)
+            self.assertEqual('item=b' in interrupted.content.decode(), state == '57014')
+            self.assertNotIn('item=c', interrupted.content.decode())
+        self.search.side_effect = fixture_search({})
+        self.assertEqual(request(q='A ').status_code, 200)
+        self.assertEqual(rendered.call_args.args[2]['full_result']['topic']['query'], 'A ')
+        self.assertEqual(rendered.call_args.args[2]['full_result']['direct'], [])
 
     def test_staff_and_replay_share_retry_order_and_stop_at_ten_sources(self):
         query = 'Versuch im Werkstattgebäude in Dresden'

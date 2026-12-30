@@ -48,6 +48,8 @@ def reserve(offered, identity, key):
 
 def located(row):
     """Screen the raw index row and its displayed form against the same locator."""
+    if historical.staff_only(row):
+        return None
     source = archive_search.source_of(row)
     path = row.get('path') or source.get('path')
     if row['kind'].startswith('extract.') and not path:
@@ -100,6 +102,9 @@ class Corpus:
     def resolve(self, row):
         if row['kind'] not in DOCUMENTS:
             return None
+        if historical.staff_only(row):
+            resolver = getattr(self, '_mixed_graph', None)
+            return resolver(row) if resolver else None
         if row['kind'] in page_readings.KINDS:
             try:
                 source = page_readings.source(row)
@@ -118,6 +123,7 @@ class Corpus:
 
     def policy(self, topic):
         filters, blocked, keys, crops = [], set(), set(), set()
+        missing_crop = False
         for seed in topic['seeds']:
             filters.append(archive_search._photo_filter(seed, seed=self.photo(seed)))
             for key in self.dismissed.get(seed, {}):
@@ -125,7 +131,11 @@ class Corpus:
                 if key.startswith('wf-sender:region:'):
                     crop = workbench_records.get_crop(key)
                     if not crop:
-                        raise ValueError('Dismissed crop missing from archive')
+                        # The dismissal still binds its key. Without a verified
+                        # member digest, skip possible crop copies but keep
+                        # independent text and photographs eligible.
+                        missing_crop = True
+                        continue
                     crops.add(crop['payload']['crop']['member_sha256'])
                 elif row := archive_search.lookup(key):
                     blocked.add(self.identity(row))
@@ -136,6 +146,8 @@ class Corpus:
             payload = row['payload']
             if keys.intersection((row['key'], payload.get('prior_record'), payload.get('region_key'),
                                   payload.get('object_key'), payload.get('page_key'))):
+                return True
+            if missing_crop and (payload.get('crop') or payload.get('region_key')):
                 return True
             if crops and (payload.get('crop') or {}).get('member_sha256') in crops:
                 return True
@@ -216,7 +228,9 @@ class Corpus:
             # A caption already in the index keeps its position among the
             # other readings of its page. Always screen it with current text.
             additional.pop(row['key'], None)
-            return row['kind'] not in DOCUMENTS or row['key'] in corrected or exclude(row)
+            return (row['kind'] not in DOCUMENTS or row['key'] in corrected
+                    or (historical.staff_only(row) and not (_question and getattr(self, '_mixed_graph', None) and self.resolve(row)))
+                    or exclude(row))
 
         scope = (self.unit,) if self.unit else ()
         options = {'prepare': self.prepare} if self.store else {}

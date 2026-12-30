@@ -1,5 +1,6 @@
-"""One staff-only entry point for archive research, with explicit single-hop navigation."""
+"""Staff archive search, explicit recursive research and evidence navigation."""
 import json
+import re
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
@@ -8,16 +9,16 @@ from django.http import Http404
 from django.shortcuts import render
 from django.views.decorators.http import require_GET
 
-from archive_research.unit_config import UNIT_FOLDERS
+from archive_research.unit_config import UNITS, record_type
 from ..search import archive_search as search
 from ..search import visual_search
 from .baseline import READ_ERRORS
 from ..history import caption_review
 from ..search import workbench_records
-from ..research import question_search, wf_directory, research_links
+from ..research import evidence_search, question_search, wf_directory, research_links
 from ..history import authored, entity_findings
 from ..research import description_leads, entities, reproduction_evidence
-from ..search import vocabulary
+from ..search import historical, vocabulary
 from ..history.workbench_reviews import ReviewError
 from ..research.reproduction import trail
 from ..access import operator
@@ -68,6 +69,8 @@ def _results(request, context):
         context['record'] = search.describe(row)
         if origin := search_origin(request.GET):
             context['return_url'] = _url('archive_research', **origin)
+        if historical.staff_only(row):
+            return
         if row['kind'] == 'embedding':
             context['related'] = search.image_context(row)
         else:
@@ -104,6 +107,11 @@ def _results(request, context):
             context['text_only'] = collection['label']
         else:
             context['images'], context['next'] = search.gallery(unit, after)
+    # Keep restricted pairs in their original display order, outside automatic
+    # suggestions, entity matching and directory enrichment.
+    displayed = context.get('hits', [])
+    if query:
+        context['hits'] = [hit for hit in displayed if not historical.staff_only(hit)]
     row = context.get('record') or context.get('seed')
     if query or (row and search.catalogue(row['unit'])):
         try:
@@ -162,7 +170,7 @@ def _results(request, context):
         context['description'] = description_leads.panel(source)
     if query and not context.get('word_part'):
         context['vocabulary'] = vocabulary.hints(query, unit, context['hits'])
-        if not offset and not context['hits']:
+        if not offset and not displayed:
             # Keep partial matches separate from exact results, research
             # links and saved assertions. A slow retry cannot erase reviews.
             completed = []
@@ -179,6 +187,8 @@ def _results(request, context):
     if query or row:
         wf_directory.enrich(context)
         research_links.research(context)
+    if query:
+        context['hits'] = displayed
     if query or item:
         origin = dict(options, page=page) if query else search_origin(request.GET)
         hits = [row] if item else context['hits'] + (context.get('vocabulary') or {}).get('hits', [])
@@ -210,6 +220,65 @@ def evidence_prompt(context):
         + json.dumps(packet, ensure_ascii=False, indent=2))
 
 
+def _full_research(request, context):
+    """Keep automatic empty-page retry separate from a deliberate full question."""
+    params = request.GET
+    seeds = params.getlist('seed')
+    identifier = params.get('question_id', 'question')
+    if (not context['q'] or len(params['q']) > 160 or set(params) - {'q', 'unit', 'scope', 'seed', 'question_id'}
+            or any(len(params.getlist(k)) != 1 for k in params if k != 'seed')
+            or not re.fullmatch(r'question|Q[0-9]{2,4}', identifier)
+            or len(seeds) > 16 or len(set(seeds)) != len(seeds)
+            or any(len(key) > 1024 or not key.isprintable()
+                   or record_type(key) != ('photo', 'catalogue.objects') for key in seeds)):
+        raise Http404()
+    context.update(q=params['q'], question_id=identifier)
+    topic = dict(id=identifier, kind='photo' if seeds else 'newspaper', query=context['q'], seeds=seeds)
+    completed, further = [], []
+    cards = {}
+
+    def remember(row, evidence):
+        hit = search.describe(dict(row), evidence['match'], focus=evidence['scope_span'])
+        hit['display_snippet'] = evidence['text']
+        cards[evidence['key']] = dict(hit=hit, evidence=evidence)
+
+    def finished(batch):
+        completed.extend([cards[e['key']] for _, e in batch])
+
+    def followups(batch):
+        further.extend([dict(hit=cards[item['path'][-1]['key']]['hit'], evidence=item['path'][-1],
+                             links=item['links'], parents=[cards[e['key']]['hit'] for e in item['path'][:-1]],
+                             scope=item['scope']) for item in batch])
+
+    try:
+        with transaction.atomic(using='workbench'):
+            with connections['workbench'].cursor() as cur:
+                cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                cur.execute(question_search.FULL_TIMEOUT_SQL)
+            directory = wf_directory.snapshot()
+            store = caption_review.configured_store()
+            if not store or not directory or not directory[1]:
+                raise ValueError('Missing research inputs')
+            dismissed = {}
+            if seeds:
+                from ..history import study_findings
+                from ..research import photo_study
+                dismissed = study_findings.checked_dismissals(
+                    authored.Journal('entities').read(), photo_study.current_evidence, seeds=seeds)
+            corpus = evidence_search.Corpus(store, unit=context['unit'], dismissed=dismissed)
+            result = question_search.research(topic, corpus, directory[1],
+                                              on_evidence=remember, on_direct_batch=finished,
+                                              on_followup_batch=followups)
+    except READ_ERRORS as exc:
+        if isinstance(exc, DatabaseError) and getattr(exc.__cause__, 'sqlstate', None) == '57014':
+            context.update(full=True, cancelled=True, direct=completed, further=further, seeds=seeds)
+        else:
+            context = {'offline': True}
+        return render(request, 'research_web/research.html', context, status=503)
+    context.update(full=True, full_result=result, direct=completed, further=further, seeds=seeds)
+    return render(request, 'research_web/research.html', context)
+
+
 @login_required
 @require_GET
 def research(request):
@@ -218,11 +287,15 @@ def research(request):
         raise Http404()
     context = {name: request.GET.get(name, '').strip() for name in ('unit', 'q', 'item', 'bild', 'after')}
     if (any('\x00' in v or len(v) > 1024 for v in context.values()) or len(context['q']) > 160
-            or (context['unit'] and context['unit'] not in UNIT_FOLDERS)
+            or (context['unit'] and context['unit'] not in UNITS)
             or sum(bool(context[k]) for k in ('q', 'item', 'bild', 'after')) > 1
             or (context['after'] and not context['unit'])):
         raise Http404()
     scope = request.GET.get('scope', '').strip()
+    if scope == 'full':
+        return _full_research(request, context)
+    if 'seed' in request.GET or 'question_id' in request.GET or len(request.GET.getlist('scope')) > 1:
+        raise Http404()
     if scope == 'catalogue':
         if context['item'] or context['bild'] or context['after'] or request.GET.get('wortteil'):
             raise Http404()
@@ -246,7 +319,8 @@ def research(request):
             _results(request, context)
     except DatabaseError:
         context = {'offline': True}
-    return render(request, 'research_web/research.html', context, status=503 if context.get('offline') else 200)
+    incomplete = context.get('offline') or context.get('retry_error')
+    return render(request, 'research_web/research.html', context, status=503 if incomplete else 200)
 
 
 def _panel_links(report, current, *, reverse=False):

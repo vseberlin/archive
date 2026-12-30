@@ -22,6 +22,32 @@ from archive_research.web.search import reproduction_search
 
 
 class ResearchTests(SimpleTestCase):
+    def test_staff_metadata_result_is_not_enriched(self):
+        row = dict(kind='catalogue.objects',unit='trafo',key='trafo:catalogue.objects:["x"]',
+                   payload=dict(source_revision='a'*64,metadata=dict(title='Kupferwerk',inventory='777')),
+                   text='777\nKupferwerk')
+        with (patch.object(archive_search,'coverage',return_value=[]),
+              patch.object(archive_search,'lookup',return_value=row),
+              patch.object(archive_search,'result_page',return_value=[row]),
+              patch.object(archive_search,'related_images') as images,
+              patch.object(research,'trail') as trail,
+              patch.object(research.caption_review,'configured_store',return_value=None),
+              patch.object(archive_search,'photo_matches',return_value=[]),
+              patch.object(research.vocabulary,'hints',return_value={}) as hints,
+              patch.object(research.question_search,'related_hits') as retry,
+              patch.object(research.wf_directory,'enrich',side_effect=lambda c: self.assertEqual(c['hits'],[])),
+              patch.object(research.research_links,'research',side_effect=lambda c: self.assertEqual(c['hits'],[]))):
+            context = dict(q='',unit='trafo',item=row['key'],bild='',after='')
+            research._results(RequestFactory().get('/'),context)
+            self.assertEqual(context['record']['title'],'777')
+            images.assert_not_called()
+            trail.assert_not_called()
+            context = dict(q='Kupferwerk',unit='trafo',item='',bild='',after='')
+            research._results(RequestFactory().get('/'),context)
+            hints.assert_called_once_with('Kupferwerk','trafo',[])
+            retry.assert_not_called()
+            self.assertEqual(context['hits'],[row])
+
     def test_partial_hits_are_labelled_and_never_fill_a_later_page(self):
         body = 'Montage am Empfänger. ' + 'Ein weiterer Satz. ' * 19 + 'Ende der Bildunterschrift.'
         row = dict(key='caption', kind='passage', unit='wf-sender', payload={'method': 'caption'}, text=body)
@@ -88,11 +114,15 @@ class ResearchTests(SimpleTestCase):
                   patch.object(research.research_links, 'research'),
                   patch.object(research.wf_directory, 'enrich'),
                   patch.object(research.wf_directory, 'snapshot', return_value=None),
+                  patch.object(research, 'shell_context', return_value={'workbench_enabled': True}),
+                  patch.object(research, 'connections'),
+                  patch.object(research, 'render', wraps=research.render) as rendered,
                   patch.object(research.transaction, 'atomic', side_effect=lambda **kw: nullcontext()),
                   patch.object(archive_search, 'text_hits', side_effect=steps),
                   patch.object(archive_search, 'describe', side_effect=display)):
-                context = dict(q=query, unit='wf-sender', item='', bild='', after='')
-                research._results(self.request(page=1), context)
+                response = research.research(self.request(q=query, unit='wf-sender', page=1))
+                self.assertEqual(response.status_code, 503)
+                context = rendered.call_args.args[2]
                 self.assertEqual(context['hits'], [])
                 self.assertTrue(context['retry_error'])
                 self.assertEqual([r['key'] for r in context.get('question_hits', [])], expected)

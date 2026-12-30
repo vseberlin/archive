@@ -11,10 +11,11 @@ from django.db import connections, transaction
 from archive_research import sift_retrieval as sift
 from archive_research.common import atomic_write, plain_file, work_root
 from archive_research.contracts import encoded, require
+from archive_research.unit_config import CORE, catalogue
 from archive_research.workbench_inputs import _stat_stamp
 
 
-GROUPS = ('tfa', 'wf-sender', 'archive')
+GROUPS = (*CORE, 'archive')
 MAX_BYTES = 128 * 1024**2
 VERSION = 1
 
@@ -28,14 +29,15 @@ def _imports(stamps):
 
 
 def _gallery(group):
-    return {'tfa': sift.photo_gallery, 'wf-sender': sift.gallery,
-            'archive': sift.archive_gallery}[group]()
+    if group == 'archive':
+        return sift.archive_gallery()
+    return {'photo': sift.photo_gallery, 'issue': sift.gallery}[catalogue(group)]()
 
 
 def _index_path(group):
     if group == 'archive':
         return sift.archive_cache_path(settings.RUNTIME_ROOT)
-    return sift.cache_path(settings.RUNTIME_ROOT, group == 'tfa')
+    return sift.cache_path(settings.RUNTIME_ROOT, catalogue(group) == 'photo')
 
 
 def _binding(path):
@@ -63,7 +65,7 @@ def build_cache():
         cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
         cur.execute('SELECT unit, imported_at FROM workbench.unit_import ORDER BY unit')
         imports = _imports(cur.fetchall())
-        require(all(unit in imports for unit in GROUPS[:2]), 'Incomplete SIFT imports')
+        require(all(unit in imports for unit in CORE), 'Incomplete SIFT imports')
         galleries = {}
         for group in GROUPS:
             rows = _gallery(group)
@@ -99,7 +101,7 @@ def _cached_rows(group, imports):
         require(isinstance(saved, dict), 'Invalid SIFT import stamps')
         if group != 'archive':
             # Both existing core callers key their in-memory indices on these units.
-            saved = {unit: saved[unit] for unit in GROUPS[:2]}
+            saved = {unit: saved[unit] for unit in CORE}
         require(expected == saved, 'Stale SIFT gallery cache')
         rows = document['galleries'][group]
         require(isinstance(rows, list) and rows and all(isinstance(row, dict) for row in rows),

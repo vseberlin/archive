@@ -9,6 +9,7 @@ from django.urls import reverse
 from archive_research.common import ReviewError, content_revision, require
 from archive_research.contracts import encoded
 from ..search import workbench_records as search
+from ..search.historical import wf_same_source
 from ..links import _media_url, _url
 from archive_research.evidence_files import open_evidence, verify_evidence
 
@@ -41,7 +42,7 @@ def _reference(view):
         source = record['payload']['source']
         digest = source['sha256']
         if kind == 'line':
-            require(record.get('page') and record['page']['payload']['source'] == source
+            require(record.get('page') and wf_same_source(record['page']['payload']['source'], source)
                     and record['payload']['method'] == 'caption'
                     and record['payload']['box_pdf_pt_xyxy'] == view['line_box'], 'Changed caption position')
     else:

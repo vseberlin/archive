@@ -12,6 +12,7 @@ from archive_research.common import (
 )
 from archive_research.contracts import encoded, relative_path
 from archive_research.workbench_inputs import _key
+from ..search.historical import wf_same_source
 
 
 MATCH_STATUSES = ('accepted', 'rejected', 'unsure')
@@ -111,7 +112,7 @@ def _photo_evidence(photo):
 def _page_evidence(payload, page):
     page_key, parent = _record(page)
     require(page_key == _key('wf-sender', 'page', payload.get('page_key'))
-            and parent.get('source') == payload.get('source')
+            and wf_same_source(parent.get('source'), payload.get('source'))
             and parent.get('coordinate_space') == payload.get('coordinate_space'), 'Mismatched PDF leaf')
     box = payload.get('box_pdf_pt_xyxy')
     size = parent.get('pdf_dimensions_pt')

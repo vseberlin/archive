@@ -54,6 +54,7 @@ def coverage(*, details=True):
     records = search._rows('workbench', """
         SELECT unit, source_counts::text AS payload FROM workbench.unit_import ORDER BY unit
     """, [])
+    records = [row for row in records if row['unit'] in UNITS]
     for row in records:
         counts = row['payload']
         slug = row['unit']
@@ -189,15 +190,23 @@ def documents(keys):
     selected = []
     for key in dict.fromkeys(keys):
         parts = key.split(':', 2)
-        if len(parts) == 3 and parts[0] in UNIT_FOLDERS and parts[1] in historical.TEXT_KINDS:
+        if len(parts) == 3 and parts[0] in UNITS and parts[1] in historical.TEXT_KINDS:
             selected.append((parts[0], parts[1], key))
     if not selected:
         return {}
+    unit, kind, _ = selected[0]
+    if all(u == unit and k == kind for u, k, _ in selected):
+        # A known collection and record type let PostgreSQL use the primary
+        # key directly without scanning unrelated collections for each batch.
+        predicate = 'unit=%s AND kind=%s AND record_key=ANY(%s)'
+        parameters = [unit, kind, [key for _, _, key in selected]]
+    else:
+        predicate = '(unit,kind,record_key) IN (SELECT * FROM unnest(%s::text[],%s::text[],%s::text[]))'
+        parameters = [list(column) for column in zip(*selected)]
     rows = search._rows('workbench', f"""
         SELECT {FIELDS}, content_sha256 AS revision_hash FROM workbench.record
-        WHERE (unit,kind,record_key) IN (SELECT * FROM unnest(%s::text[],%s::text[],%s::text[]))
-          AND {historical.TEXT_SQL}
-    """, [list(column) for column in zip(*selected)])
+        WHERE {predicate} AND {historical.TEXT_SQL}
+    """, parameters)
     return {row['key']: row for row in rows}
 
 
@@ -252,7 +261,7 @@ def _ranked_text_rows(term, unit, resources, *, prefix=False, passages_only=Fals
         WITH term AS ({terms})
             SELECT unit, kind, record_key, {_TEXT_ID} AS identity, {score} AS score
             FROM (
-                SELECT unit,kind,record_key,search_vector,payload,q
+                SELECT unit,kind,record_key,search_vector,payload,search_text,q
                 FROM {records}, term
                 WHERE {kinds}(%s='' OR unit=%s) AND search_text <> '' AND querytree(q) <> 'T'
                   AND search_vector @@ q AND {historical.TEXT_FLAG}
@@ -282,7 +291,8 @@ def _ranked_text_rows(term, unit, resources, *, prefix=False, passages_only=Fals
             SELECT *, row_number() OVER (PARTITION BY unit ORDER BY score DESC,record_key) AS n
             FROM distinct_hits
         )
-        SELECT r.unit, r.kind, r.record_key AS key, r.search_text AS text, {payload}, r.content_sha256 AS revision_hash
+        SELECT r.unit, r.kind, r.record_key AS key, r.search_text AS text, {payload},
+               r.content_sha256 AS revision_hash, hit.score
         FROM (SELECT * FROM chosen ORDER BY n, score DESC, unit, record_key) AS hit
         CROSS JOIN LATERAL (
           SELECT * FROM workbench.record WHERE (unit,kind,record_key)=(hit.unit,hit.kind,hit.record_key) LIMIT 1
@@ -325,7 +335,7 @@ def _compound_rows(query, unit, resources):
     # The catalogue title has a trigram index for matching within a word.
     yield from search._rows('workbench', f"""
         SELECT {FIELDS}, content_sha256 AS revision_hash FROM workbench.record
-        WHERE {historical.OBJECT_SQL} AND (%s='' OR unit=%s)
+        WHERE {historical.STAFF_OBJECT_SQL} AND (%s='' OR unit=%s)
           AND payload->'metadata'->>'title' ILIKE %s
         ORDER BY unit, record_key
     """, [unit, unit, f'%{query}%'], resources=resources)
@@ -410,7 +420,7 @@ def _word_part_rows(query, unit, resources):
         WITH matches AS (
             SELECT unit, kind, record_key, {_TEXT_ID} AS identity
             FROM (
-                SELECT unit,kind,record_key,payload || '{{}}'::jsonb AS payload
+                SELECT unit,kind,record_key,search_text,payload || '{{}}'::jsonb AS payload
                 FROM workbench.record
                 WHERE (%s='' OR unit=%s) AND search_text ILIKE %s OFFSET 0
             ) candidates
@@ -528,7 +538,7 @@ def _text_hits(query, unit, limit, word_part, passages_only, exclude, prepare, r
                                 for field in ('unit', 'kind', 'key', 'revision_hash', 'text')):
                 raise ValueError('Missing or changed reading during search')
             row['payload'] = fresh['payload']
-    return [describe(row, query) for row in hits]
+    return [describe(row, query, word_part=word_part) for row in hits]
 
 
 def source_of(row):
@@ -539,7 +549,25 @@ def source_of(row):
     return p.get('source') or {}
 
 
-def describe(row, query='', *, focus=None):
+def _timecode(ms):
+    seconds, fraction = divmod(ms, 1000)
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f'{hours:02}:{minutes:02}:{seconds:02}.{fraction:03}'
+
+
+def _citation(part):
+    if 'page' in part:
+        label = f"Seite {part['page']}"
+    elif 'stream' in part:
+        label = (f"Tonspur {part['stream']} · {_timecode(part['start_ms'])}"
+                 f"–{_timecode(part['end_ms'])}")
+    else:
+        label = 'Bildunterschrift'
+    return dict(label=label, text=part['text'])
+
+
+def describe(row, query='', *, focus=None, word_part=False):
     p, unit, kind, key = row['payload'], row['unit'], row['kind'], row['key']
     src = source_of(row)
     meta = p.get('metadata') or {}
@@ -569,6 +597,16 @@ def describe(row, query='', *, focus=None):
         row['snippet'] = ('Gesichtsregionen vorgeschlagen. Identität offen.' if any(
             v.get('boxes_xywh_score') for v in views) else 'Analyse vorhanden. Keine gesicherte Identität.')
     if kind == 'catalogue.objects':
+        if historical.staff_only(row) and p.get('citations'):
+            parts = p['citations']
+            if query:
+                # A title or stem match does not establish a page or timestamp.
+                # Keep the preview on metadata until a specific excerpt matches.
+                literal = re.escape(query)
+                match = re.compile(literal if word_part else rf'(?<!\w){literal}(?!\w)', re.I)
+                parts = list(islice((c for c in parts if match.search(c['text'])), 1))
+                row['snippet'] = row['display_snippet'] = meta['title']
+            row['citations'] = [_citation(c) for c in parts]
         row['photo_eligible'] = photo_eligible(row)
         if row['photo_eligible']:
             row['reproduction_url'] = _url('reproduction_search', quelle=key)
@@ -870,7 +908,7 @@ def readings(request, query, unit, *, store=None, warnings=None):
         if not case.get('example'):
             continue
         evidence = baseline._evidence(case)
-        if unit and not evidence['source'].startswith(f'units/{UNIT_FOLDERS[unit]}/'):
+        if unit and (unit not in UNIT_FOLDERS or not evidence['source'].startswith(f'units/{UNIT_FOLDERS[unit]}/')):
             continue
         current = caption_review.current(store.baseline(evidence))
         if not current or baseline.stale_example(case, current) or current['status'] == 'zurückgestellt':

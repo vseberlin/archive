@@ -2,12 +2,11 @@
 from functools import lru_cache
 from zipfile import BadZipFile
 
-from django.conf import settings
 from django.db import connections
 
 from archive_research.common import plain_file
 from archive_research.contracts import require
-from archive_research.unit_config import label, record_type
+from archive_research.unit_config import CORE, catalogue, label, record_type
 from archive_research.workbench_dinov3_batch import BATCH_SPACE
 from archive_research.workbench_inputs import CLIP_SPACE, _key, _stat_stamp
 
@@ -18,16 +17,16 @@ from .workbench_records import _rows
 
 
 METHODS = ('Kombiniert', 'DINOv3', 'CLIP', 'SIFT')
-CORE = ('tfa', 'wf-sender')
 CHECKS = reproduction_search.CHECKS
 UNAVAILABLE = (ValueError, KeyError, OSError, EOFError, BadZipFile)
 
 
 def _view(record):
     p = record['payload']
-    if record['unit'] == 'tfa':
+    role = catalogue(record['unit'])
+    if role == 'photo':
         return p.get('object_key')
-    if record['unit'] == 'wf-sender':
+    if role == 'issue':
         return p.get('region_key')
     return p.get('view_key') or record['key'].replace('trafo:extract.embedding:', 'trafo:extract.region:', 1)
 
@@ -185,22 +184,21 @@ def _extra(path, stamp, imports):
 
 
 def _galleries(units, warnings):
-    from archive_research import sift_retrieval as sift
+    from .sift_bindings import GROUPS, _index_path
 
     with connections['workbench'].cursor() as cur:
         cur.execute("SELECT unit, imported_at FROM workbench.unit_import ORDER BY unit")
         imports = tuple(cur.fetchall())
     galleries = []
-    for group in (*CORE, 'archive'):
+    for group in GROUPS:
         if units and group not in units:
             continue
         try:
+            path = plain_file(_index_path(group))
             if group == 'archive':
-                path = plain_file(sift.archive_cache_path(settings.RUNTIME_ROOT))
                 data = _extra(path, _stat_stamp(path.stat()), imports)
             else:
-                reverse = group == 'tfa'
-                path = plain_file(sift.cache_path(settings.RUNTIME_ROOT, reverse))
+                reverse = catalogue(group) == 'photo'
                 core = tuple(row for row in imports if row[0] in CORE)
                 data = reproduction_search._index(reverse, path, _stat_stamp(path.stat()), core)
             galleries.append(data)

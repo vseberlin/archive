@@ -1,4 +1,4 @@
-"""Read-only, loss-aware M0 projection of the retained TFA and WF-Sender inputs."""
+"""Read-only projection of retained inputs and explicitly supplied mixed inventories."""
 import csv
 from collections import Counter, defaultdict
 from contextlib import ExitStack, closing, contextmanager
@@ -16,7 +16,7 @@ from typing import Iterator
 from zipfile import BadZipFile, ZipFile
 
 from .identity import valid_uid
-from .unit_config import CORE
+from .unit_config import CORE, UNITS
 
 
 LOGGER = logging.getLogger(__name__)
@@ -900,6 +900,104 @@ def _wf(holdings, research):
         "packet_count": len(packets), "pages": sum(len(rows) for rows in packets.values()),
         "result": research.locator("indexes/pages.jsonl"),
     })
+
+
+def mixed_permitted(row, grant, purpose, field):
+    """Recheck a private reader row against an independently verified current decision.
+
+    The caller supplies the current grant for this purpose, never the one saved
+    with a queued task. Catalogue metadata cannot supply a decision.
+    """
+    from .contracts import encoded, text
+
+    spec = UNITS.get(row.unit)
+    if not spec or spec.type != "mixed" or row.kind != "catalogue.objects" or not isinstance(grant, dict):
+        return False
+    data = dict(row.payload)
+    revision = data.pop("source_revision", None)
+    if (purpose not in ("internal_research", "automated_analysis", "public_export")
+            or grant.get("purpose") != purpose or grant.get("decision") != "allowed"
+            or (grant.get("unit"), grant.get("key")) != (row.unit, row.key)
+            or grant.get("folder") != spec.folder or data.get("media") not in spec.media
+            or not isinstance(grant.get("fields"), list) or not text(field) or field not in grant["fields"]
+            or not isinstance(grant.get("rule_id"), str) or len(grant["rule_id"]) != 64
+            or not set(grant["rule_id"]) <= set("0123456789abcdef")
+            or revision != grant.get("revision") or revision != _digest(encoded(data).encode())):
+        return False
+    allowed = (None, "") if purpose == "public_export" else (None, "", "publication blocked")
+    return all(isinstance(part, dict) and not part.get("accession_hold_reason")
+               and all(part.get(k) in allowed for k in ("access_restriction", "representation_access_restriction"))
+               for part in (data, data.get("metadata"), data.get("source")))
+
+
+def iter_mixed_rows(unit, items, *, sources):
+    """Read supplied mixed items against an independently verified source inventory.
+
+    The private caller binds each ID to a Source, its medium and measured limits.
+    No path is opened here. Feed these private rows only to the staff-grant
+    projection, which retains only approved fields. Invalid bindings are withheld.
+    """
+    from .contracts import require, text
+
+    spec = UNITS.get(unit)
+    require(spec and spec.type == "mixed", "Expected a registered mixed collection")
+    seen = set()
+    for item in items:
+        key = item.get("id") if isinstance(item, dict) else None
+        require(text(key) and key.isprintable() and key.strip() == key and key not in seen,
+                "Invalid or duplicate mixed item")
+        seen.add(key)
+        try:
+            row = _mixed_item(spec, item, sources.get(key))
+        except ValueError as error:
+            # Omit an attributable invalid item from this complete snapshot so
+            # refresh withdraws its old grant. A broken input stream still aborts.
+            LOGGER.warning("Withholding mixed item in %s (%s)", unit, error)
+            continue
+        yield row
+
+
+def _mixed_item(spec, item, verified):
+    from .contracts import Source, encoded, integer, require, text
+
+    unit = spec.slug
+    require(set(item) == {"id", "media", "metadata", "source", "evidence"}, "Invalid mixed inventory fields")
+    key, medium, meta = item["id"], item["media"], item["metadata"]
+    require(medium in spec.media and isinstance(verified, tuple) and len(verified) == 3,
+            "Missing or undeclared mixed source")
+    source, expected, limits = verified
+    require(isinstance(source, Source) and source.unit == unit and source.object_id == key
+            and source.sha256 and source.size_bytes > 0 and expected == medium
+            and isinstance(limits, dict), "Invalid mixed source")
+    binding = _locator(source.root, source.path, source.sha256, representation=source.representation)
+    require(item["source"] == binding, "Mismatched mixed source")
+    require(isinstance(meta, dict) and text(meta.get("title")) and text(meta.get("inventory")),
+            "Missing catalogue metadata")
+    evidence = item["evidence"]
+    require(isinstance(evidence, list), "Expected supplied evidence")
+    for part in evidence:
+        require(isinstance(part, dict) and part.get("source") == binding and text(part.get("text")),
+                "Unbound or empty evidence")
+        fields = set(part) - {"source", "text"}
+        if medium == "photo":
+            require(not fields and len(evidence) == 1, "Expected one caption")
+        elif medium == "document":
+            require(fields == {"page"} and integer(limits.get("pages"), 1)
+                    and integer(part["page"], 1) and part["page"] <= limits["pages"],
+                    "Invalid document page")
+        else:
+            require(medium in ("audio", "video") and fields == {"stream", "start_ms", "end_ms"}
+                    and integer(limits.get("audio_stream")) and integer(limits.get("duration_ms"), 1)
+                    and integer(part["stream"]) and part["stream"] == limits["audio_stream"]
+                    and integer(part["start_ms"]) and integer(part["end_ms"])
+                    and part["start_ms"] < part["end_ms"] <= limits["duration_ms"],
+                    "Invalid recording stream or time range")
+    # Snapshot mutable inputs so later caller changes cannot invalidate the revision.
+    payload = dict(source=binding, metadata=meta, media=medium, evidence=evidence)
+    data = encoded(payload)
+    payload = json.loads(data)
+    payload["source_revision"] = _digest(data.encode())
+    return _row(unit, "catalogue.objects", (key,), payload)
 
 
 def iter_unit_rows(unit: str, *, holdings_root: Path, research_root: Path) -> Iterator[ProjectionRow]:

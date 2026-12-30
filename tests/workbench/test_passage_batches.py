@@ -43,26 +43,28 @@ class PassageBatchTests(unittest.TestCase):
               patch.object(records, '_rows', return_value=[page]) as parent_query):
             found = records.passage_batch([*rows, valid], alias='fixture')
 
-        self.assertEqual(list(found), [row['key'] for row in rows[:4]])
+        self.assertEqual(list(found), [valid['key'], invalid_box['key']])
         self.assertEqual(found[valid['key']], dict(key=valid['key'], payload=valid['payload'],
                          digest=valid['revision_hash'], text=valid['text'], page=page,
                          box_percent={'left': 10, 'top': 52, 'width': 40, 'height': 4}))
         self.assertEqual(found[invalid_box['key']]['page'], page)
         self.assertIsNone(found[invalid_box['key']]['box_percent'])
         for row in (missing_page, different_source):
-            self.assertIsNone(found[row['key']]['page'])
-            self.assertIsNone(found[row['key']]['box_percent'])
+            self.assertNotIn(row['key'], found)
         self.assertEqual(rows, before)
         cursor.execute.assert_called_once()
         sql, params = cursor.execute.call_args.args
         self.assertIn('record.content_sha256=want.revision', sql)
-        self.assertIn('record.payload=want.payload::jsonb AND record.search_text=want.text', sql)
-        self.assertIn(records.historical.visual_sql('record'), sql)
+        self.assertIn('record.payload=want.expected_payload::jsonb AND record.search_text=want.text', sql)
+        self.assertIn(records.historical.WF_PASSAGE_SQL, sql)
+        self.assertNotIn('permission.staff_metadata', sql)
+        self.assertNotIn("unit='paragon'", sql)
+        self.assertIn('JOIN LATERAL', sql)
         self.assertEqual(params[0], [row['key'] for row in rows])
         parent_query.assert_called_once()
         alias, sql, params = parent_query.call_args.args
         self.assertEqual(alias, 'fixture')
-        self.assertIn(records.historical.visual_sql('record'), sql)
+        self.assertIn(records.historical.wf_page_sql('record'), sql)
         self.assertEqual(params, [[page['key'], _key('wf-sender', 'page', 'missing-page')]])
 
     def test_no_caption_candidates_skips_the_database(self):
@@ -118,9 +120,10 @@ class PostgresPassageBatchTests(unittest.TestCase):
                 batch = records.passage_batch([valid, invalid_box, missing_page, different_source,
                                                denied, stale], alias=alias)
             self.assertEqual(len(statements), 2)
-            expected = {row['key']: records.get_passage(row['key'], alias=alias) for row in rows[:4]}
+            expected = {row['key']: records.get_passage(row['key'], alias=alias) for row in rows[:2]}
             self.assertEqual(batch, expected)
-            self.assertIsNone(records.get_passage(denied['key'], alias=alias))
+            for row in (missing_page, different_source, denied):
+                self.assertIsNone(records.get_passage(row['key'], alias=alias))
             self.assertEqual(records.passage_batch([forged], alias=alias), {})
             self.assertEqual(records.passage_batch([dict(valid, text='Altered')], alias=alias), {})
             transaction.set_rollback(True, using=alias)

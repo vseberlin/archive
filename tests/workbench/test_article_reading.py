@@ -34,6 +34,27 @@ class ArticleReadingTests(SimpleTestCase):
     def test_scopes_words_before_reassembling_lines_in_print_order(self):
         self.assertEqual(self.reading(), {'text':'Article body\nend','count':2,'leaf':2})
 
+    def test_retained_word_marks_survive_only_a_publication_block(self):
+        from archive_research.web.search.text_evidence import page_marks
+
+        source = self.page['source']
+        leaf = dict(source=source, index=2, member=7, kind='pdf', units='pdf-points',
+                    origin='top-left', width=100, height=100)
+        region = dict(units='normalized', origin='top-left', x=.25, y=.5, width=.125, height=.125)
+        data = json.dumps(dict(result=dict(page=leaf), display_rotation=0,
+                               words=[dict(text='Montage', region=region)])).encode()
+        (self.root / 'wf-sender/words.json').write_bytes(data)
+        result = dict(root='research', path='wf-sender/words.json', selector='/words',
+                      sha256=hashlib.sha256(data).hexdigest(), physical_page=2, source_member=7)
+        passage = dict(payload=dict(source=source, result=result, method='pdf-text'),
+                       page=dict(payload=self.page), text='Montage')
+        with self.settings(MACHINE={'workbench': {'research_root': self.root}}):
+            self.page['source'] = dict(source, access_restriction='publication blocked')
+            self.assertEqual(page_marks(passage, 'Montage'), ([[.25, .5, .125, .125]], ''))
+            for changed in (dict(source, access_restriction='closed'), dict(source, page=3)):
+                self.page['source'] = changed
+                self.assertEqual(page_marks(passage, 'Montage')[0], [])
+
     def test_changed_leaf_or_map_is_withheld(self):
         self.page['source']['page']=3
         with self.assertRaises(ValueError):

@@ -94,39 +94,25 @@ def _counts():
 
 def _audit(data):
     records = [r for r in map(json.loads, data.splitlines()) if r.get('kind') == 'study']
-    studies = {}
-    for row in records:
-        studies.setdefault(row['entity'], row.get('source'))
     counts = {scope: {'before': _counts(), 'after': _counts()} for scope in ('all', 'latest')}
-    unresolved, dismissed = [], {}
-    checked = 0
-    for entity, case in studies.items():
-        rows = study_findings.history(data, case)
-        _require(rows and rows[0]['entity'] == entity, 'Study could not be reopened')
-        resolve = photo_study.current_evidence(case)
-        for i, row in enumerate(rows):
-            latest = i == len(rows) - 1
-            checked += 1
-            for field, label in FIELDS.items():
-                for key in row['state'].get(field, {}):
-                    status, revision = study_findings.binding_status(rows, i, field, key, resolve)
-                    # Strict revision comparison, with the same reason for each failure.
-                    strict = 'changed' if status == 'compatible' else status
-                    for scope in (('all', 'latest') if latest else ('all',)):
-                        counts[scope]['before'][label][strict] += 1
-                        counts[scope]['after'][label][status] += 1
-                    if status not in ('current', 'compatible'):
-                        unresolved.append(dict(study=entity, revision=row['revision'], field=field,
-                                               key=key, status=status, latest=latest))
-                    elif latest and field == 'ignored':
-                        seed = (case or study_findings.plan())['photos'][0]['key']
-                        dismissed.setdefault(seed, {})[key] = revision
-    _require(checked == len(records), 'Not every saved revision was audited')
+    unresolved = []
+
+    def observe(entity, revision, field, key, status, latest):
+        label = FIELDS[field]
+        strict = 'changed' if status == 'compatible' else status
+        for scope in (('all', 'latest') if latest else ('all',)):
+            counts[scope]['before'][label][strict] += 1
+            counts[scope]['after'][label][status] += 1
+        if status not in ('current', 'compatible'):
+            unresolved.append(dict(study=entity, revision=revision, field=field,
+                                   key=key, status=status, latest=latest))
+
+    dismissed = study_findings.checked_dismissals(data, photo_study.current_evidence, observe=observe)
     for field, label in FIELDS.items():
         total = sum(len(r['state'].get(field, {})) for r in records)
         for phase in ('before', 'after'):
             _require(sum(counts['all'][phase][label].values()) == total, 'Unreconciled journal totals')
-    return dict(studies=len(studies), revisions=checked, counts=counts, unresolved=unresolved), dismissed
+    return dict(studies=len({r["entity"] for r in records}), revisions=len(records), counts=counts, unresolved=unresolved), dismissed
 
 
 def _scan():
@@ -241,7 +227,7 @@ def _environment(info):
                                   current_setting('server_version'), current_setting('listen_addresses')""")
             name, readonly, version, listen = cur.fetchone()
             _require(name == info['database'] and readonly == 'on' and not listen, 'Unsafe offline target')
-            cur.execute("SET LOCAL statement_timeout = '90s'")
+            cur.execute(question_search.FULL_TIMEOUT_SQL)
     with connections['workbench'].cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '300s'")
         cur.execute("""SELECT u.unit, u.imported_at, u.source_counts::text, n.total
@@ -250,7 +236,7 @@ def _environment(info):
                        ORDER BY u.unit""")
         units = {unit: dict(imported=stamp.isoformat(), counts=json.loads(counts), rows=total)
                  for unit, stamp, counts, total in cur.fetchall()}
-        cur.execute("SET LOCAL statement_timeout = '90s'")
+        cur.execute(question_search.FULL_TIMEOUT_SQL)
     _require(len(units) == 14 and all(u and r['rows'] for u, r in units.items()), 'Incomplete archive')
     print('Archive rows', sum(r['rows'] for r in units.values()), 'units', len(units), flush=True)
     return dict(**info, units=units, postgresql=version, python=platform.python_version(),
@@ -305,6 +291,13 @@ def _resume(output, pins):
     return report
 
 
+def measured_question(topic, corpus, names, profile, *, replay=None):
+    """Run the same complete search as staff and account for every lookup."""
+    result = question_search.research(topic, corpus, names, observe=_observe(profile), replay=replay)
+    _require(len(result['trace']) == len(profile), 'Missing lookup measurement')
+    return result
+
+
 def verify(panel, output, info, *, run=False):
     """Freeze and check A. Optional full traces stay unscored and resume only on identical inputs."""
     fingerprint = _code()
@@ -332,8 +325,7 @@ def verify(panel, output, info, *, run=False):
     # N8 maps to Q41 in the pinned panel. Only check the expected phrase after retrieval.
     probe = topics[40]
     probe_profile = []
-    result = question_search.research(probe, corpus, directory[1], replay=report.get('probe'),
-                                      observe=_observe(probe_profile))
+    result = measured_question(probe, corpus, directory[1], probe_profile, replay=report.get('probe'))
     question_search.research(probe, corpus, directory[1], replay=result)
     report['probe'] = result
     report['group_lead'] = any(item['hop'] == 1 and item['scope'] == 'named_group_context'
@@ -349,9 +341,7 @@ def verify(panel, output, info, *, run=False):
             key = topic['id']
             if key not in report['traces']:
                 timings = probe_profile if topic == probe else []
-                trace = result if topic == probe else question_search.research(
-                    topic, corpus, directory[1], observe=_observe(timings))
-                _require(len(trace['trace']) == len(timings), 'Missing lookup measurement')
+                trace = result if topic == probe else measured_question(topic, corpus, directory[1], timings)
                 profiles[key] = timings
                 report['traces'][key] = trace
                 _save(output, report)

@@ -341,3 +341,132 @@ class OfflineBaselineTests(SimpleTestCase):
         self.assertLessEqual(result['budget']['lookups'], baseline.DIRECT_LOOKUPS + baseline.HOPS * baseline.LOOKUPS_PER_HOP)
         with self.assertRaisesRegex(ValueError, 'sanitized'):
             baseline.run_topic(dict(topic('Empfänger'), targets=['forbidden']), search=search)
+
+
+class SupplementalLeadTests(SimpleTestCase):
+    def setUp(self):
+        self.question = topic('Sender')
+        self.p = row('p', 'Sender im Prüflabor.')
+        self.q = row('q', 'Sender im Prüflabor mit neuer Ausstattung.')
+        self.lookup = fixture_search({'Sender': [self.p], '"Sender" "Prüflabor"': [self.q]})
+
+    @staticmethod
+    def graph(parent):
+        if parent['key'] in ('p', 'b'):
+            yield dict(role='graph', phrase='Prüflabor', span=[10, 19],
+                       target=dict(key='q', revision='r1', correction='', quote='Prüflabor', span=[10, 19]))
+
+    def run_graph(self, **kw):
+        return baseline.run_topic(self.question, search=kw.pop('search', self.lookup),
+                                  supplements=(kw.pop('provider', self.graph),), **kw)
+
+    def test_graph_no_text_lead_and_empty_parity(self):
+        base = baseline.run_topic(self.question, search=self.lookup)
+        self.assertEqual(self.run_graph(provider=lambda parent: ()), base)
+        self.assertFalse(base['additional'])
+        actual = self.run_graph()
+        self.assertEqual(actual['direct'], base['direct'])
+        self.assertEqual([x['path'][-1]['key'] for x in actual['additional']], ['q'])
+        self.assertEqual(self.run_graph(replay=actual), actual)
+        for key, value in [('revision', 'r2'), ('span', [11, 18]), ('text', 'changed')]:
+            altered = deepcopy(actual)
+            altered['additional'][0]['path'][-1][key] = value
+            with self.assertRaises(ValueError):
+                self.run_graph(replay=altered)
+
+    def test_supplement_never_substitutes_a_different_occurrence(self):
+        for changed in [dict(key='other'), dict(revision_hash='r2'), dict(correction='r2'),
+                        dict(text='Sender im Raum Prüflabor.'), dict(text='Labor und Prüflabor.')]:
+            lookup = fixture_search({'Sender': [self.p], '"Sender" "Prüflabor"': [dict(self.q, **changed)]})
+            self.assertFalse(self.run_graph(search=lookup)['additional'])
+        self.assertFalse(self.run_graph(exclude=lambda r: r['key']=='q')['additional'])
+        self.assertFalse(self.run_graph(identity=lambda r: 'same')['additional'])
+        self.assertFalse(self.run_graph(hops=0)['additional'])
+
+    def test_supplement_parent_paths_are_independent(self):
+        a = dict(self.p, key='a')
+        b = dict(self.p, key='b')
+        for order in ([a,b], [b,a]):
+            lookup = fixture_search({'Sender': order, '"Sender" "Prüflabor"': [self.q]})
+            result = self.run_graph(search=lookup)
+            self.assertEqual([v['key'] for v in result['additional'][0]['path']], ['b', 'q'])
+        lookup = fixture_search({'Sender': [a, dict(b, text='Montage im Prüflabor.')],
+                                 '"Sender" "Prüflabor"': [self.q]})
+        self.assertFalse(self.run_graph(search=lookup)['additional'])
+
+    def test_old_followups_take_precedence_and_supplements_share_limits(self):
+        p = dict(self.p, text='Sender im Prüflabor mit SRS 461.')
+        routes = {'Sender': [p], '"Sender" "Prüflabor"': [self.q],
+                  '"Sender" "SRS 461"': [row('old', 'Sender SRS 461 am TT 9.')],
+                  '"Sender" "TT 9"': [row('second', 'Sender TT 9.')]}
+        base = baseline.run_topic(self.question, search=fixture_search(routes))
+        self.assertEqual(len(base['additional']), 2)
+        actual = self.run_graph(search=fixture_search(routes))
+        self.assertEqual(actual['additional'][:2], base['additional'])
+        self.assertEqual(actual['additional'][2]['path'][-1]['key'], 'q')
+        blocked = []
+        with patch.object(baseline, 'LOOKUPS_PER_HOP', 1):
+            result = self.run_graph(search=fixture_search(routes), blocked=lambda *args: blocked.append(args))
+            self.assertEqual(result['additional'], base['additional'])
+            self.assertEqual(blocked, [(1, 'p', 'graph', 'Prüflabor')])
+
+    def test_graph_discovery_permits_text_second_hop(self):
+        lookup = fixture_search({'Sender': [self.p],
+                                 '"Sender" "Prüflabor"': [dict(self.q, text='Sender im Prüflabor mit SRS 461.')],
+                                 '"Sender" "SRS 461"': [row('z', 'Sender SRS 461.') ]})
+        actual = self.run_graph(search=lookup)
+        self.assertEqual([[p['key'] for p in v['path']] for v in actual['additional']],
+                         [['p', 'q'], ['p', 'q', 'z']])
+
+    def test_distinct_targets_on_identical_terms_are_rechecked(self):
+        def second(parent):
+            for item in self.graph(parent):
+                item['target']['key'] = 'another'
+                yield item
+        lookup = fixture_search({'Sender': [self.p],
+                                 '"Sender" "Prüflabor"': [self.q, dict(self.q, key='another')]})
+        actual = baseline.run_topic(self.question, search=lookup, supplements=(self.graph, second))
+        self.assertEqual([x['path'][-1]['key'] for x in actual['additional']], ['q', 'another'])
+
+    def test_graph_veto_applies_to_descendants_only(self):
+        lookup = fixture_search({'Sender': [self.p],
+                                 '"Sender" "Prüflabor"': [dict(self.q, text='Sender im Prüflabor mit SRS 461.')],
+                                 '"Sender" "SRS 461"': [row('z', 'Sender SRS 461.')]})
+        actual = self.run_graph(search=lookup, graph_accept=lambda hit, path: hit['key']=='q')
+        self.assertEqual([x['key'] for x in actual['direct']], ['p'])
+        self.assertEqual([x['path'][-1]['key'] for x in actual['additional']], ['q'])
+        self.assertFalse(self.run_graph(search=lookup, graph_accept=lambda *_: False)['additional'])
+
+    def test_dated_directory_start_is_context_only(self):
+        query = 'Gebäude B 1965'
+        question = dict(topic(query), kind='text')
+        proof = dict(query=query, label='Gebäude B', field='building', year=1965, checked=True,
+                     pdf='book', pdf_revision='v1', path='book.pdf', sha256='d'*64)
+        root = dict(key='checked', directory=proof, revision='r1', text='Prüffeld',
+                    span=[0, 8], scope_span=[0, 8])
+
+        def offer(parent):
+            return ()
+
+        offer.starts = lambda query, seeds, limit: [root]
+        text = 'Im Prüffeld in Gebäude B, 1965.'
+        rows = [row('wrong', '1964/1965 im Prüffeld in Gebäude B.'),
+                row('code', 'Kostenstelle 1965, Prüffeld in Gebäude B.'),
+                row('alias', text, source=dict(path='copy.pdf', sha256='d'*64)),
+                row('good', text)]
+        search = fixture_search({'"Prüffeld"': rows})
+        actual = baseline.run_topic(question, search=search, supplements=(offer,))
+        self.assertEqual(actual['direct'], [])
+        item, = actual['additional']
+        self.assertEqual([x['key'] for x in item['path']], ['checked', 'good'])
+        self.assertEqual(item['scope'], 'directory_context')
+        self.assertEqual(baseline.run_topic(question, search=search, supplements=(offer,), replay=actual), actual)
+        proof['checked'] = False
+        self.assertFalse(baseline.run_topic(question, search=search, supplements=(offer,))['additional'])
+
+    def test_dated_identifiers_must_stand_alone(self):
+        for label, field, suffix in [('Kostenstelle 0412', 'kst', '-1'), ('Gebäude B', 'building', '/2'),
+                                     ('Abteilung VA', 'unit', ' 21')]:
+            proof = dict(label=label, field=field, year=1965)
+            self.assertTrue(baseline._dated_witness('1965 Prüffeld ' + label, 'Prüffeld', proof))
+            self.assertFalse(baseline._dated_witness('1965 Prüffeld ' + label + suffix, 'Prüffeld', proof))

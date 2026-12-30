@@ -12,6 +12,7 @@ from django.views.decorators.http import require_GET
 from . import incoming
 from ..research import wf_directory
 from ..search import workbench_records as search
+from ..search.historical import wf_same_source
 from ..access import operator
 from ..links import _media_url, _url
 from .workbench import shell_context
@@ -91,7 +92,7 @@ def _case_context(case):
         box = _box(candidate['box'])
         _check(crop and crop['key'] == key and crop['digest'] == candidate['digest'] and
                key not in keys and crop['page'] and crop['page']['digest'] == page['digest'] and
-               crop['page']['key'] == page_key and crop['payload']['source'] == page['payload']['source'] and
+               crop['page']['key'] == page_key and wf_same_source(crop['payload']['source'], page['payload']['source']) and
                _overlap(candidate['box'], crop['box_percent']) > .94)
         keys.add(key)
         item = dict(box=box, url=_url('workbench_compare', crop=key, crop_revision=crop['digest']),
@@ -109,7 +110,7 @@ def _case_context(case):
         _check(passage and passage['key'] == offer['key'] and passage['page'])
         target = passage['page']
         _page_bound(target, target['key'], offer['source'], offer['leaf'], offer['revision'])
-        _check(passage['payload']['source'] == target['payload']['source'] and
+        _check(wf_same_source(passage['payload']['source'], target['payload']['source']) and
                passage['payload']['page_key'] == target['payload']['page_key'] and
                type(offer['block']) is int and offer['block'] >= 0 and offer['text'])
         offers.append({**offer, 'page': target['payload']['page_key'], 'box': _box(offer['box']),

@@ -34,6 +34,34 @@
     <a href="{% url 'workbench_reading' %}">OCR und Handschrift</a>
   </nav>
   {% if offline %}<p role="alert" class="notice">Die Suche konnte nicht abgeschlossen werden. Bitte versuchen Sie es mit einem genaueren Begriff erneut.</p>
+  {% elif full %}
+    <h2>Vertiefte Recherche</h2>
+    <form class="wb-archive-query" action="{% url 'archive_research' %}" method="get" role="search">
+      <label>Frage{% if unit %} · {{ unit }}{% endif %}
+        <input name="q" type="search" value="{{ q }}" maxlength="160" required>
+      </label>
+      <input type="hidden" name="scope" value="full">
+      <input type="hidden" name="question_id" value="{{ question_id }}">
+      <input type="hidden" name="unit" value="{{ unit }}">
+      {% for key in seeds %}<input type="hidden" name="seed" value="{{ key }}">{% endfor %}
+      <button>Erneut recherchieren</button>
+    </form>
+    {% if seeds %}<p>Ausgangsfotos ({{ seeds|length }}) und ihre Kopien werden ausgeschlossen. Gespeicherte Ausschlüsse werden geprüft.</p>{% endif %}
+    <p><a href="?q={{ q|urlencode }}&amp;unit={{ unit|urlencode }}">Zur normalen Suche</a></p>
+    {% if cancelled %}
+      <p role="alert" class="notice">Recherche unterbrochen. Nur abgeschlossene Suchläufe werden angezeigt.</p>
+    {% else %}
+      <p role="status">Recherche abgeschlossen · {{ full_result.budget.lookups }} Suchläufe · bis zu {{ full_result.budget.hops }} Folgeschritte</p>
+    {% endif %}
+    <h2>Direkte Fundstellen ({{ direct|length }})</h2>
+    {% for item in direct %}
+      {% include 'research_web/full_evidence.html' %}
+    {% empty %}{% if not cancelled %}<p>Keine belegte Fundstelle zur Frage.</p>{% endif %}{% endfor %}
+    {% if further %}
+      <h2>Weitere Quellen ({{ further|length }})</h2>
+      <p>Die Verbindungen sind Recherchehinweise. Prüfen Sie die Fundstellen vor einer Zuordnung.</p>
+      {% for item in further %}{% include 'research_web/full_evidence.html' %}{% endfor %}
+    {% endif %}
   {% else %}
     {% if seed %}
     <form class="rs-form" role="search">
@@ -133,6 +161,7 @@
     {% endif %}
     {% if q %}
       <h2>Fundstellen für „{{ q }}“</h2>
+      <p><a href="?scope=full&amp;q={{ q|urlencode }}&amp;unit={{ unit|urlencode }}">Vertiefte Recherche starten</a> · Hinweise in weiteren Quellen verfolgen</p>
       {% if word_part %}
         <p>Bis zu 40 Fundstellen mit diesem Wortteil, nach Sammlung geordnet.
           <a href="?q={{ q|urlencode }}&amp;unit={{ unit|urlencode }}">Zur normalen Suche</a></p>
@@ -186,6 +215,14 @@
       {% if seed %}<h2>Ausgangsbild</h2><div class="rs-source">{% include 'research_web/research_image.html' with hit=seed %}</div>
       {% elif record.image %}<div class="rs-source">{% include 'research_web/research_image.html' with hit=record %}</div>
       {% else %}{% include 'research_web/research_hit.html' with hit=record %}{% endif %}
+      {% if record.photo_eligible %}
+        <form class="wb-archive-query" action="{% url 'archive_research' %}" method="get">
+          <input type="hidden" name="scope" value="full">
+          <input type="hidden" name="seed" value="{{ record.key }}">
+          <label>Frage zu diesem Foto<input type="search" name="q" maxlength="160" required></label>
+          <button>Weitere Quellen suchen</button>
+        </form>
+      {% endif %}
       {% if record.path %}<small>Quelle · {{ record.path }}</small>{% endif %}
       {% if related %}<h2>Belege zur Aufnahme oder Seite</h2>{% for hit in related %}{% include 'research_web/research_hit.html' %}{% endfor %}{% endif %}
       {% if description %}

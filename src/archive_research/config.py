@@ -1,6 +1,7 @@
 """Explicit application configuration, shared by installed CLI and Django."""
 from dataclasses import dataclass
 import os
+import sys
 from pathlib import Path
 import tomllib
 
@@ -36,6 +37,10 @@ class Configuration:
         return cls(project_file, machine_file, p, m, root)
 
     def activate(self):
+        registry = sys.modules.get(__package__ + '.unit_config')
+        if registry is not None:
+            require(registry.registry(self.runtime_root) == registry.UNITS,
+                    'Unit definitions changed. Restart with the selected configuration.')
         os.environ['ARCHIVE_RESEARCH_PROJECT'] = str(self.project_file)
         os.environ['ARCHIVE_RESEARCH_MACHINE'] = str(self.machine_file)
 

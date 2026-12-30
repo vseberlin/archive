@@ -5,7 +5,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from archive_research.extract_import import iter_extract_rows
-from archive_research.unit_config import CORE, UNIT_FOLDERS
+from archive_research.unit_config import CORE, UNIT_FOLDERS, UNITS
 from archive_research.workbench_dinov3 import PILOT_UNITS, iter_dinov3_rows
 from archive_research.workbench_dinov3_batch import BATCH_PROJECTION, BATCH_UNITS, iter_dinov3_batch_rows
 from archive_research.web.ingest.postgres_projection import encode, refresh
@@ -16,7 +16,7 @@ class Command(BaseCommand):
     requires_system_checks = []
 
     def add_arguments(self, parser):
-        parser.add_argument('--unit', choices=sorted(UNIT_FOLDERS), action='append')
+        parser.add_argument('--unit', choices=sorted(UNITS), action='append')
         modes = parser.add_mutually_exclusive_group()
         modes.add_argument('--all', action='store_true', help='Rebuild the catalogue and installed extract projections.')
         modes.add_argument('--extracts', action='store_true',

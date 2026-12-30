@@ -125,7 +125,7 @@ class VocabularyTests(SimpleTestCase):
         with (patch.object(view.transaction, 'atomic'),
               patch.object(view.archive_search, 'text_hits', return_value=rows) as lookup):
             result = view.hints('Messgera\u0308t', 'feb', original)
-        lookup.assert_called_once_with('"Messinstrument"', 'feb', limit=20)
+        lookup.assert_called_once_with('"Messinstrument"', 'feb', limit=20, exclude=view.historical.staff_only)
         self.assertEqual([r['key'] for r in original], ['a'])
         extra, = result['hits']
         self.assertEqual((extra['key'], extra['via']), ('b', 'Meßinstrumente'))

@@ -8,6 +8,7 @@ from django.urls import reverse
 
 from archive_research.common import ReviewError
 from ..search import workbench_records as search
+from ..search.historical import wf_same_source
 from .article_reading import article_for_detail
 from .case_bindings import box, load_case_binding
 from ..history.records import check_binding, checked_cases
@@ -110,11 +111,12 @@ def _printed_line(binding, caption, crop):
     if not crop or crop['key'] != caption.crop_key:
         return None
     page = crop.get('page')
-    if (not page or page['payload']['source'] != binding.page_pdf or crop['payload']['source'] != binding.page_pdf
+    if (not page or not wf_same_source(page['payload']['source'], binding.page_pdf)
+            or not wf_same_source(crop['payload']['source'], binding.page_pdf)
             or tuple(crop['payload']['box_pdf_pt_xyxy']) != caption.pdf_figure):
         return None
     line = next((row for row in crop['captions'] if row['key'] == caption.passage_key), None)
-    if (not line or line['payload']['source'] != binding.page_pdf
+    if (not line or not wf_same_source(line['payload']['source'], binding.page_pdf)
             or tuple(line['payload']['box_pdf_pt_xyxy']) != caption.pdf_line):
         return None
     return line
@@ -172,7 +174,7 @@ def _edit_url(photo, crop, line):
 
 def _saved_lines(binding, store, photo, crop, caption_line):
     for line in crop['captions']:
-        if line['key'] == caption_line['key'] or line['payload']['source'] != binding.page_pdf:
+        if line['key'] == caption_line['key'] or not wf_same_source(line['payload']['source'], binding.page_pdf):
             continue
         try:
             state = store.line(crop, line)

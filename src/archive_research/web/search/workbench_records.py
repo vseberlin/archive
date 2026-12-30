@@ -175,6 +175,7 @@ def visual_neighbors(photo_key, *, alias='workbench'):
             WHERE candidate.unit = 'wf-sender' AND candidate.kind = 'embedding'
               AND candidate.embedding IS NOT NULL
               AND candidate.{historical.CROP_FLAG} AND target_revision IS NOT NULL
+              AND {historical.registered_path("candidate.payload#>>'{source,path}'", 'candidate.unit')}
         ), nearest AS (
             SELECT region_key, vector_space, method, photo_revision, crop_revision, min(distance) AS distance
             FROM ranked WHERE distance IS NOT NULL
@@ -201,12 +202,12 @@ def visual_neighbors(photo_key, *, alias='workbench'):
 def _wf_record(kind, key, alias):
     if not key:
         return None
-    eligibility = {'page': historical.wf_page_sql, 'region': historical.wf_region_sql}.get(
-        kind, historical.visual_sql)
+    eligibility = {'page': historical.wf_page_sql, 'region': historical.wf_region_sql}.get(kind)
+    allowed = eligibility('record') if eligibility else historical.TEXT_SQL
     matches = _rows(alias, f"""
         SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
         FROM workbench.record WHERE unit = 'wf-sender' AND kind = %s AND record_key = %s
-          AND {eligibility('record')}
+          AND {allowed}
     """, [kind, key])
     return next(iter(matches), None)
 
@@ -217,7 +218,9 @@ def _parent_page(payload, alias):
 
 
 def _same_source_page(payload, page):
-    if page and historical.wf_source_identity(page['payload']['source']) == historical.wf_source_identity(payload['source']):
+    if (page and historical.wf_same_source(page['payload']['source'], payload['source'])
+            and page['payload'].get('page_key', payload['page_key']) == payload['page_key']
+            and page['payload'].get('object_key') == payload.get('object_key')):
         return page
     return None
 
@@ -236,7 +239,8 @@ def _box_percent(box, size):
 
 
 def _with_page(record, alias):
-    return _with_geometry(record, _parent_page(record['payload'], alias))
+    page = _parent_page(record['payload'], alias)
+    return _with_geometry(record, page) if page else None
 
 
 def _with_geometry(record, page):
@@ -269,8 +273,7 @@ def get_crop(region_key, *, alias='workbench'):
             FROM workbench.record WHERE unit = 'wf-sender' AND kind = 'passage'
               AND record_key = ANY(%s) AND payload->>'method' = 'caption' AND {historical.TEXT_SQL}
         """, [keys]) if record['payload'].get('page_key') == payload['page_key']
-            and historical.wf_source_identity(record['payload']['source'])
-            == historical.wf_source_identity(payload['source'])}
+            and historical.wf_same_source(record['payload']['source'], payload['source'])}
     crop['captions'] = [captions[key] for key in keys if key in captions]
     return _with_page(crop, alias)
 
@@ -296,11 +299,11 @@ def passage_batch(rows, *, alias='workbench'):
         cursor.execute(f"""
             SELECT record.record_key
             FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[])
-                AS want(key, revision, payload, text)
+                AS want(key, revision, expected_payload, text)
             JOIN workbench.record ON record.unit='wf-sender' AND record.kind='passage'
                 AND record.record_key=want.key AND record.content_sha256=want.revision
-            WHERE record.payload=want.payload::jsonb AND record.search_text=want.text
-              AND record.payload->>'method'='caption' AND {historical.visual_sql('record')}
+            WHERE record.payload=want.expected_payload::jsonb AND record.search_text=want.text
+              AND record.payload->>'method'='caption' AND {historical.WF_PASSAGE_SQL}
         """, [list(selected), [row['revision_hash'] for row in selected.values()],
               [json.dumps(row['payload']) for row in selected.values()],
               [row['text'] for row in selected.values()]])
@@ -313,11 +316,14 @@ def passage_batch(rows, *, alias='workbench'):
         pages = {row['key']: row for row in _rows(alias, f"""
             SELECT record_key AS key, payload::text, search_text AS text, content_sha256 AS digest
             FROM workbench.record WHERE unit='wf-sender' AND kind='page' AND record_key=ANY(%s)
-              AND {historical.visual_sql('record')}
+              AND {historical.wf_page_sql('record')}
         """, [sorted(set(parents.values()))])}
-        for key, passage in passages.items():
+        for key, passage in list(passages.items()):
             page = _same_source_page(passage['payload'], pages.get(parents[key]))
-            _with_geometry(passage, page)
+            if page:
+                _with_geometry(passage, page)
+            else:
+                del passages[key]
     return passages
 
 
@@ -330,7 +336,14 @@ def page_crops(page_key, *, alias='workbench'):
     page = get_page(page_key, alias=alias)
     if not page:
         return []
-    payload = page['payload']
+    # Older parent payloads can omit the redundant leaf ID. Use the same
+    # canonical key as the parent join, keeping the indexed child filter.
+    try:
+        leaf, = json.loads(page_key.split(':', 2)[2])
+    except (ValueError, TypeError, IndexError):
+        return []
+    if not isinstance(leaf, str) or _key('wf-sender', 'page', leaf) != page_key:
+        return []
     return _rows(alias, f"""
         SELECT record_key AS key, payload::text
         FROM (
@@ -343,4 +356,4 @@ def page_crops(page_key, *, alias='workbench'):
         ORDER BY (payload->'page_box_xyxy'->>1)::integer,
                  (payload->'page_box_xyxy'->>0)::integer, record_key
         LIMIT 30
-    """, [payload['page_key'], page_key])
+    """, [leaf, page_key])

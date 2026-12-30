@@ -1,5 +1,6 @@
 """Shared collection metadata. Readers still validate their own source contracts."""
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import re
 import tomllib
@@ -20,6 +21,10 @@ class Unit:
     formats: tuple = ()
     lookups: tuple = ()
     dino: tuple = ()
+    media: tuple = ()
+    internal_research: bool = False
+    automated_analysis: bool = False
+    public_export: bool = False
 
 
 def load(data):
@@ -35,13 +40,21 @@ def load(data):
                 and folder.rstrip(' .')==folder and folder.casefold() not in folders, 'Unsafe or duplicate unit folder')
         folders.add(folder.casefold())
         values = dict(spec,folder=folder)
-        for field in ('aliases','formats','lookups','dino'):
+        for field in ('aliases','formats','lookups','dino','media'):
             seq = spec.get(field,[])
             require(isinstance(seq,list) and all(isinstance(s,str) and s and s.isprintable() and s.strip()==s for s in seq)
                     and len(seq)==len(set(seq)), 'Invalid unit options')
             values[field] = tuple(seq)
-        require(spec.get('type') in ('newspaper','photographs','documents','objects'), 'Unknown collection type')
+        require(spec.get('type') in ('newspaper','photographs','documents','objects','mixed'), 'Unknown collection type')
         u = Unit(slug, **values)
+        purposes = ('internal_research','automated_analysis','public_export')
+        if u.type == 'mixed':
+            require(u.media and set(u.media) <= {'photo','document','audio','video'}
+                    and not (u.lookups or u.formats or u.dino or u.catalogue or u.inventory_prefix)
+                    and all(spec.get(k) is False for k in purposes),
+                    'Mixed collections require declared media and closed defaults')
+        else:
+            require(not set(spec).intersection((*purposes, 'media')), 'Mixed options on a legacy reader')
         require(isinstance(u.requires_context, bool) and u.catalogue in ('','photo','issue')
                 and isinstance(u.inventory_prefix,str) and re.fullmatch('[A-Z0-9]*',u.inventory_prefix)
                 and set(u.lookups)<= {'research','photo','figure'}
@@ -60,15 +73,42 @@ def load(data):
     return units
 
 
-UNITS = load(tomllib.loads(Path(__file__).with_name('units.toml').read_text(encoding='utf-8')))
-UNIT_FOLDERS = {k:u.folder for k,u in UNITS.items()}
-CORE = {k:u.folder for k,u in UNITS.items() if u.catalogue}
+def _core(units):
+    """Keep the photo and issue adapters in gallery order regardless of TOML order."""
+    # Reassigning these legacy identities would reinterpret stored citations.
+    bindings = {'tfa': ('photo', 'tfa'), 'wf-sender': ('issue', 'wf-sender')}
+    require({k: (u.catalogue, u.folder) for k, u in units.items() if u.catalogue} == bindings,
+            'Incompatible catalogue binding')
+    require(units['tfa'].inventory_prefix == 'TFA', 'Changed inventory namespace')
+    return {k: units[k].folder for k in bindings}
 
-# These legacy adapters have fixed identity, verification and file contracts.
-# Reassigning their slugs would reinterpret existing evidence.
-require({k:(UNITS[k].catalogue,folder) for k,folder in CORE.items()} ==
-        {'tfa':('photo','tfa'),'wf-sender':('issue','wf-sender')}, 'Incompatible catalogue binding')
-require(UNITS['tfa'].inventory_prefix=='TFA', 'Changed inventory namespace')
+
+def registry(runtime=None):
+    """Merge private additions before readers cache any derived definitions."""
+    data = tomllib.loads(Path(__file__).with_name('units.toml').read_text(encoding='utf-8'))
+    if runtime is not None:
+        from .common import plain_file
+        path = plain_file(runtime / 'units.toml')
+        if path.exists():
+            additions = tomllib.loads(path.read_text(encoding='utf-8'))
+            new = load(additions)
+            require(not new.keys() & data['units'].keys(), 'Cannot replace installed unit identities')
+            require(all(u.type == 'mixed' for u in new.values()), 'Use a supported runtime reader')
+            data['units'].update(additions['units'])
+    return load(data)
+
+
+def _runtime():
+    if os.environ.get('ARCHIVE_RESEARCH_PROJECT') or os.environ.get('ARCHIVE_RESEARCH_MACHINE'):
+        from .config import Configuration
+        return Configuration.load().runtime_root
+
+
+UNITS = registry(_runtime())
+# Existing file, extraction and media readers only understand the legacy layout.
+# Registration exposes a unit for discovery, never for those readers.
+UNIT_FOLDERS = {k:u.folder for k,u in UNITS.items() if u.type != 'mixed'}
+CORE = _core(UNITS)
 
 
 def catalogue(unit):

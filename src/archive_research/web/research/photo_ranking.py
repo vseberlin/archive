@@ -78,7 +78,7 @@ def annotate_study(items, sources, terms):
     if not seeds and not terms:
         return items
     def annotate(i):
-        if i.get('crop') and not i.get('reviewed'):
+        if i.get('staff_only') or (i.get('crop') and not i.get('reviewed')):
             return
         nearby = i['reviewed'] if i.get('crop') else i.get('snippet') or i.get('text') or ''
         if i.get('kind') == 'Foto':

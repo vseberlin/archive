@@ -11,6 +11,7 @@ from archive_research import sift_retrieval as sift
 from archive_research.common import atomic_write
 from archive_research.contracts import encoded
 from archive_research.web.search import sift_bindings as bindings
+from archive_research.web.search import reproduction_search, visual_search
 
 
 class SiftBindingsTests(SimpleTestCase):
@@ -36,6 +37,22 @@ class SiftBindingsTests(SimpleTestCase):
 
     def _publish(self):
         atomic_write(bindings.cache_path(), encoded(self.document).encode())
+
+    def test_search_loads_cached_galleries_in_order_and_filters_before_loading(self):
+        self._publish()
+        self.addCleanup(reproduction_search._index.cache_clear)
+        self.addCleanup(visual_search._extra.cache_clear)
+        warnings = []
+        with patch.object(visual_search, 'connections') as connections:
+            cursor = connections['workbench'].cursor.return_value.__enter__.return_value
+            cursor.fetchall.return_value = self.imports
+            galleries = visual_search._galleries(set(), warnings)
+            self.assertEqual([rows[0]['key'] for rows, _ in galleries], ['tfa', 'wf-sender', 'archive'])
+            with patch.object(bindings, '_index_path', side_effect=OSError) as path:
+                self.assertEqual(visual_search._galleries({'archive', 'tfa'}, warnings), [])
+                self.assertEqual([call.args[0] for call in path.call_args_list], ['tfa', 'archive'])
+        self.assertEqual(warnings, ['SIFT-Index fehlt oder ist veraltet · tfa',
+                                    'SIFT-Index fehlt oder ist veraltet · weitere Sammlungen'])
 
     def test_valid_cache_preserves_gallery_order_and_checks_index(self):
         self._publish()

@@ -101,12 +101,21 @@ def proposed_leads(plan):
 
 
 def additions(reference, result):
-    """Reject changes to direct evidence or the order of previous sources."""
-    def keys(trace):
-        return [item['path'][-1]['key'] for item in trace['additional']]
-
-    original = keys(reference)
-    current = keys(result)
-    if reference['direct'] != result['direct'] or [key for key in current if key in original] != original:
+    """Require the full earlier citations, order, and independent source identities."""
+    if any(result.get('locators', {}).get(key) != value
+           for key, value in reference.get('locators', {}).items()):
+        raise ValueError('Evidence locator changed')
+    original = reference['additional']
+    current = result['additional']
+    if (reference['topic'] != result['topic'] or reference['direct'] != result['direct']
+            or current[:len(original)] != original):
         raise ValueError('Direct evidence changed or a previous source was lost or reordered')
-    return [key for key in current if key not in original]
+    observed = list(result['direct']) + [item['path'][-1] for item in current]
+    keys = set()
+    identities = []
+    for item in observed:
+        if item['key'] in keys or item['source'] in identities:
+            raise ValueError('Duplicate evidence')
+        keys.add(item['key'])
+        identities.append(item['source'])
+    return [item['path'][-1]['key'] for item in current[len(original):]]

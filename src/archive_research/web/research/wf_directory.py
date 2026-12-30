@@ -16,6 +16,7 @@ from archive_research.unit_config import label
 from ..ui import workbench_media as media
 from ..search import historical, workbench_records as search
 from ..links import _media_url, _url
+from .wf_graph import edition_plan
 
 
 WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
@@ -256,19 +257,16 @@ class Directory:
             return None
         box = dict(zip(('left', 'top', 'width', 'height'), [round(100*x, 5) for x in row['box']], strict=True))
         result = {**row, **page, 'reason': reason, 'box': box}
-        plan = self.packet['plans'].get(row['plan'])
-        if plan and row['building'] and plan['year'] == row['year']:
-            books = self.packet['books']
-            i, j = row['page'].split('/')[0], plan['page'].split('/')[0]
-            # A second volume can point to the first volume of the same edition.
-            if books[i]['key'] == books[j]['key'] and plan['page'] == row['plan']:
-                legend = self.page(plan['page'], plan['sha'])
-                if legend:
-                    legend.update(text=plan['legend'], note=plan['note'], doc=books[j]['key'])
-                    point = plan['points'].get(row['building'])
-                    if point:
-                        legend['point'] = dict(left=round(100*point[0], 5), top=round(100*point[1], 5))
-                    result['legend'] = legend
+        plan = edition_plan(row, self.packet['books'], self.packet['plans'])
+        if plan:
+            legend = self.page(plan['page'], plan['sha'])
+            if legend:
+                book = self.packet['books'][plan['page'].split('/')[0]]
+                legend.update(text=plan['legend'], note=plan['note'], doc=book['key'])
+                point = plan['points'].get(row['building'])
+                if point:
+                    legend['point'] = dict(left=round(100*point[0], 5), top=round(100*point[1], 5))
+                result['legend'] = legend
         return result
 
     def group(self, name, year=None, text='', *, expanded=False):

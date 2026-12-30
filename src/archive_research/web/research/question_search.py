@@ -206,6 +206,7 @@ PARENT_LIMIT = 3
 LOOKUPS_PER_HOP = 6
 CANDIDATES_PER_LOOKUP = 40
 HOPS = 2
+FULL_TIMEOUT_SQL = "SET LOCAL statement_timeout = '90s'"
 
 # A printed named group is a useful search phrase, not a personnel assertion.
 GROUP = re.compile(r'\b(?:(?:Gruppe|Brigade|Kollektiv(?:e?s)?)\s+[„"»]?'
@@ -216,10 +217,11 @@ GROUP = re.compile(r'\b(?:(?:Gruppe|Brigade|Kollektiv(?:e?s)?)\s+[„"»]?'
 def _evidence(row, identity, scope, match):
     text = row['text']
     start, end = text_evidence.excerpt_span(text, scope)
-    return dict(key=row['key'], unit=row['unit'], kind=row['kind'],
+    return dict(key=row['key'], unit=row['unit'], kind=row['kind'], score=row.get('score'),
                 revision=row['revision_hash'], correction=row.get('correction', ''),
                 source=json.loads(json.dumps(identity)), span=[start, end], scope_span=list(scope),
-                text=text[start:end], match_span=list(match), match=text[slice(*match)])
+                text=text[start:end], match_span=list(match), match=text[slice(*match)],
+                **({'citation':row['graph_citation']} if 'graph_citation' in row else {}))
 
 
 def _scope_text(evidence):
@@ -302,8 +304,30 @@ def _leads(evidence, names):
                 yield ('label', phrase, match.span())
 
 
+def _dated_witness(passage, lead, directory):
+    # Mask all lead occurrences without moving offsets. A cost centre printed
+    # as a four-digit number must never double as its own publication year.
+    text = _pattern(lead).sub(lambda m: ' ' * len(m[0]), passage)
+    label = _pattern(directory['label'])
+    matches = list(label.finditer(text))
+    if not matches or any(re.match(r'[-./–]\w|,\d', text[m.end():]) for m in matches):
+        return False
+    if directory.get('field') == 'unit' and any(re.match(r'\s+\d{1,3}\b', text[m.end():]) for m in matches):
+        return False
+    text = label.sub(' ', text)
+    # A range (including an abbreviated end year) is not an exact edition.
+    if re.search(r'\b(?:18|19|20)\d{2}\s*(?:[-–—/]|bis\b)\s*\d', text, re.I):
+        return False
+    if re.search(r'\b(?:Kostenstelle|Kst\.?|Durchwahl|Gebäude|Bau|Telefon|Tel\.?)\s*:?\s*\d{4}\b',
+                 text, re.I):
+        return False
+    years = re.findall(r'(?<![\w/–—-])(?:18|19|20)\d{2}(?!\w)', text)
+    return set(years) == {str(directory['year'])}
+
+
 def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
-              identity=None, replay=None, alternatives_only=False, hops=HOPS, on_direct_batch=None):
+              identity=None, replay=None, alternatives_only=False, hops=HOPS, on_direct_batch=None,
+              supplements=(), blocked=None, on_evidence=None, graph_accept=None, on_followup_batch=None, graph_path=None):
     """Run one sanitized question and optionally verify an earlier complete trace.
 
     ``search`` implements text_hits(query, limit=..., exclude=...). ``resolve``
@@ -312,6 +336,12 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
     ``identity`` returns a hashable independent-source identifier. The default
     uses current page/photo equivalence; the frozen caller may extend it across
     collections. ``names`` is the validated directory surname mapping.
+    Optional, pre-screened lead providers run in order after ordinary recursion.
+    Each receives one cited parent and returns literal leads scoped to that
+    parent. A graph lead also pins the permitted target occurrence. Providers
+    cannot supply search results or extend the per-hop or source limits.
+    A provider may expose dated, source-bound directory starts for explicit
+    queries. These are lookup parents only and never enter direct results.
     """
     if not 0 <= hops <= HOPS:
         raise ValueError('Invalid question depth')
@@ -349,7 +379,12 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
             if seeds.intersection((row['key'], payload.get('object_key'), payload.get('page_key'),
                                    payload.get('region_key'), payload.get('prior_record'))):
                 return 'excluded'
-            row = evidence_search.located(row)
+            if graph_path and graph_path.is_mixed(row):
+                # Only a verified target may introduce a mixed follow-up.
+                if not hop or row['key'] not in graph_path.mixed_targets:
+                    return 'excluded'
+            else:
+                row = evidence_search.located(row)
             if not row:
                 return 'unavailable'
             leaf = identity(row)
@@ -366,7 +401,31 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
                 context = parent['context'] if parent else None
                 anchor_strong, anchor_words = ((strong, words) if current_anchor == query
                                                else ([current_anchor], []))
+                directory = parent['path'][0].get('directory') if parent else None
+                if directory:
+                    # An exact typed start requires both its identifier and its
+                    # year on every independent witness, including hop two.
+                    anchor_strong, anchor_words = [directory['label'], str(directory['year'])], []
+                    source = archive_search.source_of(row)
+                    if (row['key'] in (directory['pdf'], parent['path'][0]['key'])
+                            or (source.get('sha256') or '').removeprefix('sha256:') == directory['sha256']
+                            or row.get('path') == directory['path']):
+                        continue
                 for bind in scopes(row['text'], anchor_strong, anchor_words, current_lead):
+                    if directory:
+                        passage = row['text'][slice(*bind[0])]
+                        if not _dated_witness(passage, current_lead, directory):
+                            continue
+                    if parent and graph_accept and (directory or parent['binding'].get('target')
+                            or any(link.get('target') for link in parent['links'])):
+                        if not graph_accept(row, parent['path']):
+                            continue
+                    target = parent['binding'].get('target') if parent else None
+                    if target and (row['key'] != target['key'] or row['revision_hash'] != target['revision']
+                                   or (row.get('correction') or '') != target['correction']
+                                   or list(bind[1]) != target['span']
+                                   or row['text'][slice(*bind[1])] != target['quote']):
+                        continue
                     if context is not None:
                         passage = row['text'][slice(*bind[0])]
                         shared = context & _shared_context(passage, current_lead, strong, words)
@@ -380,6 +439,9 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
                         people = {_phrase_key(name) for _, name in _full_names(
                             _pattern(current_anchor).sub(' ', passage), names)}
                         if people and not question_people.intersection(people):
+                            continue
+                    if parent and graph_path and (target or any(link.get('target') for link in parent['links'])):
+                        if not graph_path.check(parent, row):
                             continue
                     return leaf, _evidence(row, leaf, *bind), row, index
             return 'outside_question'
@@ -399,6 +461,9 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
             decisions[key] = 'duplicate' if duplicate else 'eligible'
             return duplicate
 
+        if graph_path:
+            graph_path.mixed_targets = {p['binding']['target']['key'] for p in parents
+                                        if p['binding'].get('target', {}).get('link')}
         rows = search(expression, limit=CANDIDATES_PER_LOOKUP, exclude=skipped)
         accepted, witnesses, display = [], [], []
         for raw in rows[:CANDIDATES_PER_LOOKUP]:
@@ -406,6 +471,8 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
             if not isinstance(found, str):
                 leaf, evidence, resolved, index = found
                 seen.add(leaf)
+                if on_evidence is not None:
+                    on_evidence(resolved, evidence)
                 accepted.append(evidence)
                 witnesses.append(index)
                 if on_direct_batch and not hop:
@@ -438,11 +505,66 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
     frontier = [(query, [evidence], used_terms, []) for evidence in direct[:PARENT_LIMIT]]
     additional = []
     searched = set()
-    for hop in range(1, hops + 1):
+    spent = Counter()
+
+    def leads(parent, provider):
+        if (graph_path and provider is not graph_path
+                and graph_path.is_mixed(graph_path.seen.get(parent['key']))):
+            return
+        if provider is None:
+            for role, phrase, span in _leads(parent, names):
+                yield role, phrase, span, None
+            return
+        text = _scope_text(parent)
+        if description_leads.UNCERTAIN.search(text):
+            return
+        if 'directory' in parent:
+            yield 'directory', text, (0, len(text)), None
+            return
+        for proposal in provider(parent):
+            start, end = proposal['span']
+            offset = parent['scope_span'][0]
+            if not offset <= start < end <= parent['scope_span'][1]:
+                continue
+            raw = text[start-offset:end-offset]
+            role = proposal['role']
+            phrase = proposal['phrase']
+            target = proposal.get('target')
+            if role == 'ocr_compound':
+                if target is not None or raw == phrase or re.sub(r'[-¬\u00ad][ \t]*', '', raw) != phrase:
+                    continue
+            elif role == 'graph':
+                if not target or raw != phrase or target['key'] == parent['key']:
+                    continue
+            else:
+                raise ValueError('Unknown supplemental lead')
+            if not re.fullmatch(r'[\w .ÄÖÜäöüß-]{3,80}', phrase) or ' OR ' in phrase:
+                continue
+            yield role, phrase, (start-offset, end-offset), target
+
+    def expand(front, hop, provider):
         following = []
+        graph_lookup = graph_path is not None and provider is graph_path
         grouped = {}
-        for anchor, path, used, bindings in frontier:
-            for role, phrase, span in _leads(path[-1], names):
+        starts = getattr(provider, 'starts', None)
+        if hop == 1 and starts is not None:
+            # This provider serves only the separately labelled WF panel. Its
+            # roots replace its input frontier. All actual lookups and accepted
+            # sources still spend the remaining shared budget.
+            front = []
+            for root in starts(query, seeds, PARENT_LIMIT):
+                proof = root['directory']
+                if (proof['query'] != query or proof['checked'] is not True
+                        or root['key'] in seeds or proof['pdf'] in seeds
+                        or not root['revision'] or not proof['pdf_revision']
+                        or not re.fullmatch(r'[\w .-]{2,80}', root['text'])
+                        or ' OR ' in root['text'] or not root['text'].strip()):
+                    continue
+                front.append((query, [root], used_terms, []))
+                if len(front) == PARENT_LIMIT:
+                    break
+        for anchor, path, used, bindings in front:
+            for role, phrase, span, target in leads(path[-1], provider):
                 normalized = _phrase_key(phrase)
                 if normalized in used or '"' in phrase:
                     continue
@@ -454,33 +576,54 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
                 # The named-group detour remains explicitly context only.
                 # Otherwise the lead cannot also supply its own corroboration.
                 context = None
-                if new_anchor == query:
+                if new_anchor == query and 'directory' not in path[0]:
                     context = _shared_context(_scope_text(path[-1]), phrase, strong, words)
                     if not _supported(context, strong, words):
                         continue
                 search_key = (_phrase_key(new_anchor), normalized)
                 signature = (search_key, None if context is None else frozenset(context))
+                if 'directory' in path[0]:
+                    signature += ('directory', path[0]['key'])
+                # Identical text can lead to different pinned destinations.
+                if target:
+                    signature += (target['key'], target['revision'], tuple(target['span']))
                 if signature in searched:
                     continue
                 # Retain later parents even after selecting the last permitted
                 # lookup for this hop. New lookup keys still obey the limit.
-                if search_key not in grouped and len(grouped) == LOOKUPS_PER_HOP:
+                if ((not graph_lookup and search_key not in grouped
+                     and spent[hop] + len(grouped) >= LOOKUPS_PER_HOP)
+                        or len(additional) >= ADDITIONAL_LIMIT):
+                    if provider is not None and blocked:
+                        blocked(hop, path[-1]['key'], role, phrase)
                     continue
                 parents = grouped.setdefault(search_key, [])
-                if any(parent['path'] is path for parent in parents):
+                if any(parent['path'] is path and parent['binding'].get('target') == target for parent in parents):
                     continue
                 expression = (f'"{phrase}"' if new_anchor == phrase or len(anchor.split()) > 2
                               else followup_query(anchor, f'"{phrase}"'))
                 binding = dict(role=role, phrase=phrase, span=[path[-1]['scope_span'][0] + n for n in span])
+                if target:
+                    binding['target'] = target
                 parents.append(dict(anchor=new_anchor, path=path, used=used, links=bindings,
                                     binding=binding, context=context, expression=expression,
                                     signature=signature))
         for parents in grouped.values():
-            if len(additional) == ADDITIONAL_LIMIT:
-                break
+            if graph_lookup:
+                parents = graph_path.bound(parents, hop, CANDIDATES_PER_LOOKUP)
+                if not parents:
+                    continue
+            if len(additional) == ADDITIONAL_LIMIT or (graph_lookup and spent[hop] >= LOOKUPS_PER_HOP):
+                if provider is not None and blocked:
+                    for parent in parents:
+                        binding = parent['binding']
+                        blocked(hop, parent['path'][-1]['key'], binding['role'], binding['phrase'])
+                continue
+            spent[hop] += 1
             searched.update(parent['signature'] for parent in parents)
             first = parents[0]
             remaining = min(PARENT_LIMIT, ADDITIONAL_LIMIT - len(additional))
+            before = len(additional)
             for evidence, index in collect(first['expression'], first['anchor'], first['binding']['phrase'],
                                            parents=parents, hop=hop, limit=remaining):
                 parent = parents[index]
@@ -491,11 +634,33 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
                 following.append((new_anchor, next_path, [*parent['used'], _phrase_key(binding['phrase'])], links))
                 context_only = new_anchor != query or (group_context and not any(
                     _word_pattern(word).search(_scope_text(evidence)) for word in words))
+                scope = 'named_group_context' if context_only else 'question'
+                if 'directory' in next_path[0]:
+                    scope = 'directory_context'
                 additional.append(dict(hop=hop, question=query, lead=binding, links=links, path=next_path,
-                                       scope='named_group_context' if context_only else 'question'))
-        if len(additional) == ADDITIONAL_LIMIT:
-            break
-        frontier = following[:PARENT_LIMIT]
+                                       scope=scope))
+            if on_followup_batch and len(additional) > before:
+                on_followup_batch(additional[before:])
+        return following[:PARENT_LIMIT]
+
+    # Reserve the original follow-ups and their second hops before considering
+    # a new source. Revisit the same parents for each successive control.
+    levels = [frontier] + [[] for _ in range(hops)]
+    providers = (None, *supplements)
+    for position, provider in enumerate(providers):
+        # A newly reached parent still gets ordinary text and earlier controls
+        # on its next hop. Each older parent sees only the newly added provider.
+        fresh = []
+        for hop in range(1, hops + 1):
+            reached = []
+            if fresh:
+                for earlier in providers[:position]:
+                    reached.extend(expand(fresh, hop, earlier))
+            reached.extend(expand(levels[hop - 1], hop, provider))
+            levels[hop].extend(reached)
+            fresh = reached
+            if provider is None and len(additional) == ADDITIONAL_LIMIT:
+                break
     result = dict(topic=topic, direct=direct, additional=additional[:ADDITIONAL_LIMIT], trace=trace,
                   budget=dict(direct=DIRECT_LIMIT, direct_lookups=DIRECT_LOOKUPS, additional=ADDITIONAL_LIMIT,
                               parents=PARENT_LIMIT, hops=hops,
@@ -509,11 +674,27 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
 
 def research(topic, corpus, names, *, observe=None, **options):
     """Apply the same source, correction, and evidence rules at every lookup."""
+    exclude = corpus.policy(topic)
+    if options.get('hops', HOPS):
+        from django.conf import settings
+        factory = getattr(settings, 'ARCHIVE_GRAPH', None) if settings.configured else None
+        if factory is not None:
+            from .graph_search import GraphSearch
+            instance = factory(corpus)
+            if getattr(instance, 'resolve_mixed', None):
+                # Request-local and never enabled on quick retries or G0.
+                from copy import copy
+                corpus = copy(corpus)
+            graph = GraphSearch(instance, corpus, topic, names, exclude, options.get('on_evidence'))
+            if getattr(instance, 'resolve_mixed', None):
+                corpus._mixed_graph = graph.pinned_excerpt
+            options.update(supplements=(*options.get('supplements', ()), graph),
+                           on_evidence=graph.remember, graph_path=graph)
     search = corpus.question_candidates
     if observe:
         search = observe(search)
     return run_topic(topic, search=search, names=names, resolve=corpus.resolve,
-                     identity=corpus.identity, exclude=corpus.policy(topic), **options)
+                     identity=corpus.identity, exclude=exclude, **options)
 
 
 def retry_empty_page(query, unit, *, on_direct_batch=None, observe=None):

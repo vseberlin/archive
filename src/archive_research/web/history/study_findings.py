@@ -172,6 +172,39 @@ def binding_status(rows, index, field, key, resolve):
         return 'missing', saved
 
 
+def checked_dismissals(data, resolver_for, *, seeds=None, observe=None):
+    """Revalidate the latest exclusions per photograph. Replay can audit older bindings too."""
+    studies = {}
+    total = checked = 0
+    for row in map(json.loads, data.splitlines()):
+        if row.get('kind') == 'study':
+            total += 1
+            studies.setdefault(row['entity'], row.get('source'))
+    dismissed = {}
+    for entity, case in studies.items():
+        if seeds is not None and case and case['photos'][0]['key'] not in seeds:
+            continue
+        rows = history(data, case)
+        require(rows and rows[0]['entity'] == entity, 'Study could not be reopened')
+        checked += len(rows)
+        resolve = resolver_for(case)
+        for i, row in enumerate(rows):
+            latest = i == len(rows) - 1
+            if not latest and not observe:
+                continue
+            for field in (('sources', 'ignored') if observe else ('ignored',)):
+                for key in row['state'].get(field, {}):
+                    status, revision = binding_status(rows, i, field, key, resolve)
+                    if observe:
+                        observe(entity, row['revision'], field, key, status, latest)
+                    if latest and field == 'ignored' and status in ('current', 'compatible'):
+                        seed = (case or plan())['photos'][0]['key']
+                        if seeds is None or seed in seeds:
+                            dismissed.setdefault(seed, {})[key] = revision
+    require(seeds is not None or checked == total, 'Not every saved revision was audited')
+    return dismissed
+
+
 def reopen(rows, resolve, index=-1):
     """Adapt only a copy of the requested snapshot. Never edit the journal in place."""
     if not rows:

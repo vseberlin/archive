@@ -3,7 +3,7 @@ from urllib.parse import urlencode
 
 from django.urls import reverse
 
-from archive_research.unit_config import UNIT_FOLDERS
+from archive_research.unit_config import UNITS
 
 
 def _url(name, **params):
@@ -24,7 +24,7 @@ def search_origin(params):
     unit = params.get('from_unit', '')
     page = params.get('from_page', '1')
     scope = params.get('from_scope', '')
-    if (len(q) > 160 or '\x00' in q or (unit and unit not in UNIT_FOLDERS)
+    if (len(q) > 160 or '\x00' in q or (unit and unit not in UNITS)
             or not page.isascii() or not page.isdigit() or len(page) > 4
             or not 1 <= int(page) <= 1000 or scope not in ('', 'catalogue')
             or not (q or scope)):

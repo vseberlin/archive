@@ -8,6 +8,7 @@ import re
 from archive_research.contracts import require
 from archive_research.workbench_inputs import _stat_stamp
 from archive_research.evidence_files import open_evidence, verify_evidence
+from ..search.historical import wf_same_source
 
 SPACE = 'Displayed CropBox in PDF points, top-left origin, Poppler bbox layout'
 
@@ -38,7 +39,7 @@ def retained_words(passage, root):
     data = passage['payload']
     result, source = data['result'], data['source']
     require(result['selector']=='/words' and result['root']=='research' and
-            source == passage['page']['payload']['source'], 'Wrong text source')
+            wf_same_source(source, passage['page']['payload']['source']), 'Wrong text source')
     with open_evidence(root,result['path'],'wf-sender') as fp:
         stamp = verify_evidence(fp,result['sha256'])
         record = json.load(fp)

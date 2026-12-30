@@ -4,13 +4,15 @@ import csv
 import hashlib
 import io
 import json
+import re
 
 from django.db import connections, transaction
 
 from archive_research.web.search.historical import LOCAL_COLUMNS
 from archive_research.workbench_dinov3 import PILOT_PROJECTION
 from archive_research.workbench_dinov3_batch import BATCH_PROJECTION
-from archive_research.workbench_inputs import InputOfflineError, iter_unit_rows
+from archive_research.unit_config import CORE, UNITS, UNIT_FOLDERS
+from archive_research.workbench_inputs import InputOfflineError, ProjectionRow, _key, iter_unit_rows, mixed_permitted
 
 
 SEARCH_COLUMNS = ("""search_vector tsvector STORAGE MAIN GENERATED ALWAYS AS
@@ -56,8 +58,62 @@ def initialize(cursor):
     """)
 
 
-def stage_unit(cursor, unit, rows, *, extracts=False, embedding_projection=None, supplement=None):
+def _staff_pairs(unit, rows, grants):
+    """Project only verified pairs from a complete, independently reviewed snapshot.
+
+    The private caller verifies the approval and source receipts first. Neither
+    a catalogue row nor a unit default can issue its own grant.
+    """
+    for row in rows:
+        if row.unit != unit or row.kind != 'catalogue.objects' or not row.key.startswith(unit + ':catalogue.objects:'):
+            raise ValueError('Invalid staff metadata identity')
+        grant = grants.get((unit, row.key))
+        if not isinstance(grant, dict):
+            continue
+        meta = row.payload.get('metadata', {})
+        sections = (row.payload, meta, row.payload.get('source', {}), row.payload.get('content', {}))
+        if any(not isinstance(obj, dict) or obj.get('accession_hold_reason')
+               or any(obj.get(field) not in (None, '', 'publication blocked')
+                      for field in ('access_restriction','representation_access_restriction'))
+               for obj in sections):
+            continue
+        revision = row.payload.get('source_revision')
+        title, inventory = meta.get('title'), meta.get('inventory')
+        if (not all(isinstance(s, str) and s.strip() for s in (title, inventory))
+                or not isinstance(revision, str) or not re.fullmatch('[a-f0-9]{64}', revision)
+                or (revision, title, inventory) != (grant.get('revision'), grant.get('title'), grant.get('inventory'))
+                or not isinstance(grant.get('rule_id'), str) or not re.fullmatch('[a-f0-9]{64}', grant['rule_id'])):
+            continue
+        pair = dict(title=title, inventory=inventory)
+        payload = dict(metadata=pair, source_revision=revision)
+        permission = dict(**pair, target=row.key, source_revision=revision, rule=grant['rule_id'],
+                          folder=UNITS[unit].folder)
+        lines = [inventory, title]
+        # Existing title/inventory approvals never authorize excerpts. A scoped
+        # decision cannot fall back to those approvals on denial or expiry.
+        if set(grant) - {'unit', 'identity', 'revision', 'title', 'inventory', 'rule_id'}:
+            if not all(mixed_permitted(row, grant, 'internal_research', field) for field in pair):
+                continue
+            media = row.payload['media']
+            citations = []
+            if mixed_permitted(row, grant, 'internal_research', 'evidence'):
+                for part in row.payload['evidence']:
+                    citations.append({k:part[k] for k in ('page','stream','start_ms','end_ms','text') if k in part})
+                    lines.append(part['text'])
+            payload.update(media=media, citations=citations)
+            permission.update(media=media, citations=citations, purpose='internal_research', decision='allowed')
+        yield ProjectionRow(unit, row.kind, row.key, payload, '\n'.join(lines))
+        kind = 'permission.staff_metadata'
+        yield ProjectionRow(unit, kind, _key(unit, kind, row.key), permission)
+
+
+def stage_unit(cursor, unit, rows, *, extracts=False, embedding_projection=None, supplement=None,
+               staff_grants=None):
     counts = Counter()
+    if staff_grants is not None:
+        if unit not in UNITS or unit in CORE or extracts or embedding_projection or supplement:
+            raise ValueError('Invalid staff metadata scope')
+        rows = _staff_pairs(unit, rows, staff_grants)
     buffer = io.StringIO(newline='')
     writer = csv.writer(buffer)
     # FORCE_NOT_NULL preserves an empty search string. Optional vectors and
@@ -66,6 +122,8 @@ def stage_unit(cursor, unit, rows, *, extracts=False, embedding_projection=None,
             (unit, kind, record_key, payload, search_text, embedding, vector_space, content_sha256)
             FROM STDIN WITH (FORMAT CSV, FORCE_NOT_NULL (search_text))""") as copy:
         for row in rows:
+            if row.kind == 'permission.staff_metadata' and staff_grants is None:
+                raise ValueError('Grant records require a verified staff snapshot')
             if row.unit != unit or not row.kind or not row.key:
                 raise ValueError(f'Invalid import identity in {unit}')
             if row.kind.startswith('extract.') != extracts:
@@ -102,7 +160,7 @@ def stage_unit(cursor, unit, rows, *, extracts=False, embedding_projection=None,
             raise ValueError(f'{unit} requires one verified research supplement')
         return dict(sorted(counts.items()))
     required = 'embedding' if embedding_projection else 'extract.artifact' if extracts else 'catalogue.objects'
-    if not counts[required]:
+    if not counts[required] and staff_grants is None:
         raise ValueError(f'{unit} import contained no {required} records')
     if extracts and (not counts['extract.inventory'] or not (counts.keys() - {'extract.artifact', 'extract.inventory'})):
         raise ValueError(f'{unit} import contained no inventory or extract results')
@@ -139,8 +197,14 @@ def _verify_feb_pages(cursor, *, full_refresh):
 
 
 def refresh(units, holdings_root, research_root, *, alias='workbench', reader=iter_unit_rows,
-            progress=None, extracts=False, dinov3=False, embedding_projection=None):
+            progress=None, extracts=False, dinov3=False, embedding_projection=None, staff_grants=None, graph=None):
     """Readers see the preceding complete projection until the requested import commits."""
+    units = tuple(units)
+    if staff_grants is None and not set(units) <= UNIT_FOLDERS.keys():
+        raise ValueError('Unit outside legacy import scope')
+    if staff_grants is not None and (not set(units) <= UNITS.keys() - CORE.keys()
+                                     or extracts or dinov3 or embedding_projection):
+        raise ValueError('Invalid staff metadata scope')
     if dinov3:
         if embedding_projection is not None:
             raise ValueError('Choose one DINOv3 projection')
@@ -168,8 +232,11 @@ def refresh(units, holdings_root, research_root, *, alias='workbench', reader=it
                 # A disconnected source may fail after some COPY rows have been sent.
                 with transaction.atomic(using=alias):
                     rows = reader(unit, holdings_root=holdings_root, research_root=research_root)
-                    counts = stage_unit(cursor, unit, rows, extracts=extracts, embedding_projection=embedding_projection)
+                    counts = stage_unit(cursor, unit, rows, extracts=extracts, embedding_projection=embedding_projection,
+                                        staff_grants=staff_grants)
             except InputOfflineError as error:
+                if staff_grants is not None:
+                    raise
                 report[unit] = {'status': 'offline', 'reason': str(error)}
                 continue
             available.append(unit)
@@ -182,7 +249,15 @@ def refresh(units, holdings_root, research_root, *, alias='workbench', reader=it
         # A duplicate producer key aborts before the live projection changes.
         cursor.execute('CREATE UNIQUE INDEX ON workbench_stage (unit, kind, record_key)')
         cursor.execute('ANALYZE workbench_stage')
-        if embedding_projection:
+        if staff_grants is not None:
+            scope = "r.kind IN ('catalogue.objects','permission.staff_metadata')"
+            scope_params = []
+            cursor.execute("""SELECT 1 FROM workbench.record WHERE unit=ANY(%s)
+                              AND kind='catalogue.objects' AND NOT (payload ? 'source_revision') LIMIT 1""",
+                           [available])
+            if cursor.fetchone():
+                raise ValueError('Cannot replace an existing native catalogue with staff metadata')
+        elif embedding_projection:
             scope = """r.kind = 'embedding' AND r.payload->>'method' = 'dinov3'
                        AND r.payload->>'projection' = %s"""
             scope_params = [embedding_projection]
@@ -205,31 +280,49 @@ def refresh(units, holdings_root, research_root, *, alias='workbench', reader=it
             missing = cursor.fetchone()
             if missing:
                 raise ValueError(f'Missing or changed installed research supplement for {missing[0]}')
-        cursor.execute(f"""DELETE FROM workbench.record r
+        # Derive the exact delta from the three writes, inside the import lock.
+        if graph is not None:
+            graph.begin(cursor)
+        else:
+            cursor.execute("SELECT to_regclass('workbench.graph_fact')")
+            if cursor.fetchone()[0] is not None:
+                raise ValueError('Graph projection present. Supply the current graph policy for this import.')
+
+        def mutate(statement, params=()):
+            if graph is not None:
+                statement = ("WITH changed AS (" + statement +
+                             " RETURNING r.unit,r.kind,r.record_key) "
+                             "INSERT INTO pg_temp.graph_delta SELECT * FROM changed")
+            cursor.execute(statement, params)
+            return cursor.rowcount
+
+        deleted = mutate(f"""DELETE FROM workbench.record r
                           WHERE r.unit = ANY(%s) AND {scope} AND NOT EXISTS (
                             SELECT 1 FROM workbench_stage s
                             WHERE (r.unit,r.kind,r.record_key) = (s.unit,s.kind,s.record_key))""",
                        [available, *scope_params])
-        deleted = cursor.rowcount
-        cursor.execute("""UPDATE workbench.record r SET
+        updated = mutate("""UPDATE workbench.record r SET
                               payload=s.payload, search_text=s.search_text, embedding=s.embedding,
                               vector_space=s.vector_space, content_sha256=s.content_sha256
                           FROM workbench_stage s
                           WHERE (r.unit,r.kind,r.record_key) = (s.unit,s.kind,s.record_key)
                               AND r.content_sha256 <> s.content_sha256""")
-        updated = cursor.rowcount
-        cursor.execute("""INSERT INTO workbench.record
+        added = mutate("""INSERT INTO workbench.record AS r
                               (unit,kind,record_key,payload,search_text,embedding,vector_space,content_sha256)
                           SELECT s.unit,s.kind,s.record_key,s.payload,s.search_text,s.embedding,s.vector_space,s.content_sha256
                           FROM workbench_stage s WHERE NOT EXISTS (
                               SELECT 1 FROM workbench.record r
                               WHERE (r.unit,r.kind,r.record_key) = (s.unit,s.kind,s.record_key))""")
-        added = cursor.rowcount
+        if graph is not None:
+            report['graph'] = graph.finish(cursor, added + updated + deleted)
         for unit in available:
             cursor.execute('SELECT source_counts::text FROM workbench.unit_import WHERE unit=%s', [unit])
             previous = cursor.fetchone()
             kept = json.loads(previous[0]) if previous else {}
-            if not embedding_projection:
+            if staff_grants is not None:
+                kept = {kind: count for kind, count in kept.items()
+                        if kind not in ('catalogue.objects','permission.staff_metadata')}
+            elif not embedding_projection:
                 kept = {kind: count for kind, count in kept.items() if kind.startswith('extract.') != extracts}
             total_counts = {**kept, **report[unit]['counts']}
             if not extracts:
@@ -240,6 +333,9 @@ def refresh(units, holdings_root, research_root, *, alias='workbench', reader=it
                     total_counts['embedding'] = embedding_count
                 else:
                     total_counts.pop('embedding', None)
+            if staff_grants is not None and not (added or updated or deleted) and previous:
+                if json.loads(previous[0]) == total_counts:
+                    continue
             cursor.execute("""INSERT INTO workbench.unit_import (unit,source_counts)
                               VALUES (%s,%s::jsonb) ON CONFLICT (unit) DO UPDATE
                               SET source_counts=excluded.source_counts, imported_at=now()""",
@@ -259,6 +355,9 @@ def refresh(units, holdings_root, research_root, *, alias='workbench', reader=it
 def append_supplements(units, holdings_root, research_root, *, alias='workbench', progress=None,
                        recovery=False, runpod=False):
     """Add verified evidence to an existing projection without replacing any record."""
+    units = tuple(units)
+    if not set(units) <= UNIT_FOLDERS.keys():
+        raise ValueError('Unit outside legacy import scope')
     from archive_research.research_supplement import iter_supplement_rows
     from archive_research.work_recovery import iter_recovered_rows
     if recovery and runpod:

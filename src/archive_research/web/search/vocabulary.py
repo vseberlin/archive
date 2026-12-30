@@ -9,7 +9,7 @@ from django.db import DatabaseError, transaction
 
 from archive_research.common import plain_file, require
 from archive_research.vocabulary import INDEX, MAX_INDEX, directory, key
-from . import archive_search
+from . import archive_search, historical
 from ..links import _url
 
 NAMES = {'iss': 'ISS', 'technik': 'Technikthesaurus', 'tags': 'museum-digital',
@@ -124,7 +124,7 @@ def _additional(words, query, unit, original):
     hits = []
     # One parameterized full-text search, no second review scan or recursive expansion.
     term = ' OR '.join(f'"{word}"' for word in words)
-    for row in archive_search.text_hits(term, unit, limit=20):
+    for row in archive_search.text_hits(term, unit, limit=20, exclude=historical.staff_only):
         # Unlocated extraction bundles can mix several unrelated documents.
         if row['kind'].startswith('extract.') and not row.get('path'):
             continue

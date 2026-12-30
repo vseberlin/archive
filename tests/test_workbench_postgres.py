@@ -187,6 +187,57 @@ class PostgresImportRecoveryTest(unittest.TestCase):
             self.assertEqual([f['payload'] for f in results[0]['files']], [content])
             transaction.set_rollback(True, using=self.alias)
 
+    def test_scoped_metadata_is_checked_before_limit_and_lookup(self):
+        from unittest.mock import patch
+        from django.db import transaction
+        from archive_research.workbench_inputs import ProjectionRow, _key
+        from archive_research.web.ingest.postgres_projection import refresh
+        from archive_research.web.search import archive_search as search, workbench_records
+
+        unit = 'trafo'
+        keys = [_key(unit, 'catalogue.objects', i) for i in range(4)]
+        grants = {(unit,k):dict(revision='a'*64, title='Kupferwerk', inventory=str(i), rule_id='b'*64)
+                  for i,k in enumerate(keys) if i}
+
+        def reader(unit, **roots):
+            for i,k in enumerate(keys):
+                meta = dict(title='Kupferwerk', inventory=str(i), description='Geheimnis',
+                            access_restriction='closed' if i == 1 else 'publication blocked')
+                yield ProjectionRow(unit,'catalogue.objects',k,
+                                    dict(metadata=meta, source_revision='a'*64), 'Geheimnis')
+
+        def apply():
+            return refresh([unit],Path('/unused'),Path('/unused'),reader=reader,
+                           staff_grants=grants,alias=self.alias)['changes']
+
+        rows = workbench_records._rows
+        with transaction.atomic(using=self.alias), self.conn.cursor() as cur, patch.object(
+                workbench_records,'_rows',lambda alias,*a,**kw: rows(self.alias,*a,**kw)):
+            self.assertEqual(apply(),dict(added=4,deleted=0,updated=0))
+            self.assertEqual(apply(),dict(added=0,deleted=0,updated=0))
+            self.assertEqual(set(search.documents(keys)),set(keys[2:]))
+            from archive_research.web.research.evidence_search import Corpus, located
+            corpus = Corpus(None, unit=unit)
+            self.assertTrue(search.text_hits('Kupferwerk',unit))
+            self.assertFalse(corpus.question_candidates('Kupferwerk',limit=10,exclude=lambda row: False))
+            self.assertIsNone(located(search.lookup(keys[2])))
+            self.assertEqual(search.text_hits('Geheimnis'),[])
+            self.assertNotIn('Geheimnis',str(search.lookup(keys[2])))
+            cur.execute("DELETE FROM workbench.record WHERE kind='permission.staff_metadata' AND payload->>'target'=%s",[keys[2]])
+            self.assertIsNone(search.lookup(keys[2]))
+            self.assertEqual([r['key'] for r in search.text_hits('Kupferwerk',limit=1)],[keys[3]])
+            self.assertEqual([r['key'] for r in search.catalogue_hits('',limit=1)],[keys[3]])
+            cur.execute("UPDATE workbench.record SET search_text='Geheimnis' WHERE record_key=%s",[keys[3]])
+            self.assertFalse(search.documents(keys))
+            grants[unit,keys[3]]['revision'] = 'f'*64
+            grants[unit,keys[2]]['title'] = 'Geändert'
+            self.assertEqual(apply()['deleted'],3)
+            self.assertFalse(search.documents(keys))
+            grants.clear()
+            self.assertEqual(apply()['deleted'],0)
+            self.assertFalse(search.text_hits('Kupferwerk'))
+            transaction.set_rollback(True,using=self.alias)
+
     def test_local_flags_follow_restrictions_and_do_not_cache_passage_owners(self):
         from django.db import transaction
         from archive_research.web.ingest.postgres_projection import initialize
@@ -526,6 +577,151 @@ class PostgresImportRecoveryTest(unittest.TestCase):
                 with override_settings(WORKBENCH_VISUAL_SPACE='dinov3:test'):
                     self.assertEqual(keys(), [])
             transaction.set_rollback(True, using=self.alias)
+
+    def test_newspaper_parent_controls_search_review_and_saved_captions(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from django.db import transaction
+        from archive_research.common import ReviewError
+        from archive_research.workbench_inputs import _key
+        from archive_research.web.history.workbench_reviews import ReviewStore
+        from archive_research.web.ingest.postgres_projection import initialize
+        from archive_research.web.research import baseline_evidence, evidence_search
+        from archive_research.web.search import archive_search, workbench_records as records
+        from tests.workbench.test_review_fixtures import _fixtures
+
+        photo, crop, _, _, line = _fixtures()
+        unit = 'wf-sender'
+        page = line['page']
+        source = line['payload']['source']
+        parent = dict(page['payload'], page_key=line['payload']['page_key'])
+        other = dict(line['payload'], page_key='second', source=dict(source, page=3))
+        second = _key(unit, 'passage', 'caption', 'second', 'line1')
+        view = dict(kind='line', key=line['key'], page=2, sha256=source['sha256'],
+                    line_box=line['payload']['box_pdf_pt_xyxy'])
+
+        def put(kind, key, payload, text=''):
+            cur.execute("""INSERT INTO workbench.record
+                (unit,kind,record_key,payload,search_text,content_sha256)
+                VALUES (%s,%s,%s,%s::jsonb,%s,%s)""", [unit, kind, key, json.dumps(payload), text, 'b'*64])
+
+        def check(visible):
+            expected = line['key'] if visible else second
+            for options in ({}, {'passages_only': True}, {'word_part': True}):
+                hits = archive_search.text_hits('Montage', unit, limit=1, **options)
+                self.assertEqual([r['key'] for r in hits], [expected])
+            self.assertEqual(set(archive_search.documents([line['key'], second])),
+                             {expected, second})
+            self.assertEqual(bool(archive_search.lookup(line['key'])), visible)
+            self.assertEqual(bool(records.get_passage(line['key'])), visible)
+            self.assertEqual(bool(records.passage_batch([original])), visible)
+            current_crop = records.get_crop(crop['key'])
+            self.assertEqual(bool(current_crop), visible)
+            self.assertEqual(bool(records.page_crops(page['key'])), visible)
+            corpus = evidence_search.Corpus(store, unit=unit)
+            corrected = corpus.question_candidates('Lötkolben', limit=1, exclude=lambda row: False)
+            self.assertEqual([r['key'] for r in corrected], [line['key']] if visible else [])
+            if visible:
+                self.assertEqual(corpus.resolve(corrected[0])['text'], 'Lötkolben')
+                self.assertEqual([r['key'] for r in current_crop['captions']], [line['key']])
+                citation = baseline_evidence._reference(view)
+                self.assertEqual(citation['page']['key'], page['key'])
+                self.assertEqual(store.line(current_crop, citation)['binding'], binding)
+            else:
+                with self.assertRaises(ReviewError):
+                    baseline_evidence._reference(view)
+
+        with (transaction.atomic(using=self.alias), self.conn.cursor() as cur, TemporaryDirectory() as tmp,
+              patch.object(records, 'connections', {'workbench': self.conn})):
+            initialize(cur)
+            put('page', page['key'], parent)
+            put('page', _key(unit, 'page', 'second'), dict(parent, page_key='second', source=other['source']))
+            put('passage', line['key'], line['payload'], 'Montage Montage')
+            put('passage', second, other, 'Montage')
+            put('region', crop['key'], dict(crop['payload'], caption_candidates=['line1']))
+            original = archive_search.lookup(line['key'])
+            store = ReviewStore(Path(tmp))
+            region = records.get_crop(crop['key'])
+            passage = records.get_passage(line['key'])
+            binding = store.line(region, passage)['binding']
+            store.save_line(region, passage, binding=binding, relationship_revision=0,
+                            transcription_revision=0, role='caption', text='Lötkolben', author='Test')
+            check(True)
+            self._check_caption_undo(cur, store, photo, line['key'], second, page['key'], parent)
+            for case, changed, visible in [
+                ('large page', dict(parent, context='large page text ' * 2048), True),
+                ('large closed page', dict(parent, context='large page text ' * 2048,
+                                           access_restriction='restricted'), False),
+                ('closed', dict(parent, access_restriction='restricted'), False),
+                ('content', dict(parent, content={'access_restriction': 'closed'}), False),
+                ('owner', dict(parent, object_key='different'), False),
+                ('source', dict(parent, source=dict(source, representation_access_restriction='closed')), False),
+                ('digest', dict(parent, source=dict(source, sha256='9'*64)), False),
+                ('leaf', dict(parent, source=dict(source, page=3)), False),
+                ('page key', dict(parent, page_key='wrong'), False),
+                ('missing', None, False),
+                ('legacy', page['payload'], True),
+                ('restored', parent, True),
+                ('publication', dict(parent, source=dict(source, access_restriction='publication blocked')), True),
+            ]:
+                with self.subTest(case=case):
+                    cur.execute("DELETE FROM workbench.record WHERE record_key=%s", [page['key']])
+                    if changed:
+                        put('page', page['key'], changed)
+                    check(visible)
+            transaction.set_rollback(True, using=self.alias)
+
+    def _check_caption_undo(self, cur, store, photo, key, second, page, parent):
+        """Use the real resolver and study commands with an in-memory entity journal."""
+        from unittest.mock import patch
+        from archive_research.common import ReviewError
+        from archive_research.web.history import study_findings as study
+        from archive_research.web.research import evidence_search, photo_study
+
+        root = photo['key']
+        case = dict(photo_study=True, label='Test', questions=[],
+                    photos=[dict(key=root, revision='a'*64, group='Original')])
+        journal = bytearray()
+
+        def resolve(k):
+            if k == root:
+                return dict(id=root, title='Test', revision='a'*64)
+            return photo_study.evidence(k, store=store)
+
+        def commit(action, revision):
+            command = dict(action=action, revision=revision, plan=study.identity(case)[1], bindings={})
+            if action != 'undo':
+                command.update(key=key, bindings={key: resolve(key)['revision']})
+            return study.commit(command, 'Test', resolve, case=case)['state']
+
+        def candidates(state):
+            corpus = evidence_search.Corpus(store, unit='wf-sender', dismissed={root: state['ignored']})
+            corpus.photos[root] = photo
+            exclude = corpus.policy({'seeds': [root]})
+            return [r['key'] for r in corpus.question_candidates('Montage', limit=1, exclude=exclude)]
+
+        def replace(payload):
+            cur.execute("UPDATE workbench.record SET payload=%s::jsonb WHERE record_key=%s",
+                        [json.dumps(payload), page])
+            self.assertEqual(cur.rowcount, 1)
+
+        with (patch.object(study, 'transaction'), patch.object(study, 'connections'),
+              patch.object(study.authored, '_lock_projection'), patch.object(study.authored, 'Journal') as writer):
+            writer.return_value.read.side_effect = lambda: bytes(journal)
+            writer.return_value.append.side_effect = lambda before, suffix: journal.extend(suffix)
+            pinned = commit('pin', 0)
+            dismissed = commit('ignore', 1)
+            self.assertEqual(candidates(dismissed), [second])
+            saved = bytes(journal)
+            replace(dict(parent, access_restriction='closed'))
+            with self.assertRaises(ReviewError):
+                commit('undo', 2)
+            self.assertEqual(bytes(journal), saved)
+            replace(parent)
+            restored = commit('undo', 2)
+            self.assertEqual(restored, pinned)
+            self.assertEqual(candidates(restored), [key])
+            self.assertTrue(journal.startswith(saved))
 
     def test_visual_search_binds_vectors_to_current_photo_and_crop(self):
         from unittest.mock import patch
