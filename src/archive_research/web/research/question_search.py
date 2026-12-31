@@ -327,7 +327,8 @@ def _dated_witness(passage, lead, directory):
 
 def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
               identity=None, replay=None, alternatives_only=False, hops=HOPS, on_direct_batch=None,
-              supplements=(), blocked=None, on_evidence=None, graph_accept=None, on_followup_batch=None, graph_path=None):
+              supplements=(), blocked=None, on_evidence=None, graph_accept=None, on_followup_batch=None,
+              graph_path=None, observe_graph=None):
     """Run one sanitized question and optionally verify an earlier complete trace.
 
     ``search`` implements text_hits(query, limit=..., exclude=...). ``resolve``
@@ -366,13 +367,16 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
     seen = set()
     trace = []
 
-    def collect(expression, anchor, lead=None, *, parents=(), hop=0, limit=PARENT_LIMIT):
+    def collect(expression, anchor, lead=None, *, parents=(), hop=0, limit=PARENT_LIMIT, lookup=None):
         # Count each distinct indexed candidate once, before the result limit.
         # The second pass below can see cleaned OCR or a substituted excerpt.
         decisions = {}
 
         def candidate(raw):
-            row = resolve(dict(raw))
+            # Directory candidates stay out of G0. Only an exact, current,
+            # checked graph occurrence can admit the source-bound reading.
+            row = (dict(raw) if lookup and not lookup.parent and raw['kind'] == 'extract.directory_candidate'
+                   else resolve(dict(raw)))
             if not row or not row.get('revision_hash') or not row.get('text'):
                 return 'unavailable'
             payload = row['payload']
@@ -388,10 +392,15 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
             if not row:
                 return 'unavailable'
             leaf = identity(row)
+            if lookup:
+                leaf = lookup.identity(row, leaf)
             if leaf in seen:
                 return 'already_seen'
             if leaf in seeds or exclude(row):
                 return 'excluded'
+            if lookup:
+                evidence = lookup.bind(row, leaf)
+                return (leaf, evidence, row, 0) if evidence else 'outside_question'
             # One ranked lookup can have several independent parent witnesses.
             # Keep each parent's anchors and passage checks together. Reserve
             # the source only after finding a complete qualifying witness.
@@ -464,7 +473,10 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
         if graph_path:
             graph_path.mixed_targets = {p['binding']['target']['key'] for p in parents
                                         if p['binding'].get('target', {}).get('link')}
-        rows = search(expression, limit=CANDIDATES_PER_LOOKUP, exclude=skipped)
+        retrieve = search
+        if lookup:
+            retrieve = observe_graph(lookup.search) if observe_graph else lookup.search
+        rows = retrieve(expression, limit=CANDIDATES_PER_LOOKUP, exclude=skipped)
         accepted, witnesses, display = [], [], []
         for raw in rows[:CANDIDATES_PER_LOOKUP]:
             found = candidate(raw)
@@ -489,6 +501,9 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
             step['parents'] = [parent['path'] for parent in parents]
             step['accepted_parent_indexes'] = witnesses
         trace.append(step)
+        if lookup:
+            step['relation'] = lookup.clue[0]
+            step['parent'] = [lookup.parent] if lookup.parent else []
         return list(zip(accepted, witnesses))
 
     # Fallback hits must not mutate the record of the first lookup.
@@ -661,6 +676,35 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
             fresh = reached
             if provider is None and len(additional) == ADDITIONAL_LIMIT:
                 break
+    # Keep every ordinary result and its order. Typed starts consume one actual
+    # lookup and one evidence slot per row. Only that row can support hop two.
+    def dated(lookup, phrase, hop):
+        if not lookup or spent[hop] >= LOOKUPS_PER_HOP or len(additional) >= ADDITIONAL_LIMIT:
+            return []
+        spent[hop] += 1
+        remaining = ADDITIONAL_LIMIT - len(additional)
+        if hop == 1 and hops > 1 and remaining > 1:
+            remaining -= 1
+        hits = collect(phrase, query, phrase, hop=hop, limit=min(remaining, PARENT_LIMIT), lookup=lookup)
+        batch = []
+        for evidence, _ in hits:
+            path = [lookup.parent, evidence] if lookup.parent else [evidence]
+            link = dict(role=lookup.clue[0], phrase=phrase, span=evidence['match_span'])
+            batch.append(dict(hop=hop, question=query, path=path, lead=link,
+                              links=[link] if lookup.parent else [], scope='directory_context'))
+        additional.extend(batch)
+        return [e for e, _ in hits]
+
+    if hops and graph_path and len(additional) < ADDITIONAL_LIMIT and spent[1] < LOOKUPS_PER_HOP:
+        before = len(additional)
+        for root in dated(graph_path.directory_lookup(), query, 1):
+            if hops > 1 and len(additional) < ADDITIONAL_LIMIT and spent[2] < LOOKUPS_PER_HOP:
+                row = root['observation']
+                dated(graph_path.directory_lookup(root), f"{row['dept']}, KSt {row['kst']}", 2)
+        if len(additional) > before:
+            graph_path.check_directory(additional[before:])
+            if on_followup_batch:
+                on_followup_batch(additional[before:])
     result = dict(topic=topic, direct=direct, additional=additional[:ADDITIONAL_LIMIT], trace=trace,
                   budget=dict(direct=DIRECT_LIMIT, direct_lookups=DIRECT_LOOKUPS, additional=ADDITIONAL_LIMIT,
                               parents=PARENT_LIMIT, hops=hops,
@@ -689,7 +733,7 @@ def research(topic, corpus, names, *, observe=None, **options):
             if getattr(instance, 'resolve_mixed', None):
                 corpus._mixed_graph = graph.pinned_excerpt
             options.update(supplements=(*options.get('supplements', ()), graph),
-                           on_evidence=graph.remember, graph_path=graph)
+                           on_evidence=graph.remember, graph_path=graph, observe_graph=observe)
     search = corpus.question_candidates
     if observe:
         search = observe(search)

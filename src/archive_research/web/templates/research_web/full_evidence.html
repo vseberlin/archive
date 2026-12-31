@@ -1,4 +1,9 @@
 <section>
+  {% if item.evidence.observation %}
+    <p>Geprüfter Verzeichniseintrag {{ item.evidence.citation.year }} · Gebäude {{ item.evidence.observation.building }} · {{ item.evidence.observation.dept }} · KSt {{ item.evidence.observation.kst }}</p>
+  {% elif item.scope == 'directory_context' and item.evidence.citation.proof %}
+    <p>Hinweis aus einem Bericht von {{ item.evidence.citation.year }}. Der Ort der Tätigkeit ist unbekannt.</p>
+  {% endif %}
   {% if item.parents %}
     <div class="rs-terms">
       {% for parent in item.parents %}<a href="{{ parent.url }}">{{ parent.title }}{% if parent.page %} · Blatt {{ parent.page }}{% endif %}</a> → {% endfor %}

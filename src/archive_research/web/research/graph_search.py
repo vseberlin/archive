@@ -5,7 +5,7 @@ from collections import defaultdict
 
 from django.db import connections
 
-from . import evidence_search, question_search as q
+from . import directory_evidence, evidence_search, question_search as q
 from ..search import archive_search, historical
 
 LOG = logging.getLogger(__name__)
@@ -36,6 +36,83 @@ def copy_key(row):
                 source_sha=archive_search.source_of(row).get('sha256'))
 
 
+class DirectoryLookup:
+    """A bounded indexed lookup. The next clue comes from one accepted row."""
+
+    def __init__(self, provider, clue, parent=None):
+        self.provider = provider
+        self.clue = clue
+        self.parent = parent
+        self.offered = {}
+
+    def search(self, expression, *, limit, exclude):
+        provider = self.provider
+        selected = []
+        with connections['workbench'].cursor() as cur:
+            for facts in provider.graph.directory_batches(cur, self.clue):
+                keys = self.candidates(facts)
+                rows = archive_search.documents(keys)
+                provider.corpus.prepare(rows.values())
+                for key in keys:
+                    if key in rows and not exclude(rows[key]):
+                        if len(selected) == limit:
+                            provider.truncated += 1
+                            LOG.info('G1 directory kept %d eligible records, additional matches truncated', limit)
+                            return selected
+                        selected.append(rows[key])
+                self.offered = {row['key']: self.offered[row['key']] for row in selected}
+        return selected
+
+    def candidates(self, facts):
+        batch = {}
+        for proof, citation, field in facts:
+            if self.parent:
+                span = directory_evidence.report_span(field, (citation['start'], citation['end']),
+                                                      self.parent['observation'])
+                if not span:
+                    continue
+            else:
+                span = (citation['start'], citation['end'])
+            batch.setdefault(field['key'], (proof, field, span))
+        self.offered.update(batch)
+        if self.parent:
+            return list(batch)
+        return directory_evidence.starts(self.clue, [f for _, f, _ in batch.values()],
+                                         self.provider.exclusions)
+
+    def identity(self, row, leaf):
+        if self.parent:
+            return leaf
+        field = self.offered[row['key']][1]
+        return directory_evidence.region(field)
+
+    def bind(self, row, leaf):
+        provider = self.provider
+        proof, field, (start, end) = self.offered[row['key']]
+        source = archive_search.source_of(row)
+        if (not provider.eligible(row, region=None if self.parent else leaf)
+                or field['revision'] != row['revision_hash']
+                or field['text'] != row['text'] or (field.get('correction') or '') != (row.get('correction') or '')
+                or field['path'] != row['path'] or field['page'] != row['page']
+                or field['source_sha'] != (source.get('sha256') or '').removeprefix('sha256:')):
+            return
+        with connections['workbench'].cursor() as cur:
+            if not provider.current(cur, self.clue, row['key'], proof):
+                return
+            if self.parent and not provider.current_start(cur, self.parent):
+                return
+        # Show a bounded local excerpt. The link is a lead, never a location claim.
+        stop = row['text'].find('\n', end)
+        scope = (start, min(end+160, len(row['text']) if stop < 0 else stop))
+        evidence = q._evidence(row, leaf, scope, (start, end))
+        citation = dict(page=field['page'], sha256=field['source_sha'], year=field['year'],
+                        proof=proof, site=field['site'])
+        if not self.parent:
+            reading = field['directory']
+            evidence['observation'] = {k:reading[k] for k in ('dept','kst','building','box','checked')}
+        return dict(evidence, citation=citation)
+
+
 class GraphSearch:
     def __init__(self, graph, corpus, topic, names, exclude, publish):
         self.graph = graph
@@ -49,8 +126,50 @@ class GraphSearch:
         self.exclude = exclude
         self.publish = publish
         self.seen = {}
+        self.regions = {}
         self.offered = {}
         self.truncated = 0
+
+    def current(self, cursor, clue, key, proof):
+        for token, _, field in self.graph.directory_facts(cursor, clue, key):
+            if token == proof:
+                # A different reading of this very box may live in a different
+                # building or code bucket. Withhold contested regions entirely.
+                return ('directory' not in field or not self.graph.has_directory_fact(
+                    cursor, directory_evidence.region(field), other_than=key))
+        return False
+
+    def current_start(self, cursor, parent):
+        row = self.seen.get(parent['key'])
+        return (row and not self.exclude(row) and not self.excluded_copy(row)
+                and self.current(cursor, directory_evidence.question(self.query), row['key'],
+                                 parent['citation']['proof']))
+
+    def directory_lookup(self, parent=None):
+        clue = directory_evidence.question(self.query)
+        if clue and hasattr(self.graph, 'directory_facts'):
+            if parent:
+                citation = parent['citation']
+                clue = ('report', parent['observation']['kst'], citation['year'], citation['site'])
+            with connections['workbench'].cursor() as cur:
+                if self.graph.has_directory_fact(cur, clue):
+                    return DirectoryLookup(self, clue, parent)
+
+    def check_directory(self, batch):
+        """Do not publish partial paths if a decision changed during a lookup."""
+        with connections['workbench'].cursor() as cur:
+            for step in batch:
+                root = step['path'][0]
+                if not self.current_start(cur, root):
+                    raise ValueError('Directory observation changed')
+                if step['hop'] == 2:
+                    lookup = self.directory_lookup(root)
+                    end = step['path'][-1]
+                    row = self.seen[end['key']]
+                    if (not lookup or self.exclude(row) or self.excluded_copy(row)
+                            or self.graph.copied(copy_key(self.seen[root['key']]), copy_key(row)) is not False
+                            or not self.current(cur, lookup.clue, end['key'], end['citation']['proof'])):
+                        raise ValueError('Directory report changed')
 
     def pinned_excerpt(self, row):
         if row['key'] in self.mixed_targets:
@@ -61,10 +180,12 @@ class GraphSearch:
 
     def remember(self, row, evidence):
         self.seen[row['key']] = row
+        if 'observation' in evidence:
+            self.regions[row['key']] = evidence['source']
         if self.publish:
             self.publish(row, evidence)
 
-    def eligible(self, row):
+    def eligible(self, row, *, region=None):
         if not row or self.corpus.unit and row['unit'] != self.corpus.unit:
             return False
         p = row['payload']
@@ -78,6 +199,11 @@ class GraphSearch:
         if self.excluded_copy(row):
             return False
         for previous in self.seen.values():
+            earlier = self.regions.get(previous['key'])
+            if (region and earlier and tuple(earlier[1:3]) == region[1:3]
+                    and tuple(earlier[3]) != region[3] and previous['unit'] == row['unit']
+                    and self.graph.copied(dict(key=previous['key']), dict(key=row['key'])) is False):
+                continue  # Different checked boxes on one page, never independent reports.
             if leaf == self.corpus.identity(previous) or self.graph.copied(copy_key(previous), target) is not False:
                 return False
         return True

@@ -103,7 +103,7 @@ class Sources:
     def _field(self, raw, corpus, parents, exclude):
         search = self.search.archive_search
         unit, kind, key, p = (raw[k] for k in ('unit','kind','key','payload'))
-        if (unit not in search.UNIT_FOLDERS or kind not in self.history.DOCUMENTS
+        if (unit not in search.UNIT_FOLDERS or kind not in self.history.TEXT_KINDS
                 or not key.startswith(f'{unit}:{kind}:') or restricted(p)
                 or not digest(raw['revision_hash'])):
             return self.reject('access_or_revision')
@@ -152,7 +152,27 @@ class Sources:
             choices = p['content']['record']['candidates']
             raw = dict(raw, text='\n'.join(c['text'] for c in choices
                        if c.get('text') and not self.search.page_readings.anomaly(c['text'])))
-        row = corpus.resolve(raw)
+        directory = kind == 'extract.directory_candidate'
+        if directory:
+            # A proposal is not an ordinary document. Only the graph policy
+            # may admit a checked observation separately bound to this reading.
+            entry, result = p['content'], p['result']
+            if (not entry.get('raw') or not p.get('record_key') or p.get('status') != 'proposal'
+                    or p.get('metadata_adopted') is not False or result.get('root') != 'research'
+                    or not digest(result.get('sha256')) or not digest(result.get('member_sha256'))
+                    or type(result.get('row')) is not int or result['row'] < 1
+                    or not result.get('path') or not result.get('member')
+                    or any(v in ('', '.', '..') for v in result['path'].split('/'))
+                    or '/' in result['member'] or '\\' in result['path'] + result['member']
+                    or type(entry['leaf']) is not int or entry['leaf'] < 1
+                    or p['source']['root'] != 'holdings' or entry['leaf'] != p['source']['page']
+                    or not re.fullmatch(r'[0-9]+/' + str(entry['leaf']), entry['page'])
+                    or entry.get('side') or entry.get('pair')
+                    or raw['text'] != ' '.join(str(entry[k]) for k in (
+                        'year','dept','unit','person','kst','building','floor','phone','raw') if entry.get(k))
+                    or entry['sha'] != digest(p['source']['sha256'])):
+                return self.reject('directory_binding')
+        row = raw if directory else corpus.resolve(raw)
         if not row or row['revision_hash'] != raw['revision_hash'] or row['key'] != key:
             return self.reject('stale')
         src = search.source_of(row)
@@ -183,4 +203,8 @@ class Sources:
                      field='current_reading' if row.get('correction') else
                            'cleaned_paddle' if kind=='extract.paddle' else 'search_text',
                      text=row['text'], eligible=True, current=True, located=True)
+        if directory:
+            field['reading'] = {k: entry[k] for k in ('dept', 'building', 'kst', 'year', 'box', 'leaf', 'sha', 'raw')}
+        elif 'year' in meta:
+            field['metadata_year'] = meta['year']
         return field if valid(field) else self.reject('invalid_field')

@@ -10,7 +10,7 @@ import json
 import re
 from math import isfinite
 
-from archive_research.web.research import question_search, wf_directory
+from archive_research.web.research import directory_evidence, question_search, wf_directory
 from archive_research.web.search import historical
 from archive_research.workbench_inputs import _key
 from .graph_population import project, screen, valid
@@ -75,7 +75,7 @@ class ImportGraph:
             # First enabling on an existing projection needs a single backfill.
             cursor.execute("""CREATE TEMP TABLE graph_initial ON COMMIT DROP AS
                 SELECT unit,kind,record_key FROM workbench.record WHERE kind=ANY(%s)""",
-                [sorted(historical.DOCUMENTS)])
+                [sorted(historical.TEXT_KINDS)])
 
     def rebind(self,cursor,identities):
         """Apply verified decision changes without importing any source again."""
@@ -139,6 +139,12 @@ class ImportGraph:
 
     def _facts(self, record):
         for field in self.fields(record):
+            for clue, span in directory_evidence.occurrences(field):
+                citation = dict(relation=clue[0], page=field['page'], year=field['year'],
+                                source_sha=field['source_sha'], start=span[0], end=span[1])
+                yield _digest(['directory', clue]), _digest([field, clue, span]), citation, field
+            if field['kind'] == 'extract.directory_candidate':
+                continue  # Never project names or terms from a joined proposal.
             for mention in project(field,given=wf_directory.GIVEN,group_terms=question_search._group_terms,
                                    code_leads=question_search.code_leads):
                 if mention['reason']!='candidate':
@@ -154,7 +160,7 @@ class ImportGraph:
         cursor.execute(f"""SELECT unit,kind,record_key,content_sha256,search_text,payload::text,
                    ({historical.TEXT_FLAG} AND {historical.TEXT_LINKS})
                    FROM workbench.record WHERE kind=ANY(%s) AND ({sql})""",
-                   [sorted(historical.DOCUMENTS),*args])
+                   [sorted(historical.TEXT_KINDS),*args])
         return cursor.fetchall()
 
     def finish(self,cursor,expected):
@@ -192,7 +198,7 @@ class ImportGraph:
             cursor.execute("""SELECT unit,kind,record_key FROM graph_delta
                 WHERE kind=ANY(%s) AND (%s::boolean OR (unit,kind,record_key)>(%s,%s,%s))
                 ORDER BY unit,kind,record_key LIMIT 256""",
-                [sorted(historical.DOCUMENTS),last is None,*(last or ('','',''))])
+                [sorted(historical.TEXT_KINDS),last is None,*(last or ('','',''))])
             batch=cursor.fetchall()
             if not batch:
                 break
@@ -225,12 +231,8 @@ class ImportGraph:
         cursor.execute('DROP TABLE pg_temp.graph_delta')
         return dict(initial=first,checked=checked,removed=removed,written=written)
 
-    def pairs(self, cursor, identity, *, review=False):
+    def _current(self, cursor):
         """Rehydrate eligible occurrences in batches. A stored digest alone grants nothing."""
-        cursor.execute("""SELECT b.bucket,b.unit,b.kind,b.record_key,b.proof
-            FROM (SELECT DISTINCT bucket FROM workbench.graph_fact
-                  WHERE (unit,kind,record_key)=(%s,%s,%s)) a
-            JOIN workbench.graph_fact b USING(bucket)""",identity)
         wanted = {}
         for bucket,u,k,key,proof in cursor.fetchall():
             wanted.setdefault((u,k,key),set()).add((bucket,proof))
@@ -246,7 +248,48 @@ class ImportGraph:
                 for bucket,proof,citation,m in self._facts(record):
                     if (bucket,proof) in wanted[ident]:
                         current.setdefault(bucket,{}).setdefault(ident,[]).append((proof,citation,m))
-        for bucket,group in current.items():
+        return current
+
+    def has_directory_fact(self, cursor, clue, *, other_than=None):
+        cursor.execute("""SELECT 1 FROM workbench.graph_fact WHERE bucket=%s"""
+                       + (" AND record_key<>%s" if other_than else "") + " LIMIT 1",
+                       [_digest(['directory', clue])] + ([other_than] if other_than else []))
+        return cursor.fetchone() is not None
+
+    def directory_batches(self, cursor, clue, key=None):
+        """Page by record, so even many denied hits cannot hide a valid later match."""
+        bucket = _digest(['directory', clue])
+        last = None
+        while True:
+            if key:
+                cursor.execute("""SELECT bucket,unit,kind,record_key,proof FROM workbench.graph_fact
+                                  WHERE bucket=%s AND record_key=%s""", [bucket,key])
+            else:
+                cursor.execute("""SELECT DISTINCT unit,kind,record_key FROM workbench.graph_fact
+                    WHERE bucket=%s AND (unit,kind,record_key)>(%s,%s,%s)
+                    ORDER BY unit,kind,record_key LIMIT 128""", [bucket, *(last or ('','',''))])
+                ids = cursor.fetchall()
+                if not ids:
+                    return
+                last = ids[-1]
+                cursor.execute("""SELECT bucket,unit,kind,record_key,proof FROM workbench.graph_fact
+                    WHERE bucket=%s AND record_key=ANY(%s)""", [bucket, [i[2] for i in ids]])
+            group = self._current(cursor).get(bucket, {})
+            yield [record for ident in sorted(group) for record in
+                   sorted(group[ident], key=lambda record: (record[1]['start'], record[0]))]
+            if key or len(ids) < 128:
+                return
+
+    def directory_facts(self, cursor, clue, key=None):
+        for batch in self.directory_batches(cursor, clue, key):
+            yield from batch
+
+    def pairs(self, cursor, identity, *, review=False):
+        cursor.execute("""SELECT b.bucket,b.unit,b.kind,b.record_key,b.proof
+            FROM (SELECT DISTINCT bucket FROM workbench.graph_fact
+                  WHERE (unit,kind,record_key)=(%s,%s,%s) AND NOT (citation ? 'relation')) a
+            JOIN workbench.graph_fact b USING(bucket)""",identity)
+        for bucket,group in self._current(cursor).items():
             conflict = len({m['authored_id'] for values in group.values()
                             for _,_,m in values if m.get('authored_id')}) > 1
             for left,lc,a in group.get(tuple(identity),()):

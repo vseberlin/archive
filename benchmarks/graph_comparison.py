@@ -42,6 +42,19 @@ def capture_staff(response, context, *, blocked=()):
         require(card['evidence'] == proof and proof['key'] not in blocked and 'score' in proof and
                 ('href="' + card['hit']['url'] + '"') in part and proof['text'] in part,
                 'Different rendered evidence')
+    for step, card in zip(result['additional'], context['further'], strict=True):
+        root = step['path'][0]
+        if 'observation' not in root:
+            continue
+        if step['hop'] == 1:
+            reading = root['observation']
+            require(all(str(v) in body for v in (reading['building'], reading['dept'], reading['kst'],
+                                                  root['citation']['year'])), 'Missing directory fields')
+        else:
+            require(len(step['path']) == 2 and len(card['parents']) == 1
+                    and any(other['evidence'] == root and other['hit']['url'] == card['parents'][0]['url']
+                            for other in context['further'])
+                    and 'Ort der Tätigkeit ist unbekannt' in body, 'Incomplete directory citation')
     return dict(status=response.status_code, complete=True, response=baseline._sha(response.content),
                 result=deepcopy(result))
 

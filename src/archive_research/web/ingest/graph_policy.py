@@ -12,7 +12,7 @@ import re
 
 from archive_research.unit_config import UNITS
 from archive_research.workbench_inputs import mixed_permitted
-from ..research import evidence_search
+from ..research import directory_evidence, evidence_search
 from ..search import historical
 from .import_graph import ImportGraph, _digest, _open
 from .graph_sources import Sources
@@ -102,7 +102,7 @@ def field_binding(field):
 
 class GraphPolicy:
     @classmethod
-    def from_receipts(cls, *, data, expected, masters, grants, reviews, mixed, held):
+    def from_receipts(cls, *, data, expected, masters, grants, reviews, mixed, held, contexts=None):
         """Read previously authenticated private ledgers. No source content is opened."""
         if set(data) != {'approval','applied','copies'} or set(data)!=set(expected):
             raise ValueError('Missing policy inputs')
@@ -112,12 +112,13 @@ class GraphPolicy:
         staff=staff_rules(json.loads(data['approval']),json.loads(data['applied']),
                           approval_digest=expected['approval'])
         return cls(masters=masters, grants=grants, reviews=reviews, mixed=mixed, held=held,
-                   copies=json.loads(data['copies']), staff_ledger=staff)
+                   copies=json.loads(data['copies']), staff_ledger=staff, contexts=contexts)
 
-    def __init__(self, *, masters, grants, reviews, copies, mixed, held, staff_ledger):
+    def __init__(self, *, masters, grants, reviews, copies, mixed, held, staff_ledger, contexts=None):
         # Authoritative current maps, deliberately separate from the imported payload.
         self.masters, self.grants, self.reviews = masters, grants, reviews
         self.held, self.mixed = held, mixed
+        self.contexts = {} if contexts is None else contexts
         self.staff_ledger = _digest(sorted(staff_ledger.items()))
         self.staff_rules = frozenset(g['rule_id'] for g in staff_ledger.values())
         if not isinstance(copies,dict) or not isinstance(held,(set,frozenset)):
@@ -138,6 +139,7 @@ class GraphPolicy:
         return _digest(dict(permissions=sorted(self.grants.items()), masters=sorted(self.masters.items()),
                             reviews=sorted(self.reviews.items()), copies=self.audit, held=sorted(self.held),
                             staff_ledger=self.staff_ledger,
+                            **({'contexts': sorted(self.contexts.items())} if self.contexts else {}),
                             mixed=sorted((key,row.payload) for key,row in self.mixed.items())))
 
     def copied(self, a, b):
@@ -187,8 +189,26 @@ class GraphPolicy:
             if not g or field['field'] not in g['fields'] or g.get('binding') != binding:
                 return
             grants.append(g)
-        return dict(field, purpose=ANALYSIS, decision='allowed', rule_id=grants[1]['rule_id'],
-                    staff_rule=grants[0]['rule_id'], decisions=_digest(grants))
+        allowed = dict(field, purpose=ANALYSIS, decision='allowed', rule_id=grants[1]['rule_id'],
+                       staff_rule=grants[0]['rule_id'], decisions=_digest(grants))
+        # Only the independently verified map can identify a report or checked row.
+        allowed.pop('site', None)
+        allowed.pop('directory', None)
+        context = self.contexts.get(binding)
+        if not isinstance(context, dict) or context.get('decisions') != allowed['decisions']:
+            return allowed
+        site, year = context.get('site'), context.get('year')
+        if (not isinstance(site, str) or not site.strip() or type(year) is not int
+                or not 1000 <= year <= 2999 or field.get('year') not in (None, year)
+                or str(field.get('metadata_year', year)) != str(year)):
+            return allowed
+        if 'directory' in context:
+            candidate = dict(allowed, site=site, year=year, directory=context['directory'])
+            if (sha(field['source_sha']) and field['path'].lower().endswith('.pdf')
+                    and any(directory_evidence.occurrences(candidate))):
+                return candidate
+            return allowed
+        return dict(allowed, site=site, year=year)
 
     def mixed_grant(self, row, purpose, field):
         source = row.payload['source']
