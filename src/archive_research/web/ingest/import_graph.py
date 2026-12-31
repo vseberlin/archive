@@ -20,6 +20,22 @@ def _digest(obj):
                              separators=(',', ':')).encode()).hexdigest()
 
 
+# What a reviewer compared. Permissions, added context and other properties stay
+# out, since every use rechecks them. The record revision covers its own payload.
+REVIEWED = ('unit', 'kind', 'key', 'revision', 'correction', 'field', 'type', 'match', 'label',
+            'start', 'end', 'text_hash', 'source_sha', 'path', 'page', 'frame', 'box', 'citation',
+            'locator', 'context', 'authored_id')
+DATED = ('Person', 'Brigade', 'Abteilung')  # screen() compares years for these.
+
+
+def review_token(a, b):
+    """Identify one judgment by its two occurrences, independent of current grants."""
+    def evidence(mention):
+        fields = REVIEWED + (('year',) if mention['type'] in DATED else ())
+        return _digest({k: mention.get(k) for k in fields})
+    return _digest(['review', sorted((evidence(a), evidence(b)))])
+
+
 def _open(payload):
     for name in (None, 'source', 'content', 'metadata', 'crop', 'result',
                  'caption_result', 'catalogue', 'related_source'):
@@ -297,8 +313,13 @@ class ImportGraph:
                     if ident==tuple(identity):
                         continue
                     for right,rc,b in values:
-                        token = _digest(sorted((left,right)))
-                        status = self.reviewed(token)
+                        token = review_token(a,b)
+                        # Earlier approvals used both complete proofs, grants
+                        # included. A match still proves unchanged evidence.
+                        earlier = _digest(sorted((left,right)))
+                        found = [self.reviewed(token),self.reviewed(earlier)]
+                        status = ('verified' if 'verified' in found and set(found) <= {'verified','pending'}
+                                  else 'pending' if set(found) == {'pending'} else 'withheld')
                         if status!='verified' and not (review and status=='pending'):
                             continue
                         if screen(a,b,group_size=len(group),collision=conflict,
@@ -307,6 +328,9 @@ class ImportGraph:
                         edge = dict(token=token,source=list(identity),target=list(ident),
                             source_revision=a['revision'],target_revision=b['revision'],source_citation=lc,
                             target_citation=rc,status=status)
+                        if found == ['pending','verified']:
+                            # Reissue this review under token before renewing a grant.
+                            edge['earlier_token'] = earlier
                         yield edge,a,b
 
     def neighbours(self,cursor,identity,*,review=False):

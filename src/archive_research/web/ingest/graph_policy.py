@@ -194,6 +194,8 @@ class GraphPolicy:
         # Only the independently verified map can identify a report or checked row.
         allowed.pop('site', None)
         allowed.pop('directory', None)
+        # The record revision already covers this copy of the source year.
+        allowed.pop('metadata_year', None)
         context = self.contexts.get(binding)
         if not isinstance(context, dict) or context.get('decisions') != allowed['decisions']:
             return allowed

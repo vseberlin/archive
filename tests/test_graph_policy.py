@@ -344,6 +344,8 @@ class StaffTests(unittest.TestCase):
                 self.assertEqual(rendered.call_count,1)
                 capture=capture_staff(response,rendered.call_args.args[2])
                 self.assertNotIn(b'private/document.pdf',response.content)
+                self.assertEqual('Über eine geprüfte Verknüpfung gefunden' in response.content.decode(),
+                                 any(x['scope']=='approved_link' for x in capture['result']['additional']))
             finally:
                 response.close()
             elapsed=time.monotonic()-start
@@ -362,8 +364,8 @@ class StaffTests(unittest.TestCase):
     def test_z_staff_and_independent_replay(self):
         # Both endpoints compete in canonical retrieval. Change only synthetic
         # term frequency to place one direct and the other below the first ten.
-        for reverse in (False,True):
-            with self.subTest(reverse=reverse):
+        for reverse,word in ((False,QUERY),(True,QUERY),(False,'Besuch')):
+            with self.subTest(reverse=reverse,word=word):
                 self.data={}
                 self.policy.grants.clear()
                 self.policy.masters.clear()
@@ -384,7 +386,8 @@ class StaffTests(unittest.TestCase):
                 src=Source(MIXED,'item','trial','work',path,100,0,digest(path))
                 loc=dict(root='work',path=path,sha256=src.sha256,representation='trial')
                 meta=dict(title='Titel',inventory='test')
-                text=(QUERY+' ')*9+'im '+FIRST+' und '+SECOND
+                # 'Besuch' leaves only the approved link to reach this record.
+                text=(word+' ')*9+'im '+FIRST+' und '+SECOND
                 item=dict(id='item',media='document',source=loc,metadata=meta,
                           evidence=[dict(source=loc,text=text,page=3)])
                 row,=iter_mixed_rows(MIXED,[item],sources={'item':(src,'document',dict(pages=5))})
@@ -411,6 +414,7 @@ class StaffTests(unittest.TestCase):
                                  [x['key'] for x in result['direct']])
                 for lead in result['additional']:
                     self.assertEqual(lead['path'][1]['citation'],dict(page=3))
+                self.assertEqual(result['additional'][0]['scope'],'question' if word==QUERY else 'approved_link')
                 self.assertNotIn(path,json.dumps(result))
                 self.assertEqual(run(None),base)
                 for purpose in (ANALYSIS,STAFF):
