@@ -2,12 +2,28 @@
 from collections import Counter
 import re
 
+from .stated_dates import DASH
 from .wf_graph import DirectoryGraph, FIELDS, _term, _valid_box
 
 
+# A longer code, subdivision, decimal or range is a different identifier. A dash
+# before a whole word is punctuation, as in "Geb. 12 – Montagehalle".
+NUMBER_END = (rf'(?!\w|[.,]\d|[ \t]+bis\s+\d|[/{DASH}]\w|'
+              rf'[ \t]*[/{DASH}][ \t]*(?:\d|(?:(?-i:[A-ZÄÖÜ]{{1,2}})|\w)\b))')
+LABELS = dict(kst=r'(?:Kostenstellen?|KSt\.?)', building=r'(?:Gebäudes?|Geb\.)')
+_GAP = r'(?:[ \t\u00a0]*:)?[ \t\u00a0]*(?:-?Nr\.?[ \t\u00a0]*)?'
+_SEPARATOR = r'(?:\s+|\s*,\s*)(?:(?:im\s+Jahre?|in|aus)\s+)?\(?'
 QUESTION = re.compile(r'(?:Was (?:geschah|passierte) (?:im|in der) )?'
-                      r'(Gebäude|Geb\.|KSt\.?|Kostenstelle)\s+([\w-]{1,16})\s+([12][0-9]{3})\??', re.I)
-CODE = re.compile(r'\b(?:KSt\.?|Kostenstelle)[ \t]+([0-9]{2,12})(?![\w/\u00ad\u2010-\u2015\u2212-]|\.\d)', re.I)
+                      r'(Gebäude|Geb\.|KSt\.?|Kostenstelle)(?:\s*:\s*|\s+|(?<=\.))(?:Nr\.\s*|Nr\s+)?'
+                      r'([\w-]{1,16})' + _SEPARATOR + r'([12][0-9]{3})\)?\??', re.I)
+CODE = re.compile(r'\b(?:KSt\.?|Kostenstelle)[ \t]+([0-9]{2,12})' + NUMBER_END, re.I)
+
+
+def labelled(kind, number):
+    """Match one labelled number as printed, including its leading zeroes."""
+    # After a line break the number may belong to the next column or sentence.
+    return re.compile(rf'\b{LABELS[kind]}(?:{_GAP}{number}{NUMBER_END}|'
+                      rf'[ \t]*\n[ \t]*{number}{NUMBER_END}(?![ \t]+(?-i:[A-ZÄÖÜ])))', re.I)
 
 
 def question(text):

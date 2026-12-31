@@ -7,7 +7,7 @@ import re
 from archive_research.vocabulary import key as normalized
 from ..search import archive_search, text_evidence
 from ..history import caption_review
-from . import description_leads, directory_evidence, evidence_search, wf_directory
+from . import description_leads, directory_evidence, evidence_search, stated_dates, wf_directory
 
 
 # A group explicitly named in the question is an identity constraint. Preserve
@@ -76,52 +76,67 @@ def _group_terms(query):
         yield match.span(), f'{match[3]} {match[1]} {match[2]}'
 
 
-def _numbered(query):
-    clue = directory_evidence.question(query)
-    if clue and re.fullmatch('[0-9]+', clue[1]):
-        return clue
+_NUMBER = r'(\d{1,12}(?:/\d{1,3})?[a-z]?)'
+_ASKED = {kind: directory_evidence.labelled(kind, _NUMBER) for kind in directory_evidence.LABELS}
+_CLUE = re.compile(rf'(Kostenstelle|Gebäude) {_NUMBER}(?: ({stated_dates.YEAR}))?', re.I)
+# Anything else after a label, such as a range, is kept as written.
+_OTHER_NUMBER = re.compile(r'\b(?:Kostenstellen?|KSt\.?|Gebäudes?|Geb\.)\s*(?:Nr\.?\s*)?\d[^\s,;?!()]*', re.I)
 
 
-def _identifier(clue):
-    kind, number, _ = clue
-    label = r'(?:Kostenstelle|KSt\.?)' if kind == 'kst' else r'(?:Gebäude|Geb\.)'
-    # Keep printed zeroes. A longer code, subdivision or range is a different identifier.
-    return re.compile(r'\b' + label + r'[ \t]+' + number +
-                      r'(?!\w|[.,]\d|[ \t]+bis\s+\d|[ \t]*[/\u00ad\u2010-\u2015\u2212-][ \t]*\w)', re.I)
+def _numbered(term):
+    """Read back the constraint written by _numbered_terms."""
+    if match := _CLUE.fullmatch(term):
+        kind = 'kst' if match[1][0] in 'Kk' else 'building'
+        return kind, match[2], match[3] and int(match[3])
+
+
+def _numbered_terms(query):
+    """Return each labelled number with the question's year, and the other text."""
+    text = re.sub(rf'(?<=\d)[,/](?={stated_dates.YEAR}(?!\d))', ' ', query)
+    terms = []
+    for kind, pattern in _ASKED.items():
+        terms.extend((m.start(), ('Kostenstelle ' if kind == 'kst' else 'Gebäude ') + (m[1] or m[2]))
+                     for m in pattern.finditer(text))
+        text = pattern.sub(lambda m: ' ' * len(m[0]), text)
+    others = [(m.start(), m[0].rstrip('.')) for m in _OTHER_NUMBER.finditer(text)]
+    text = _OTHER_NUMBER.sub(lambda m: ' ' * len(m[0]), text)
+    if terms:
+        years = re.findall(rf'(?<!\w){stated_dates.YEAR}(?!\w)', text)
+        # Several years form no single constraint. The number still applies.
+        if len(years) == 1:
+            terms = [(start, f'{term} {years[0]}') for start, term in terms]
+    return [term for _, term in sorted(terms + others)], text
+
+
+def _strong_pattern(term):
+    clue = _numbered(term)
+    return directory_evidence.labelled(*clue[:2]) if clue else _pattern(term)
 
 
 def _year_matches(passage, identifier, year, row):
-    # The issue page is bound to the current source by the search projection.
-    # Neither a generic metadata year nor a four-digit code dates a passage.
-    issue = None
+    years = stated_dates.stated(passage, identifier)
+    if years is None:
+        return False
+    if years:
+        return years == {year}
+    # An undated passage takes the date of its issue. This dates the mention,
+    # not the activity. A generic metadata year never dates a passage.
     if row and row['kind'] == 'passage' and archive_search.catalogue(row['unit']) == 'issue':
         page = row['payload'].get('page_key')
         if isinstance(page, str) and re.fullmatch(r'WFS-\d{4}-\d+-p\d+', page):
-            issue = wf_directory.year_of(page)
-    if issue is not None and issue != year:
-        return False
-    text = identifier.sub(' ', passage)
-    text = re.sub(r'\b(?:Kostenstelle|Kst\.?|Durchwahl|Gebäude|Geb\.|Bau|Telefon|Tel\.?|Nr\.?|Nummer)'
-                  r'\s*:?\s*\d{4}\b', ' ', text, flags=re.I)
-    if re.search(r'\b[12]\d{3}\s*(?:[\u2010-\u2015\u2212/-]|bis\b)\s*\d', text, re.I):
-        return False
-    years = re.findall(r'(?<![\w/\u2010-\u2015\u2212-])([12]\d{3})(?!\w)', text)
-    if any(int(y) != year for y in years):
-        return False
-    # A quantity such as "1961 Geräte" alone cannot establish the date.
-    if issue == year or text.strip() == str(year):
-        return True
-    dated = re.search(r'\b(?:Jahr(?:e|es)?|Anfang|Ende|Januar|Februar|März|April|Mai|Juni|Juli|'
-                      rf'August|September|Oktober|November|Dezember)\s+{year}\b', text, re.I)
-    # "ab 1961 Stück" is a quantity. Require a clause boundary for ambiguous prepositions.
-    return bool(dated or re.search(rf'\b(?:seit|ab|bis|im)\s+{year}(?=\s*(?:$|[,:)]))', text, re.I))
+            return wf_directory.year_of(page) == year
+    return False
 
 
 def question_terms(query, names):
     """Keep names/codes whole and choose meaningful independent word anchors."""
-    if _numbered(query):
-        return [query], []
-    return _literal_terms(query, names)
+    numbered, rest = _numbered_terms(query)
+    if not numbered:
+        return _literal_terms(query, names)
+    if directory_evidence.question(query) or not rest.strip(' ,?!.()'):
+        return numbered, []
+    strong, words = _literal_terms(rest.strip(), names)
+    return list(dict.fromkeys([*numbered, *strong])), [w for w in words if w.casefold() not in ('jahr', 'jahre')]
 
 
 def _literal_terms(query, names):
@@ -145,15 +160,19 @@ def _literal_terms(query, names):
 
 def fallbacks(query, strong, words):
     """Spend at most two retries. The longest word can be missing in OCR."""
-    if clue := _numbered(query):
-        kind, number, _ = clue
-        labels = ('Kostenstelle', 'KSt.') if kind == 'kst' else ('Gebäude', 'Geb.')
-        # Publication year can come from the issue page. Screening still requires it.
-        return [' OR '.join(f'{label} {number}' for label in labels)]
-    if len(query.split()) <= 2:
+    if len(query.split()) <= 2 and not any(map(_numbered, strong)):
         return []
     if strong:
-        alternatives = [f'"{term}"' for term in strong]
+        alternatives = []
+        for term in strong:
+            if clue := _numbered(term):
+                kind, number, _ = clue
+                label, short = ('Kostenstelle', 'KSt.') if kind == 'kst' else ('Gebäude', 'Geb.')
+                # The index keeps "KSt.682" and "Nr.682" as single words. The year
+                # can come from the issue page, so only screening requires it.
+                alternatives.append(f'{label} {number} OR {short} {number} OR {short}{number} OR {label} Nr.{number}')
+            else:
+                alternatives.append(f'"{term}"')
     elif words:
         # Try the original pair first. The last query also tests other pairs
         # of distinctive terms in one indexed OR, with the same scope check.
@@ -216,13 +235,17 @@ def scopes(text, strong, words, lead=None, *, row=None):
     question anchors independent of the shared lead. A direct search can use
     a distinctive code/name alone or two meaningful words in one passage.
     """
-    clue = _numbered(strong[0]) if len(strong) == 1 else None
-    patterns = [_identifier(clue)] if clue else [_pattern(term) for term in strong]
+    patterns = [_strong_pattern(term) for term in strong]
+    clues = [(pattern, clue[2]) for pattern, term in zip(patterns, strong) if (clue := _numbered(term))]
     word_patterns = [_word_pattern(word) for word in words]
     # Mask punctuation only in the boundary map. All spans address the original.
     boundaries = NUMBER_DOT.sub('Nr ', text)
-    if clue:
-        boundaries = re.sub(r'\b(?:KSt|Geb)\.(?=[ \t]+\d)', lambda m: m[0][:-1] + ' ', boundaries, flags=re.I)
+    if clues:
+        boundaries = stated_dates.keep_together(boundaries)
+        for pattern, _ in clues:
+            for found in pattern.finditer(text):
+                start, end = found.span()
+                boundaries = boundaries[:start] + re.sub(r'[.\n]', ' ', found[0]) + boundaries[end:]
     named_group = any(GROUP_NAME.fullmatch(term) for term in strong)
     if named_group:
         boundaries = ORDINAL_DOT.sub(lambda m: m[0][:-1] + ' ', boundaries)
@@ -243,13 +266,14 @@ def scopes(text, strong, words, lead=None, *, row=None):
                              if (found := regex.search(passage))}
             if patterns and not all(regex.search(passage) for regex in patterns):
                 continue
-            if clue:
+            if clues:
                 outside = _pattern(lead).sub(' ', passage) if lead else passage
-                if not patterns[0].search(outside) or not _year_matches(outside, patterns[0], clue[2], row):
+                if not all(identifier.search(outside) and (year is None or _year_matches(outside, identifier, year, row))
+                           for identifier, year in clues):
                     continue
             if not strong and len(set(matched_words.values())) < min(2, len(words)):
                 continue
-            if (lead and len(strong) == 1 and not clue and not named_group
+            if (lead and len(strong) == 1 and not clues and not named_group
                     and not anchored(text, match, strong[0], boundaries=boundaries)):
                 continue
             if lead and named_group and strong != [lead]:
@@ -298,11 +322,9 @@ def _scope_text(evidence):
 def _shared_context(text, lead, strong, words):
     """Return original question terms supported independently of the lead."""
     outside = _pattern(lead).sub(lambda match: ' ' * len(match[0]), text)
-    if len(strong) == 1 and (clue := _numbered(strong[0])):
-        return set(strong) if _identifier(clue).search(outside) else set()
     if strong:
         # A complete identifier, group or name can establish identity.
-        return set(strong) if all(_pattern(term).search(outside) for term in strong) else set()
+        return set(strong) if all(_strong_pattern(term).search(outside) for term in strong) else set()
     # Distinct spellings that match a single inflected word count only once.
     matches = {}
     for word in words:

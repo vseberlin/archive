@@ -215,6 +215,23 @@ class DirectoryImportTests(unittest.TestCase):
                     self.assertFalse(trace['trace'][0]['accepted'])
                     self.assertEqual(trace['trace'][1]['accepted'], trace['direct'])
 
+    def test_ordinary_wording_is_found_for_every_form_of_the_question(self):
+        right = {self.add('archiv-wf', text, f'right-{n}')[2] for n, text in enumerate((
+            '1961 wurde die Kostenstelle 682 gegründet', 'In der Kostenstelle 682 wurde 1961 neu gebaut',
+            'Am 15.05.1961 übernahm die KSt.682 die Montage', 'Kostenstelle Nr.682 begann am 15. Mai 1961',
+            'Die Kostenstelle 682 arbeitet seit 1961 hier',
+            'Die KSt. 682 fertigte im Mai 1961 insgesamt 1500 Geräte'))}
+        for n, text in enumerate(('Die Kostenstelle 999 im Jahr 1961', 'Die Kostenstelle 682 im Jahr 1972',
+                                  'Jede Kostenstelle plant das Jahr', 'Die Kostenstelle 682 baut pro Jahr 1961 Geräte')):
+            self.add('archiv-wf', text, f'wrong-{n}')
+        self.apply('archiv-wf')
+        for query in ('Kostenstelle 682 1961', 'Kostenstelle 682, 1961', 'Kostenstelle 682 im Jahr 1961',
+                      'Was geschah in der Kostenstelle 682 im Jahr 1961?'):
+            with self.subTest(query=query):
+                trace = qs.research(search.topic(query), es.Corpus(self.store), search.NAMES)
+                self.assertEqual({hit['key'] for hit in trace['direct']}, right)
+                self.assertEqual(len(trace['direct']), len(right))
+
     def test_builds_and_controls(self):
         source = self.add('archiv-wf', 'Prüffeld, KSt 0412', 'R1')
         target = self.add(comparison.BRIGADE, PAGE, 'diary')
@@ -225,6 +242,8 @@ class DirectoryImportTests(unittest.TestCase):
         self.add('aeb', 'Prüffeld, KSt 412. Falsch.', 'short')
         self.add('aeb', 'Prüffeld, KSt 0412-A. Anderes.', 'variant')
         self.add('aeb', 'Prüffeld, KSt 0412–A. Anderes.', 'dash')
+        for n, code in enumerate(('0412 - A', '0412 / 1', '0412 bis 0414', '0412,1')):
+            self.add('aeb', f'Prüffeld, KSt {code}. Anderes.', f'boundary-{n}')
         self.add('aeb', 'Anderes Prüffeld, KSt 0412. Anderes.', 'suffix')
         # A complete page of ineligible neighbours must not hide a later hit.
         for n in range(129):
