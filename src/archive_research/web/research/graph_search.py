@@ -113,6 +113,33 @@ class DirectoryLookup:
         return dict(evidence, citation=citation)
 
 
+class ApprovedLinks:
+    """Follow approved links whose target need not repeat the question.
+
+    Runs after every other route and fills only the remaining shared budget.
+    The parent passage still has to contain the reviewed source occurrence.
+    """
+    linked = True
+
+    def __init__(self, provider):
+        self.provider = provider
+
+    def __call__(self, parent):
+        return self.provider(parent)
+
+    def bound(self, parents, hop, limit):
+        return self.provider.bound(parents, hop, limit, linked=True)
+
+    def search(self, parents):
+        """Fetch the reviewed targets themselves. Text search could not find them."""
+        def fetch(expression, *, limit, exclude):
+            keys = list(dict.fromkeys(p['binding']['target']['key'] for p in parents))
+            rows = archive_search.documents(keys)
+            self.provider.corpus.prepare(rows.values())
+            return [rows[key] for key in keys if key in rows and not exclude(rows[key])][:limit]
+        return fetch
+
+
 class GraphSearch:
     def __init__(self, graph, corpus, topic, names, exclude, publish):
         self.graph = graph
@@ -249,7 +276,7 @@ class GraphSearch:
                        target=dict(key=dst['key'], revision=dst['revision'], correction=dst.get('correction') or '',
                                    span=[dst['start'],dst['end']], quote=dst['label'], link=token))
 
-    def bound(self, parents, hop, limit):
+    def bound(self, parents, hop, limit, *, linked=False):
         """One limit across all witnesses to a lookup. Keep each complete parent separately."""
         by_source = defaultdict(list)
         order = {}
@@ -262,8 +289,8 @@ class GraphSearch:
             if not self.eligible(row):
                 continue
             lead = binding['phrase']
-            strong, words = self.strong, self.words
-            if parent['anchor'] != self.query:
+            strong, words = ([], []) if linked else (self.strong, self.words)
+            if not linked and parent['anchor'] != self.query:
                 strong, words = [parent['anchor']], []
             for scope, match in q.scopes(row['text'], strong, words, lead):
                 if list(match) != target['span']:

@@ -152,8 +152,11 @@ class SearchTests(unittest.TestCase):
         base=self.research(False)
         self.assertFalse(base['additional'])
         live=self.research()
-        self.assertEqual([x['path'][-1]['key'] for x in live['additional']],[peers[-1][2]])
-        self.assertEqual(live['budget']['lookups'],base['budget']['lookups']+1)
+        # The peer repeating the question comes first. Approved links to the
+        # others only fill the remaining result slots, in source order.
+        self.assertEqual([x['path'][-1]['key'] for x in live['additional']],[p[2] for p in (peers[-1],*peers[:2])])
+        self.assertEqual([x['scope'] for x in live['additional']],['question','approved_link','approved_link'])
+        self.assertEqual(live['budget']['lookups'],base['budget']['lookups']+3)
         original=self.graph.pairs
         with patch.object(self.graph,'pairs',lambda *a,**kw: reversed(list(original(*a,**kw)))):
             self.assertEqual(live,self.research())
@@ -163,7 +166,7 @@ class SearchTests(unittest.TestCase):
         original=GraphSearch.check
         def withdraw(provider,parent,row):
             if row['key']==self.c[2]:
-                self.allowed.remove(self.ab)
+                self.allowed.discard(self.ab)
             return original(provider,parent,row)
         with patch.object(GraphSearch,'check',withdraw):
             self.assertEqual([x['hop'] for x in self.research()['additional']],[1])

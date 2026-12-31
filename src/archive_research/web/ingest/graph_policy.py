@@ -4,6 +4,7 @@ A catalogue record never supplies its own decision. Inputs belong to the
 offline caller. Replace the policy on a new copy audit, or changed input set.
 """
 from collections import defaultdict
+from copy import deepcopy
 from hashlib import sha256
 from itertools import combinations
 from django.db import connections
@@ -24,6 +25,10 @@ PUBLIC = 'public_export'
 
 def sha(value):
     return isinstance(value, str) and bool(re.fullmatch('[a-f0-9]{64}', value))
+
+
+def canonical_key(token):
+    return isinstance(token, str) and token.startswith('review:') and sha(token[7:])
 
 
 def staff_rules(approval, applied, *, approval_digest):
@@ -160,9 +165,11 @@ class GraphPolicy:
         if token not in self.reviews:
             return 'pending'
         judgment = self.reviews[token]
-        if (isinstance(judgment,dict) and judgment.get('pair') == token and sha(token)
+        if (isinstance(judgment,dict) and judgment.get('pair') == token and canonical_key(token)
                 and isinstance(judgment.get('reviewer'),str) and judgment['reviewer'].strip()
-                and judgment.get('decision') == 'same'):
+                and judgment.get('decision') == 'same'
+                # An opaque earlier key could be a veto under a rotated grant.
+                and all(map(canonical_key, self.reviews))):
             return 'verified'
         return 'withheld'
 
@@ -194,6 +201,8 @@ class GraphPolicy:
         # Only the independently verified map can identify a report or checked row.
         allowed.pop('site', None)
         allowed.pop('directory', None)
+        # The record revision already covers this copy of the source year.
+        allowed.pop('metadata_year', None)
         context = self.contexts.get(binding)
         if not isinstance(context, dict) or context.get('decisions') != allowed['decisions']:
             return allowed
@@ -255,6 +264,38 @@ class BoundGraph(ImportGraph):
         self.current = {}
         super().__init__(resolve=self.resolve_field, copied=policy.copied, reviewed=policy.reviewed)
 
+    def convert_reviews(self, cursor, identities):
+        """Rekey a detached ledger against the original bound facts before renewal.
+
+        Supply at least one endpoint per decision. Never infer a decision from
+        visibility, which would discard refusals and currently screened pairs.
+        """
+        ledger = deepcopy(self.policy.reviews)
+        if not ledger:
+            return {}
+        targets = {}
+        # Reconstruct the intermediate proof shape only during conversion.
+        # Normal traversal must never accept an obsolete stored proof.
+        source = _ReviewConversion(self.policy, self.corpus.store)
+        for identity in sorted(set(map(tuple, identities))):
+            for token, left, right, *_ in source._proof_pairs(cursor, identity):
+                earlier = _digest(sorted((left, right)))
+                for key in (earlier, token[7:], token):
+                    if key in ledger and targets.setdefault(key, token) != token:
+                        raise ValueError('Ambiguous review binding')
+        if targets.keys() != ledger.keys():
+            raise ValueError('Unmatched review binding')
+        converted = {}
+        for key in sorted(ledger):
+            item = ledger[key]
+            token = targets[key]
+            if token in converted:
+                raise ValueError('Multiple decisions for one review binding')
+            if not isinstance(item, dict) or item.get('pair') != key:
+                raise ValueError('Invalid review binding')
+            converted[token] = dict(item, pair=token)
+        return converted
+
     def _records(self, cursor, sql, args=()):
         if cursor.db.alias != 'workbench':
             raise ValueError('Expected the active workbench transaction')
@@ -301,3 +342,15 @@ class BoundGraph(ImportGraph):
             allowed = self.policy.permits(field)
             if allowed:
                 yield allowed
+
+
+class _ReviewConversion(BoundGraph):
+    """Match the exact year-bearing mention once used by the directory pilot."""
+
+    def _facts(self, record):
+        for bucket, proof, citation, mention in super()._facts(record):
+            yield bucket, proof, citation, mention
+            field = self.current.get(record[2], {})
+            if 'type' in mention and 'metadata_year' in field:
+                previous = dict(mention, metadata_year=field['metadata_year'])
+                yield bucket, _digest(previous), citation, previous

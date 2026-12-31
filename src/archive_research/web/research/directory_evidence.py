@@ -1,11 +1,13 @@
 """Dated directory clues and independent, locally cited cost-centre mentions."""
+from collections import Counter
 import re
 
 from .wf_graph import DirectoryGraph, FIELDS, _term, _valid_box
 
 
-QUESTION = re.compile(r'(Gebäude|Geb\.|KSt\.?|Kostenstelle)\s+([\w-]{1,16})\s+([12][0-9]{3})', re.I)
-CODE = re.compile(r'\b(?:KSt\.?|Kostenstelle)[ \t]+([0-9]{2,12})(?![\w/-]|\.\d)', re.I)
+QUESTION = re.compile(r'(?:Was (?:geschah|passierte) (?:im|in der) )?'
+                      r'(Gebäude|Geb\.|KSt\.?|Kostenstelle)\s+([\w-]{1,16})\s+([12][0-9]{3})\??', re.I)
+CODE = re.compile(r'\b(?:KSt\.?|Kostenstelle)[ \t]+([0-9]{2,12})(?![\w/\u00ad\u2010-\u2015\u2212-]|\.\d)', re.I)
 
 
 def question(text):
@@ -59,7 +61,12 @@ def region(field):
 def starts(clue, fields, excluded):
     """Use the verified edition and scan region, keeping each observation intact."""
     observations, books, verified, current = [], {}, {}, {}
+    # Keep conflicts local to their scan box. GraphSearch.current also checks
+    # the complete region index across batch, building and code boundaries.
+    counts = Counter(region(field) for field in fields)
     for field in fields:
+        if counts[region(field)] > 1:
+            continue
         reading = field['directory']
         sha = field['source_sha']
         # A PDF is content addressed. A revised reading has its own record revision.
@@ -89,6 +96,8 @@ def report_span(field, span, reading):
     start, end = span
     text = field['text']
     prefix = text[:start]
-    match = re.search(r'(?<![\w-])' + re.escape(reading['dept']) + r'[ \t]*[,;:]?[ \t]*$', prefix, re.I)
-    if match and '\n' not in prefix[match.start():]:
-        return match.start(), end
+    # A suffix of a longer department name is not an independent heading.
+    match = re.search(r'(?:^|[.!?;:\n])[ \t]*(' + re.escape(reading['dept']) +
+                      r')[ \t]*[,;:]?[ \t]*\Z', prefix, re.I)
+    if match:
+        return match.start(1), end

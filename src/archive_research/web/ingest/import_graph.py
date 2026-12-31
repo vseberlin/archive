@@ -20,6 +20,22 @@ def _digest(obj):
                              separators=(',', ':')).encode()).hexdigest()
 
 
+# What a reviewer compared. Permissions, added context and other properties stay
+# out, since every use rechecks them. The record revision covers its own payload.
+REVIEWED = ('unit', 'kind', 'key', 'revision', 'correction', 'field', 'type', 'match', 'label',
+            'start', 'end', 'text_hash', 'source_sha', 'path', 'page', 'frame', 'box', 'citation',
+            'locator', 'context', 'authored_id')
+DATED = ('Person', 'Brigade', 'Abteilung')  # screen() compares years for these.
+
+
+def review_token(a, b):
+    """Identify one judgment by its two occurrences, independent of current grants."""
+    def evidence(mention):
+        fields = REVIEWED + (('year',) if mention['type'] in DATED else ())
+        return _digest({k: mention.get(k) for k in fields})
+    return 'review:' + _digest(['review', sorted((evidence(a), evidence(b)))])
+
+
 def _open(payload):
     for name in (None, 'source', 'content', 'metadata', 'crop', 'result',
                  'caption_result', 'catalogue', 'related_source'):
@@ -284,7 +300,7 @@ class ImportGraph:
         for batch in self.directory_batches(cursor, clue, key):
             yield from batch
 
-    def pairs(self, cursor, identity, *, review=False):
+    def _proof_pairs(self, cursor, identity):
         cursor.execute("""SELECT b.bucket,b.unit,b.kind,b.record_key,b.proof
             FROM (SELECT DISTINCT bucket FROM workbench.graph_fact
                   WHERE (unit,kind,record_key)=(%s,%s,%s) AND NOT (citation ? 'relation')) a
@@ -297,17 +313,21 @@ class ImportGraph:
                     if ident==tuple(identity):
                         continue
                     for right,rc,b in values:
-                        token = _digest(sorted((left,right)))
-                        status = self.reviewed(token)
-                        if status!='verified' and not (review and status=='pending'):
-                            continue
-                        if screen(a,b,group_size=len(group),collision=conflict,
-                                  copied=self.copied(a,b) is not False,verified=status=='verified')!='candidate':
-                            continue
-                        edge = dict(token=token,source=list(identity),target=list(ident),
-                            source_revision=a['revision'],target_revision=b['revision'],source_citation=lc,
-                            target_citation=rc,status=status)
-                        yield edge,a,b
+                        token = review_token(a,b)
+                        yield token,left,right,lc,rc,a,b,ident,len(group),conflict
+
+    def pairs(self, cursor, identity, *, review=False):
+        for token,_,_,lc,rc,a,b,ident,size,conflict in self._proof_pairs(cursor,identity):
+            status = self.reviewed(token)
+            if status!='verified' and not (review and status=='pending'):
+                continue
+            if screen(a,b,group_size=size,collision=conflict,
+                      copied=self.copied(a,b) is not False,verified=status=='verified')!='candidate':
+                continue
+            edge = dict(token=token,source=list(identity),target=list(ident),
+                source_revision=a['revision'],target_revision=b['revision'],source_citation=lc,
+                target_citation=rc,status=status)
+            yield edge,a,b
 
     def neighbours(self,cursor,identity,*,review=False):
         result = {edge['token']:edge for edge,_,_ in self.pairs(cursor,identity,review=review)}

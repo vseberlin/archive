@@ -8,6 +8,7 @@
     <div class="rs-terms">
       {% for parent in item.parents %}<a href="{{ parent.url }}">{{ parent.title }}{% if parent.page %} · Blatt {{ parent.page }}{% endif %}</a> → {% endfor %}
       {% for link in item.links %}„{{ link.phrase }}“{% if not forloop.last %} → {% endif %}{% endfor %}
+      {% if item.scope == 'approved_link' %}<small>Über eine geprüfte Verknüpfung gefunden. Die Textstelle muss die Suchbegriffe nicht enthalten.</small>{% endif %}
       {% if item.scope == 'named_group_context' %}<small>Hinweis zur Gruppe, keine bestätigte Mitgliedschaft</small>{% endif %}
     </div>
   {% endif %}

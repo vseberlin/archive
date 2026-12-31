@@ -30,31 +30,45 @@ def capture_staff(response, context, *, blocked=()):
     require(response.status_code == 200 and response.get('Cache-Control') == 'no-store'
             and not any(context.get(k) for k in ('offline', 'cancelled', 'history_unavailable',
                                                  'directory_unavailable', 'warnings')), 'Incomplete staff request')
-    body = html.unescape(response.content.decode())
+    body = response.content.decode()
     require('Recherche abgeschlossen' in body and 'Recherche unterbrochen' not in body,
             'Incomplete staff rendering')
     result = context['full_result']
     rows = _ordered(result)
-    parts = body.split('<article class="rs-hit">')[1:]
-    require(len(parts) == len(rows) and len(context['direct']) == len(result['direct'])
+    cards = context['direct'] + context['further']
+    sections = re.findall(r'<section>(.*?)</section>', body, re.S)
+    marker = '<article class="rs-hit">'
+    require(len(sections) == body.count(marker) == len(rows) and len(context['direct']) == len(result['direct'])
             and len(context['further']) == len(result['additional']), 'Missing rendered evidence')
-    for card, proof, part in zip(context['direct'] + context['further'], rows, parts, strict=True):
+    hits = {card['evidence']['key']: card['hit'] for card in cards}
+    steps = [None] * len(result['direct']) + result['additional']
+    for card, proof, section, step in zip(cards, rows, sections, steps, strict=True):
+        prefix, _, article = section.partition(marker)
+        target = re.search(r'<h3><a href="([^"]+)">', article)
         require(card['evidence'] == proof and proof['key'] not in blocked and 'score' in proof and
-                ('href="' + card['hit']['url'] + '"') in part and proof['text'] in part,
-                'Different rendered evidence')
-    for step, card in zip(result['additional'], context['further'], strict=True):
-        root = step['path'][0]
-        if 'observation' not in root:
-            continue
-        if step['hop'] == 1:
-            reading = root['observation']
-            require(all(str(v) in body for v in (reading['building'], reading['dept'], reading['kst'],
-                                                  root['citation']['year'])), 'Missing directory fields')
-        else:
-            require(len(step['path']) == 2 and len(card['parents']) == 1
-                    and any(other['evidence'] == root and other['hit']['url'] == card['parents'][0]['url']
-                            for other in context['further'])
-                    and 'Ort der Tätigkeit ist unbekannt' in body, 'Incomplete directory citation')
+                target and html.unescape(target[1]) == card['hit']['url'] and
+                proof['text'] in html.unescape(article.partition('</article>')[0]), 'Different rendered evidence')
+        parents = [hits.get(e['key']) for e in step['path'][:-1]] if step else []
+        rendered = [html.unescape(url) for url in re.findall(r'<a href="([^"]+)">', prefix)]
+        require(prefix.count('<a ') == len(parents) and None not in parents and card.get('parents', []) == parents
+                and rendered == [parent['url'] for parent in parents], 'Different rendered parents')
+        scope = step['scope'] if step else None
+        paragraphs = [html.unescape(p) for p in re.findall(r'<p>(.*?)</p>', prefix, re.S)]
+        expected = []
+        if 'observation' in proof:
+            reading = proof['observation']
+            expected.append(f"Geprüfter Verzeichniseintrag {proof['citation']['year']} · "
+                            f"Gebäude {reading['building']} · {reading['dept']} · KSt {reading['kst']}")
+        elif scope == 'directory_context':
+            require(len(step['path']) == 2 and 'observation' in step['path'][0]
+                    and any(other['evidence'] == step['path'][0] for other in context['further']),
+                    'Incomplete directory citation')
+            expected.append(f"Hinweis aus einem Bericht von {proof['citation']['year']}. "
+                            "Der Ort der Tätigkeit ist unbekannt.")
+        require(paragraphs == expected, 'Different rendered directory citation')
+        notice = ('<small>Über eine geprüfte Verknüpfung gefunden. '
+                  'Die Textstelle muss die Suchbegriffe nicht enthalten.</small>')
+        require(prefix.count(notice) == int(scope == 'approved_link'), 'Different approved link notice')
     return dict(status=response.status_code, complete=True, response=baseline._sha(response.content),
                 result=deepcopy(result))
 

@@ -79,7 +79,7 @@ class DirectoryTests(unittest.TestCase):
                      box=[-0.0 if label == 'conflict' else 0, top, .3, .04], leaf=3, page='0/3', sha=sha,
                      raw=f'{dept}, KSt {kst}', unit='', person='', floor='', phone='')
 
-        ordinal = {'R2': 1, 'R1': 2, 'R5': 3, 'conflict': 4}[label]
+        ordinal = {'R2': 1, 'R1': 2, 'R5': 3, 'conflict': 4, 'fourth': 5}[label]
 
         class Archive:
             def read(self, name):
@@ -161,6 +161,35 @@ class DirectoryTests(unittest.TestCase):
             self.rebuild()
             check(True)
 
+            # A complete path outranks the second standalone row. Keep the
+            # original scan order among the rows that actually fit.
+            extra = self.directory_row('R5', 'Fertigung', '0732', 1965, 'B', .15)
+            fourth = self.directory_row('fourth', 'Versand', '0888', 1965, 'B', .4)
+            self.rebuild()
+            trace, html = self.staff_and_replay(root)
+            self.assertEqual([s['hop'] for s in trace['additional']], [1, 1, 2])
+            self.assertEqual(trace['additional'][-1]['path'][0]['key'], r1[2])
+            self.assertNotIn('Fertigung', html)
+            self.assertEqual(sum(s.get('omitted', 0) for s in trace['trace']), 2)
+            del self.data[extra]
+            del self.data[fourth]
+            self.directory_row('conflict', 'Fertigung', '0732', 1965, 'B', .1)
+            self.rebuild()
+            original_batches = type(self.graph).directory_batches
+
+            def split_batches(graph, *args):
+                for batch in original_batches(graph, *args):
+                    for fact in batch:
+                        yield [fact]
+
+            for batches in (original_batches, split_batches):
+                with patch.object(type(self.graph), 'directory_batches', batches):
+                    trace, html = self.staff_and_replay(root)
+                    self.assertEqual([s['hop'] for s in trace['additional']], [1, 2])
+                    self.assertIn('Messplatz M7', html)
+                    self.assertNotIn('Messlabor', html)
+                    self.assertNotIn('Fertigung', html)
+
 
 class DirectoryImportTests(unittest.TestCase):
     setUp = policy.PolicyTests.setUp
@@ -179,6 +208,8 @@ class DirectoryImportTests(unittest.TestCase):
         self.add('aeb', 'KSt 0412 ohne Abteilung', 'bare')
         self.add('aeb', 'Prüffeld, KSt 412. Falsch.', 'short')
         self.add('aeb', 'Prüffeld, KSt 0412-A. Anderes.', 'variant')
+        self.add('aeb', 'Prüffeld, KSt 0412–A. Anderes.', 'dash')
+        self.add('aeb', 'Anderes Prüffeld, KSt 0412. Anderes.', 'suffix')
         # A complete page of ineligible neighbours must not hide a later hit.
         for n in range(129):
             self.add('aeb', 'Anderes Labor, KSt 0412', f'wrong-{n}')
@@ -211,6 +242,8 @@ class DirectoryImportTests(unittest.TestCase):
             full = replay()
             self.assertEqual(paths(full), [[source[2], target[2]]])
             self.assertEqual(paths(replay('Kostenstelle 0412 1965')), paths(full))
+            self.assertEqual(paths(replay('Was geschah im Gebäude B 1965?')), paths(full))
+            self.assertFalse(paths(replay('Gebäude B 1965 oder Gebäude C 1972?')))
             self.assertFalse(replay(hops=0)['additional'])
             self.assertFalse(paths(replay(unit=source[0])))
             self.assertFalse(paths(replay(unit=target[0])))

@@ -15,6 +15,16 @@ if __name__ == '__main__':
 
 
 class GraphComparisonTests(TestCase):
+    def test_number_abbreviation_preserves_the_identifier_in_scope(self):
+        search = self.comparison.search
+        text = 'Vorher. Zeichnung Nr. 4711. Andere Quelle.'
+        for word in ('Zeichnung', '4711'):
+            (scope, match), = search.scopes(text, [word], [])
+            self.assertEqual(text[slice(*scope)], 'Zeichnung Nr. 4711')
+            self.assertEqual(text[slice(*match)], word)
+        self.assertTrue(list(search.scopes(text, ['4711'], [], 'Zeichnung')))
+        self.assertFalse(list(search.scopes('Zeichnung Nr. Ende.', ['Ende'], [], 'Zeichnung')))
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -144,7 +154,7 @@ class GraphComparisonTests(TestCase):
         response = dict({'Cache-Control': 'no-store'})
         class Response(dict):
             status_code = 200
-            content = b'Recherche abgeschlossen<article class="rs-hit"><a href="/A">Text</a>'
+            content = b'Recherche abgeschlossen<section><article class="rs-hit"><h3><a href="/A">Text</a></h3></article></section>'
         page = Response(response)
         capture = self.comparison.capture_staff(page, context)
         proof['score'] = 2
@@ -154,6 +164,46 @@ class GraphComparisonTests(TestCase):
                 self.comparison.capture_staff(page, dict(context, **{flag: True}))
         page.content = b'Recherche unterbrochen'
         with self.assertRaisesRegex(ValueError, 'Incomplete staff rendering'):
+            self.comparison.capture_staff(page, context)
+
+    def test_citations_belong_to_their_own_card(self):
+        def proof(key, **extra):
+            return dict(key=key, score=1, text=key, **extra)
+
+        first = proof('A')
+        row = proof('B', observation=dict(building='12', dept='F & E', kst='77'), citation=dict(year=1960))
+        report = proof('C', citation=dict(year=1961, proof=True))
+        linked = proof('D')
+        steps = [dict(path=path, scope=scope, hop=len(path)) for path, scope in (
+            ([row], 'directory_context'), ([row, report], 'directory_context'),
+            ([first, report, linked], 'approved_link'))]
+        hits = {p['key']: dict(url='/' + p['key']) for p in (first, row, report, linked)}
+        context = dict(full_result=dict(direct=[first], additional=steps),
+                       direct=[dict(evidence=first, hit=hits['A'])],
+                       further=[dict(evidence=s['path'][-1], hit=hits[s['path'][-1]['key']],
+                                     parents=[hits[p['key']] for p in s['path'][:-1]]) for s in steps])
+
+        class Response(dict):
+            status_code = 200
+
+        page = Response({'Cache-Control': 'no-store'})
+        fields = '<p>Geprüfter Verzeichniseintrag 1960 · Gebäude 12 · F &amp; E · KSt 77</p>'
+        warning = '<p>Hinweis aus einem Bericht von 1961. Der Ort der Tätigkeit ist unbekannt.</p>'
+        notice = ('<small>Über eine geprüfte Verknüpfung gefunden. '
+                  'Die Textstelle muss die Suchbegriffe nicht enthalten.</small>')
+        parent = '<a href="/B">B</a>'
+        pair = '<a href="/A">A</a><a href="/C">C</a>'
+        body = 'Recherche abgeschlossen' + ''.join(
+            f'<section>{prefix}<article class="rs-hit"><h3><a href="/{key}">{key}</a></h3></article></section>'
+            for key, prefix in zip('ABCD', ['', fields, warning + parent, pair + notice]))
+        page.content = body.encode()
+        self.comparison.capture_staff(page, context)
+        for fragment in (fields, warning, notice, parent, pair):
+            with self.subTest(fragment=fragment), self.assertRaises(ValueError):
+                page.content = body.replace(fragment, '').replace('<section>', '<section>' + fragment, 1).encode()
+                self.comparison.capture_staff(page, context)
+        with self.assertRaisesRegex(ValueError, 'rendered parents'):
+            page.content = body.replace(pair, '<a href="/C">C</a><a href="/A">A</a>').encode()
             self.comparison.capture_staff(page, context)
 
     def test_incomplete_staff(self):
