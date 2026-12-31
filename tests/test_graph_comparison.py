@@ -72,9 +72,13 @@ class GraphComparisonTests(TestCase):
                                                  + [self.passage(text)])
                 self.assertGreater(len(calls), 1)
                 self.assertTrue(all(number in c for c in calls))
-                self.assertEqual([h['key'] for h in hits], ['a'])
-                self.assertEqual(hits[0]['match'], f'{alias} {number}')
-                self.assertEqual(text[slice(*hits[0]['scope_span'])], f'{alias} {number} im Jahr {year}')
+                # The number always decides. The year only orders the pages that have it.
+                self.assertEqual({h['key'] for h in hits}, {'a', '2', '3', '7', '8', '10', '11', '12', '13', '14'})
+                self.assertEqual([h['year']['basis'] for h in hits], ['text'] * 7 + ['undated'] * 2 + ['other'])
+                self.assertEqual(hits[-1]['key'], '2')
+                hit, = [h for h in hits if h['key'] == 'a']
+                self.assertEqual(hit['match'], f'{alias} {number}')
+                self.assertEqual(text[slice(*hit['scope_span'])], f'{alias} {number} im Jahr {year}')
 
     def test_numeric_first_pass_checks_current_passage(self):
         q = 'Was geschah in der Kostenstelle 682 1961?'
@@ -89,12 +93,15 @@ class GraphComparisonTests(TestCase):
             return row
 
         _, hits = self.numeric_search(q, rows, first=True, resolve=resolve)
-        self.assertEqual([h['key'] for h in hits], ['ok', 'month'])
+        self.assertEqual([(h['key'], h['year']['basis']) for h in hits],
+                         [('ok', 'text'), ('month', 'text'), ('changed', 'other')])
         _, exact = self.numeric_search('Kostenstelle 682 1961', [self.passage('Kostenstelle 682 1961.')],
                                        first=True)
         self.assertEqual(len(exact), 1)
-        for text in ('Kostenstelle 1961', 'KSt. 1961, Telefon 1961', 'KSt. 1961, KSt. 1961'):
-            self.assertFalse(self.numeric_search('Kostenstelle 1961 1961', [self.passage(text)], first=True)[1])
+        # The number itself never counts as the year.
+        for text in ('Kostenstelle 1961', 'KSt. 1961, KSt. 1961'):
+            hit, = self.numeric_search('Kostenstelle 1961 1961', [self.passage(text)], first=True)[1]
+            self.assertEqual(hit['year']['basis'], 'undated')
 
     def test_numeric_issue_date_and_quick_retry(self):
         search = self.comparison.search
@@ -104,7 +111,8 @@ class GraphComparisonTests(TestCase):
                 self.passage('Kostenstelle 534 im Jahr 1975', 'conflict', 'WFS-1974-99-p099'),
                 self.passage('Kostenstelle 534', 'ok', 'WFS-1974-99-p099')]
         _, hits = self.numeric_search(query, rows)
-        self.assertEqual([h['key'] for h in hits], ['ok'])
+        self.assertEqual([(h['key'], h['year']['basis']) for h in hits],
+                         [('ok', 'issue'), ('missing', 'undated'), ('wrong', 'other'), ('conflict', 'other')])
         with patch.object(search.wf_directory, 'snapshot', return_value=({}, {})):
             self.assertIsNone(search.retry_empty_page(query, ''))
         long_form = 'Was geschah in der Kostenstelle 534 1974'

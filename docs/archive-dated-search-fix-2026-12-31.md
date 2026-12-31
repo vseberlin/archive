@@ -2,39 +2,56 @@
 
 31 December 2026 · Fixes the findings of the [numeric search audit](archive-numeric-search-audit-2026-12-31.md) and the two date errors in the [candidate review](archive-numeric-search-review-2026-12-31.md)
 
-**This changes ordinary search with the graph off.** It affects only questions with a labelled building or cost-centre number. Rerun the 95 questions and 45 retries before release.
+**The number decides. The year only labels and orders.** Search no longer tries to understand German dates. This changes ordinary search with the graph off, but only for questions with a labelled building or cost-centre number. Rerun the 95 questions and 45 retries before release.
 
-## What changed
+## How it works
 
-- **Dates.** [stated_dates.py](../src/archive_research/web/research/stated_dates.py) reads ordinary German wording such as `1961 wurde …`, `15.05.1961`, `15. Mai 1961`, `Sommer 1961`, `seit 1961` and `(1961)`. Periods inside a date no longer end the passage. Citation offsets are unchanged.
-- **Quantities.** A number before a capitalised noun or a unit is a quantity, unless a date word comes before it. `pro Jahr 1961 Geräte` is no longer a date, and `1500 Geräte` no longer conflicts with one.
-- **Issue year.** The year in the text comes first. The issue year applies only when the passage states none. A 1974 article about 1961 is now found for 1961.
-- **Questions.** Commas, brackets, `im Jahr`, `KSt.682`, `Nr. 682` and additional words no longer drop the number. If a question names several years, only the number is required.
-- **Printed labels.** `KSt.682`, `KSt: 682`, `Kostenstelle Nr. 682` and a label broken across two lines are found.
-- **Number boundaries.** Direct search and the directory route share one rule. `0412 - A`, `0412 / 1`, `0412 bis 0414` and `0412,1` are not `0412` in either. The graph route accepted all four before.
+For `Kostenstelle 682 1961`, every result must contain exactly `682` with its label. Results then appear in this order, each with its label on the page:
+
+| Label | Meaning |
+|---|---|
+| Jahr 1961 im Text | The asked year stands in the cited passage |
+| Jahr 1961 nur aus der Ausgabe | The passage names no year, the newspaper issue is from 1961 |
+| Ohne Jahresangabe | Neither names a year |
+| Anderes Jahr als 1961 | The passage or issue names only other years |
+
+- **One simple rule finds years.** It is `STATED_YEAR` in [question_search.py](../src/archive_research/web/research/question_search.py): any four digits from 1800 to 2099 that are not part of a longer number. An earlier version of this branch used a 48-line date module, which is removed.
+- **The text comes before the issue.** A 1974 article about 1961 is found for 1961. An issue year dates the mention, not the activity.
+- **Only the first two groups start follow-up searches,** and their targets must be dated the same way. The other two are context. They do not stop a checked directory row or reviewed link from reaching the same page.
+- **The limits are unchanged:** ten direct results and three direct lookups. The second and third lookup screen the same expression, first for the asked year and then for the rest.
+- **Each result records its basis** in `year.basis` as `text`, `issue`, `undated` or `other`. Staff and replay use the same value, and the comparison checks it on the rendered card.
+
+Two corrections from the audit remain. Commas, brackets, `im Jahr`, `KSt.682` and `Nr. 682` no longer drop the number. Direct search and the directory route share one number rule, so `0412 - A`, `0412 / 1`, `0412 bis 0414` and `0412,1` are not `0412` in either.
 
 ## Results on synthetic records
 
-Six correct and four wrong pages were searched with four wordings of the same question. All four now return the six correct pages and no others. On `db5c4fc` this test fails for every wording.
+- Four wordings of one question each return the six pages with the asked year first, then the undated page, then the other year. Pages with another number never appear.
+- With 45 better-ranked pages from another year, the three pages from the asked year still come first.
+- Ten questions without a labelled number gave identical traces to `f3a0a6b` on 600 random records.
+- On the same records a dated question took 55–71 ms, against 32–35 ms before.
 
 | Suite | Result |
 |---|---|
-| Graph and directory | 44 passed |
-| Workbench, including 8 new tests | 590 run, 588 passed, 2 skipped |
+| Graph and directory | 45 passed |
+| Workbench | 592 run, 590 passed, 2 skipped |
 | Comparison | 18 passed |
 | Directory semantics | 15 passed |
 | Search isolation, outcomes and reviews | 14 passed |
 | PostgreSQL integration | 16 passed |
 
-The database was PostgreSQL 16. The new [wording tests](../tests/workbench/test_dated_search.py) run in the workbench suite. The [directory test](../tests/test_g1_directory.py) needs the PostgreSQL fixture.
+The database was PostgreSQL 16. Three existing comparison tests and one directory test expected the year to filter. They now check the order and the labels.
+
+## For the [unified plan](https://github.com/vseberlin/archive/blob/main/docs/archive-unified-codex-plan.md)
+
+- **Control.** The plan pins `db5c4fc` as the regex baseline. That commit rejects most ordinary date wordings, so an ingestion candidate would look better than it is. Measure against this version as well.
+- **Scoring.** Count only `text` and `issue` as answers to a dated question. `undated` and `other` are visible context. Otherwise a correct abstention would be scored as a false answer.
+- **Later.** Dates extracted at ingestion can replace `_year_basis` without changing the labels or the order.
 
 ## Limits
 
-- The rules were written against invented sentences. Check them on real pages, above all on poor OCR.
-- Unclear cases are rejected. `1961 Kollege Meier` reads as a quantity because a noun follows the number. Text without capitals needs a date word.
-- A line break still ends a passage, so a date on the next line is not used.
-- Two-digit years such as `15.5.61` are not read.
-- A code such as `EF 1961` can still pass as a year.
-- An issue year dates the mention, not the activity. The result does not yet show which of the two was used.
+- A quantity can pass as the asked year, as in `pro Jahr 1961 Geräte`. The page then ranks too high, and the reader sees the sentence.
+- Two-digit years, decades and OCR errors such as `l961` count as no year.
+- A line break or sentence end still closes a passage, so a year in the next sentence is not used.
+- If a question names several years, only the number applies.
 - Lettered buildings such as `Gebäude B` keep their previous direct search.
 - The stricter number rule also applies when graph facts are imported. Rebuild an existing test graph.

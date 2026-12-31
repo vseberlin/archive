@@ -7,7 +7,7 @@ import re
 from archive_research.vocabulary import key as normalized
 from ..search import archive_search, text_evidence
 from ..history import caption_review
-from . import description_leads, directory_evidence, evidence_search, stated_dates, wf_directory
+from . import description_leads, directory_evidence, evidence_search, wf_directory
 
 
 # A group explicitly named in the question is an identity constraint. Preserve
@@ -19,6 +19,14 @@ GROUP_NAME = re.compile(
 POSTFIX_GROUP = re.compile(r'\b([A-ZÄÖÜ][a-zäöüß]+)-([A-ZÄÖÜ][a-zäöüß]+)-(Gruppe|Brigade|Kollektiv)\b')
 ORDINAL_DOT = re.compile(r'\b(?:\d{1,2}|[IVXLCDM]+)\.(?=\s+[A-ZÄÖÜ])')
 NUMBER_DOT = re.compile(r'\bNr\.(?=[ \t]+\d)', re.I)
+YEAR = r'(?:1[89]|20)\d\d'
+STATED_YEAR = re.compile(rf'(?<!\w){YEAR}(?!\w|[.,]\d)')
+# A period inside "15. Mai 1961" or "Okt. 1961" does not end a sentence.
+DATE_DOT = re.compile(rf'\b(?:\d{{1,2}}\.(?=\s?(?:Jan|Feb|März|Apr|Mai|Jun|Jul|Aug|Sep|Okt|Nov|Dez|\d{{1,2}}\.\s?\d))|'
+                      rf'(?:Jan|Febr?|Apr|Aug|Sept?|Okt|Nov|Dez|(?<=\d\.\s)\d{{1,2}})\.(?=\s?{YEAR}))')
+# Best first. Only pages dated as asked may start a follow-up search.
+YEAR_ORDER = ('text', 'issue', 'undated', 'other')
+AS_ASKED = YEAR_ORDER[:2]
 BOUNDARY = re.compile(r'[.!?][“”»"’«)]*(?:\s+|$)|[;\n]')
 STOP = frozenset('der die das den dem des ein eine einer eines einem einen und oder '
                  'mit auf aus für von vom im in ist sind war waren zu zum zur bei '
@@ -78,7 +86,7 @@ def _group_terms(query):
 
 _NUMBER = r'(\d{1,12}(?:/\d{1,3})?[a-z]?)'
 _ASKED = {kind: directory_evidence.labelled(kind, _NUMBER) for kind in directory_evidence.LABELS}
-_CLUE = re.compile(rf'(Kostenstelle|Gebäude) {_NUMBER}(?: ({stated_dates.YEAR}))?', re.I)
+_CLUE = re.compile(rf'(Kostenstelle|Gebäude) {_NUMBER}(?: ({YEAR}))?', re.I)
 # Anything else after a label, such as a range, is kept as written.
 _OTHER_NUMBER = re.compile(r'\b(?:Kostenstellen?|KSt\.?|Gebäudes?|Geb\.)\s*(?:Nr\.?\s*)?\d[^\s,;?!()]*', re.I)
 
@@ -92,7 +100,7 @@ def _numbered(term):
 
 def _numbered_terms(query):
     """Return each labelled number with the question's year, and the other text."""
-    text = re.sub(rf'(?<=\d)[,/](?={stated_dates.YEAR}(?!\d))', ' ', query)
+    text = re.sub(rf'(?<=\d)[,/](?={YEAR}(?!\d))', ' ', query)
     terms = []
     for kind, pattern in _ASKED.items():
         terms.extend((m.start(), ('Kostenstelle ' if kind == 'kst' else 'Gebäude ') + (m[1] or m[2]))
@@ -101,7 +109,7 @@ def _numbered_terms(query):
     others = [(m.start(), m[0].rstrip('.')) for m in _OTHER_NUMBER.finditer(text)]
     text = _OTHER_NUMBER.sub(lambda m: ' ' * len(m[0]), text)
     if terms:
-        years = re.findall(rf'(?<!\w){stated_dates.YEAR}(?!\w)', text)
+        years = re.findall(rf'(?<!\w){YEAR}(?!\w)', text)
         # Several years form no single constraint. The number still applies.
         if len(years) == 1:
             terms = [(start, f'{term} {years[0]}') for start, term in terms]
@@ -113,19 +121,22 @@ def _strong_pattern(term):
     return directory_evidence.labelled(*clue[:2]) if clue else _pattern(term)
 
 
-def _year_matches(passage, identifier, year, row):
-    years = stated_dates.stated(passage, identifier)
-    if years is None:
-        return False
+def _year_basis(passage, identifiers, year, row):
+    """Say where the asked year comes from. This labels and orders, it does not prove a date.
+
+    A four-digit quantity can pass as a year here. The reader sees the passage.
+    An issue year dates the mention, not the activity. Metadata years are ignored.
+    """
+    for pattern in identifiers:
+        passage = pattern.sub(' ', passage)
+    years = {int(y) for y in STATED_YEAR.findall(passage)}
     if years:
-        return years == {year}
-    # An undated passage takes the date of its issue. This dates the mention,
-    # not the activity. A generic metadata year never dates a passage.
+        return 'text' if year in years else 'other'
     if row and row['kind'] == 'passage' and archive_search.catalogue(row['unit']) == 'issue':
         page = row['payload'].get('page_key')
         if isinstance(page, str) and re.fullmatch(r'WFS-\d{4}-\d+-p\d+', page):
-            return wf_directory.year_of(page) == year
-    return False
+            return 'issue' if wf_directory.year_of(page) == year else 'other'
+    return 'undated'
 
 
 def question_terms(query, names):
@@ -241,7 +252,7 @@ def scopes(text, strong, words, lead=None, *, row=None):
     # Mask punctuation only in the boundary map. All spans address the original.
     boundaries = NUMBER_DOT.sub('Nr ', text)
     if clues:
-        boundaries = stated_dates.keep_together(boundaries)
+        boundaries = DATE_DOT.sub(lambda m: m[0][:-1] + ' ', boundaries)
         for pattern, _ in clues:
             for found in pattern.finditer(text):
                 start, end = found.span()
@@ -267,9 +278,14 @@ def scopes(text, strong, words, lead=None, *, row=None):
             if patterns and not all(regex.search(passage) for regex in patterns):
                 continue
             if clues:
+                # Direct results are labelled and ordered by year. A follow-up
+                # has no such label, so it must be dated as asked.
                 outside = _pattern(lead).sub(' ', passage) if lead else passage
-                if not all(identifier.search(outside) and (year is None or _year_matches(outside, identifier, year, row))
-                           for identifier, year in clues):
+                identifiers = [identifier for identifier, _ in clues]
+                if not all(identifier.search(outside) for identifier in identifiers):
+                    continue
+                if lead and any(year and _year_basis(outside, identifiers, year, row) not in AS_ASKED
+                                for _, year in clues):
                     continue
             if not strong and len(set(matched_words.values())) < min(2, len(words)):
                 continue
@@ -302,14 +318,15 @@ GROUP = re.compile(r'\b(?:(?:Gruppe|Brigade|Kollektiv(?:e?s)?)\s+[„"»]?'
                    r'[A-ZÄÖÜ][a-zäöüß]+-[A-ZÄÖÜ][a-zäöüß]+-(?:Gruppe|Brigade|Kollektiv))\b')
 
 
-def _evidence(row, identity, scope, match):
+def _evidence(row, identity, scope, match, *, year=None):
     text = row['text']
     start, end = text_evidence.excerpt_span(text, scope)
     return dict(key=row['key'], unit=row['unit'], kind=row['kind'], score=row.get('score'),
                 revision=row['revision_hash'], correction=row.get('correction', ''),
                 source=json.loads(json.dumps(identity)), span=[start, end], scope_span=list(scope),
                 text=text[start:end], match_span=list(match), match=text[slice(*match)],
-                **({'citation':row['graph_citation']} if 'graph_citation' in row else {}))
+                **({'citation':row['graph_citation']} if 'graph_citation' in row else {}),
+                **({'year': year} if year else {}))
 
 
 def _scope_text(evidence):
@@ -452,6 +469,9 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
     names = names or {}
     seeds = set(topic['seeds'])
     strong, words = question_terms(query, names)
+    clues = [(_strong_pattern(term), clue[2]) for term in strong if (clue := _numbered(term))]
+    identifiers = [pattern for pattern, _ in clues]
+    asked_year = next((year for _, year in clues if year), None)
     question_people = {_phrase_key(name) for _, name in _full_names(query, names)}
     if not strong and not words:
         words = [query]
@@ -459,7 +479,7 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
     trace = []
 
     def collect(expression, anchor, lead=None, *, parents=(), hop=0, limit=PARENT_LIMIT, lookup=None,
-                linked=None):
+                linked=None, dated=None):
         # Count each distinct indexed candidate once, before the result limit.
         # The second pass below can see cleaned OCR or a substituted excerpt.
         decisions = {}
@@ -493,6 +513,17 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
             if lookup:
                 evidence = lookup.bind(row, leaf)
                 return (leaf, evidence, row, 0) if evidence else 'outside_question'
+            if dated:
+                # Take the best dated of several mentions in the same source.
+                bases = [(YEAR_ORDER.index(_year_basis(row['text'][slice(*bind[0])], identifiers, asked_year, row)), bind)
+                         for bind in scopes(row['text'], strong, words)]
+                if not bases:
+                    return 'outside_question'
+                order, bind = min(bases)
+                basis = YEAR_ORDER[order]
+                if basis not in dated:
+                    return 'other_date'
+                return leaf, _evidence(row, leaf, *bind, year=dict(asked=asked_year, basis=basis)), row, 0
             # One ranked lookup can have several independent parent witnesses.
             # Keep each parent's anchors and passage checks together. Reserve
             # the source only after finding a complete qualifying witness.
@@ -576,11 +607,16 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
             retrieve = observe_graph(retrieve) if observe_graph else retrieve
         rows = retrieve(expression, limit=CANDIDATES_PER_LOOKUP, exclude=skipped)
         accepted, witnesses, display = [], [], []
-        for raw in rows[:CANDIDATES_PER_LOOKUP]:
-            found = candidate(raw)
-            if not isinstance(found, str):
+        screened = (candidate(raw) for raw in rows[:CANDIDATES_PER_LOOKUP])
+        if dated:
+            screened = sorted((found for found in screened if not isinstance(found, str)),
+                              key=lambda found: YEAR_ORDER.index(found[1]['year']['basis']))
+        for found in screened:
+            if not isinstance(found, str) and found[0] not in seen:
                 leaf, evidence, resolved, index = found
-                seen.add(leaf)
+                # A checked route may still reach a page listed without the asked year.
+                if as_asked(evidence):
+                    seen.add(leaf)
                 if on_evidence is not None:
                     on_evidence(resolved, evidence)
                 accepted.append(evidence)
@@ -599,6 +635,8 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
             step['parents'] = [parent['path'] for parent in parents]
             step['accepted_parent_indexes'] = witnesses
         trace.append(step)
+        if dated:
+            step['dated'] = list(dated)
         if linked:
             step['relation'] = 'approved_link'
         if lookup:
@@ -610,17 +648,25 @@ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
         return list(zip(accepted, witnesses))
 
     # Fallback hits must not mutate the record of the first lookup.
-    direct = [] if alternatives_only else [evidence for evidence, _ in collect(query, query, limit=DIRECT_LIMIT)]
+    alternatives = fallbacks(query, strong, words)[:DIRECT_LOOKUPS - 1]
+    if asked_year:
+        # The number is always required. The year only decides the order, so
+        # screen the same lookup twice and fill the list from the best dated.
+        lookups = [(query, ('text',)), (alternatives[0], AS_ASKED), (alternatives[0], YEAR_ORDER[2:])]
+    else:
+        lookups = [(query, None), *((expression, None) for expression in alternatives)]
     # Multi-term historical questions may have no exact indexed AND match.
     # Use up to two explicitly recorded fallback lookups, retaining the same
     # question evidence checks and aggregate direct-source budget.
-    for expression in fallbacks(query, strong, words)[:DIRECT_LOOKUPS - 1]:
+    direct = []
+    for expression, wanted in lookups[1 if alternatives_only else 0:]:
         if len(direct) == DIRECT_LIMIT:
             break
-        direct.extend(evidence for evidence, _ in collect(expression, query, limit=DIRECT_LIMIT - len(direct)))
+        direct.extend(evidence for evidence, _ in collect(expression, query, limit=DIRECT_LIMIT - len(direct),
+                                                          dated=wanted))
     used_terms = [_phrase_key(term) for term in [query, *strong, *words]]
     group_context = bool(words) and any(GROUP_NAME.fullmatch(term) for term in strong)
-    frontier = [(query, [evidence], used_terms, []) for evidence in direct[:PARENT_LIMIT]]
+    frontier = [(query, [evidence], used_terms, []) for evidence in direct if as_asked(evidence)][:PARENT_LIMIT]
     additional = []
     searched = set()
     spent = Counter()
@@ -873,6 +919,17 @@ def research(topic, corpus, names, *, observe=None, **options):
                      identity=corpus.identity, exclude=exclude, **options)
 
 
+def as_asked(evidence):
+    return 'year' not in evidence or evidence['year']['basis'] in AS_ASKED
+
+
+def year_note(evidence):
+    if year := evidence.get('year'):
+        return {'text': f"Jahr {year['asked']} im Text", 'issue': f"Jahr {year['asked']} nur aus der Ausgabe",
+                'undated': 'Ohne Jahresangabe', 'other': f"Anderes Jahr als {year['asked']}"}[year['basis']]
+    return ''
+
+
 def retry_empty_page(query, unit, *, on_direct_batch=None, observe=None):
     """Run the same bounded retry for staff and replay. None means ineligible."""
     query = query.rstrip('?!').rstrip()
@@ -897,8 +954,8 @@ def related_hits(query, unit, *, completed=None):
     def present(batch):
         # A cancelled lookup must not publish half a batch. Finish screening
         # and formatting all its rows before exposing any of them to the view.
-        rendered = [archive_search.describe(row, evidence['match'], focus=evidence['scope_span'])
-                    for row, evidence in batch]
+        rendered = [dict(archive_search.describe(row, evidence['match'], focus=evidence['scope_span']),
+                         year_note=year_note(evidence)) for row, evidence in batch]
         hits.extend(rendered)
 
     retry_empty_page(query, unit, on_direct_batch=present)

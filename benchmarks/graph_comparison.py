@@ -48,6 +48,9 @@ def capture_staff(response, context, *, blocked=()):
         require(card['evidence'] == proof and proof['key'] not in blocked and 'score' in proof and
                 target and html.unescape(target[1]) == card['hit']['url'] and
                 proof['text'] in html.unescape(article.partition('</article>')[0]), 'Different rendered evidence')
+        note = search.year_note(proof)
+        require(article.count('<p class="rs-year">') == bool(note)
+                and (not note or f'<p class="rs-year"><strong>{note}</strong></p>' in article), 'Different rendered year')
         parents = [hits.get(e['key']) for e in step['path'][:-1]] if step else []
         rendered = [html.unescape(url) for url in re.findall(r'<a href="([^"]+)">', prefix)]
         require(prefix.count('<a ') == len(parents) and None not in parents and card.get('parents', []) == parents

@@ -240,6 +240,7 @@ def _full_research(request, context):
     def remember(row, evidence):
         hit = search.describe(dict(row), evidence['match'], focus=evidence['scope_span'])
         hit['display_snippet'] = evidence['text']
+        hit['year_note'] = question_search.year_note(evidence)
         cards[evidence['key']] = dict(hit=hit, evidence=evidence)
 
     def finished(batch):

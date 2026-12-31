@@ -206,7 +206,9 @@ class GraphSearch:
         return row and historical.staff_only(row) and getattr(self.corpus, '_mixed_graph', None) is not None
 
     def remember(self, row, evidence):
-        self.seen[row['key']] = row
+        # Listed without the asked year, a page is context. A link may still reach it.
+        if q.as_asked(evidence):
+            self.seen[row['key']] = row
         if 'observation' in evidence:
             self.regions[row['key']] = evidence['source']
         if self.publish:

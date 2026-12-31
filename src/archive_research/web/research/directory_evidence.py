@@ -2,10 +2,10 @@
 from collections import Counter
 import re
 
-from .stated_dates import DASH
 from .wf_graph import DirectoryGraph, FIELDS, _term, _valid_box
 
 
+DASH = r'\u00ad\u2010-\u2015\u2212\-'
 # A longer code, subdivision, decimal or range is a different identifier. A dash
 # before a whole word is punctuation, as in "Geb. 12 – Montagehalle".
 NUMBER_END = (rf'(?!\w|[.,]\d|[ \t]+bis\s+\d|[/{DASH}]\w|'

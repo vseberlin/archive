@@ -36,14 +36,14 @@ class DirectoryTests(unittest.TestCase):
     resolve = policy.StaffTests.resolve
     native = policy.StaffTests.native
 
-    def staff_and_replay(self, root, enabled=True):
+    def staff_and_replay(self, root, enabled=True, query=QUERY):
         self.conn.close()
         handler = PrivateResponseMiddleware(resolve(reverse('archive_research')).func)
         with override_settings(ARCHIVE_GRAPH=self.policy if enabled else None), \
              patch.object(archive_view.caption_review, 'configured_store', side_effect=lambda: ReviewStore(root)), \
              patch.object(archive_view.wf_directory, 'snapshot', return_value=({}, search.NAMES)), \
              patch.object(archive_view, 'render', wraps=archive_view.render) as rendered:
-            params = dict(q=QUERY, scope='full', question_id='Q19')
+            params = dict(q=query, scope='full', question_id='Q19')
             request = RequestFactory().get(reverse('archive_research'), params, HTTP_HOST='localhost')
             request.user = User(username='sandbox', is_staff=True)
             start = time.monotonic()
@@ -61,11 +61,12 @@ class DirectoryTests(unittest.TestCase):
                 cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
                 cur.execute(qs.FULL_TIMEOUT_SQL)
                 start = time.monotonic()
-                expected = checks.measured_question(search.topic(QUERY), es.Corpus(ReviewStore(root)), search.NAMES, [])
+                expected = checks.measured_question(search.topic(query), es.Corpus(ReviewStore(root)), search.NAMES, [])
                 print('Directory enabled, hits, staff ms, replay ms', enabled, len(actual['additional']),
                       round(staff_ms, 1), round((time.monotonic()-start)*1000, 1), flush=True)
             self.assertEqual(actual, expected)
-            self.assertFalse(actual['direct'])
+            if query == QUERY:
+                self.assertFalse(actual['direct'])
             return actual, html
 
     def directory_row(self, label, dept, kst, year, building, top):
@@ -136,6 +137,15 @@ class DirectoryTests(unittest.TestCase):
                     self.assertNotIn('Messplatz M7', html)
 
             check(True)
+            # The report is listed without a stated year. The checked route still
+            # explains it, and each card says where its year comes from.
+            query = 'Kostenstelle 0412 1965'
+            for enabled in (False, True):
+                live, html = self.staff_and_replay(root, enabled, query)
+                self.assertEqual([(hit['key'], hit['year']['basis']) for hit in live['direct']], [(page[2], 'undated')])
+                self.assertEqual(html.count('<strong>Ohne Jahresangabe</strong>'), 1)
+                self.assertEqual([[item['key'] for item in step['path']] for step in live['additional']],
+                                 [[r1[2]], [r1[2], page[2]]] if enabled else [])
             self.add(comparison.BRIGADE, PAGE, 'diary', metadata=dict(year=1972))
             self.rebuild()
             check(False)
@@ -202,35 +212,51 @@ class DirectoryImportTests(unittest.TestCase):
     def test_numeric_question_retries_on_exact_label_and_number(self):
         cost = self.add('archiv-wf', 'KSt. 0412 im Jahr 1965.', 'cost')
         building = self.add('archiv-wf', 'Geb. 12 im Jahr 1961.', 'building')
-        self.add('archiv-wf', 'Kostenstelle 0412 im Jahr 1972.', 'wrong-year')
+        other = self.add('archiv-wf', 'Kostenstelle 0412 im Jahr 1972.', 'wrong-year')
         self.add('archiv-wf', 'Kostenstelle 412 im Jahr 1965.', 'lost-zero')
         self.add('archiv-wf', 'Gebäude 12/1 im Jahr 1961.', 'other-building')
         self.add('archiv-wf', 'Kostenstelle 999. Vorrat 0412 im Jahr 1965.', 'split')
         self.apply('archiv-wf')
-        for query, expected in (('Kostenstelle 0412 1965', cost), ('Gebäude 12 1961', building)):
+        for query, expected in (('Kostenstelle 0412 1965', [cost, other]), ('Gebäude 12 1961', [building])):
             for graph in (None, self.policy):
                 with self.subTest(query=query, graph=bool(graph)), override_settings(ARCHIVE_GRAPH=graph):
                     trace = qs.research(search.topic(query), es.Corpus(self.store), search.NAMES)
-                    self.assertEqual([hit['key'] for hit in trace['direct']], [expected[2]])
+                    self.assertEqual([hit['key'] for hit in trace['direct']], [e[2] for e in expected])
                     self.assertFalse(trace['trace'][0]['accepted'])
-                    self.assertEqual(trace['trace'][1]['accepted'], trace['direct'])
+                    self.assertEqual(trace['trace'][1]['accepted'], trace['direct'][:1])
+                    self.assertEqual(trace['trace'][2]['accepted'], trace['direct'][1:])
 
-    def test_ordinary_wording_is_found_for_every_form_of_the_question(self):
-        right = {self.add('archiv-wf', text, f'right-{n}')[2] for n, text in enumerate((
-            '1961 wurde die Kostenstelle 682 gegründet', 'In der Kostenstelle 682 wurde 1961 neu gebaut',
-            'Am 15.05.1961 übernahm die KSt.682 die Montage', 'Kostenstelle Nr.682 begann am 15. Mai 1961',
-            'Die Kostenstelle 682 arbeitet seit 1961 hier',
-            'Die KSt. 682 fertigte im Mai 1961 insgesamt 1500 Geräte'))}
-        for n, text in enumerate(('Die Kostenstelle 999 im Jahr 1961', 'Die Kostenstelle 682 im Jahr 1972',
-                                  'Jede Kostenstelle plant das Jahr', 'Die Kostenstelle 682 baut pro Jahr 1961 Geräte')):
+    def test_every_form_of_the_question_puts_the_asked_year_first(self):
+        texts = dict(text=('1961 wurde die Kostenstelle 682 gegründet', 'In der Kostenstelle 682 wurde 1961 neu gebaut',
+                           'Am 15.05.1961 übernahm die KSt.682 die Montage', 'Kostenstelle Nr.682 begann am 15. Mai 1961',
+                           'Die Kostenstelle 682 arbeitet seit 1961 hier',
+                           'Die KSt. 682 fertigte im Mai 1961 insgesamt 1500 Geräte'),
+                     undated=('Die Kostenstelle 682 zog um',), other=('Die Kostenstelle 682 im Jahr 1972',))
+        expected = {self.add('archiv-wf', text, f'{basis}-{n}')[2]: basis
+                    for basis, group in texts.items() for n, text in enumerate(group)}
+        for n, text in enumerate(('Die Kostenstelle 999 im Jahr 1961', 'Jede Kostenstelle plant das Jahr',
+                                  'Die Kostenstelle 0682 im Jahr 1961')):
             self.add('archiv-wf', text, f'wrong-{n}')
         self.apply('archiv-wf')
         for query in ('Kostenstelle 682 1961', 'Kostenstelle 682, 1961', 'Kostenstelle 682 im Jahr 1961',
                       'Was geschah in der Kostenstelle 682 im Jahr 1961?'):
             with self.subTest(query=query):
                 trace = qs.research(search.topic(query), es.Corpus(self.store), search.NAMES)
-                self.assertEqual({hit['key'] for hit in trace['direct']}, right)
-                self.assertEqual(len(trace['direct']), len(right))
+                self.assertEqual({hit['key']: hit['year']['basis'] for hit in trace['direct']}, expected)
+                self.assertEqual([hit['year']['basis'] for hit in trace['direct']], ['text'] * 6 + ['undated', 'other'])
+                self.assertLessEqual(len([s for s in trace['trace'] if not s['hop']]), qs.DIRECT_LOOKUPS)
+
+    def test_full_page_of_dated_results_precedes_better_ranked_other_years(self):
+        # The other years rank first in the index and would fill the page.
+        for n in range(45):
+            self.add('archiv-wf', 'Kostenstelle 682 ' * 5 + f'im Jahr 1972 Blatt {n}', f'other-{n}')
+        dated = {self.add('archiv-wf', f'Bericht {n} zur Lage: im Mai 1961 zog die KSt. 682 um', f'dated-{n}')[2]
+                 for n in range(3)}
+        self.apply('archiv-wf')
+        trace = qs.research(search.topic('Kostenstelle 682 1961'), es.Corpus(self.store), search.NAMES)
+        self.assertEqual(len(trace['direct']), qs.DIRECT_LIMIT)
+        self.assertEqual({hit['key'] for hit in trace['direct'][:3]}, dated)
+        self.assertEqual({hit['year']['basis'] for hit in trace['direct'][3:]}, {'other'})
 
     def test_builds_and_controls(self):
         source = self.add('archiv-wf', 'Prüffeld, KSt 0412', 'R1')
