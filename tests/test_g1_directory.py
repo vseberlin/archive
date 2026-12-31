@@ -199,6 +199,22 @@ class DirectoryImportTests(unittest.TestCase):
     reader = policy.PolicyTests.reader
     resolve = policy.PolicyTests.resolve
 
+    def test_numeric_question_retries_on_exact_label_and_number(self):
+        cost = self.add('archiv-wf', 'KSt. 0412 im Jahr 1965.', 'cost')
+        building = self.add('archiv-wf', 'Geb. 12 im Jahr 1961.', 'building')
+        self.add('archiv-wf', 'Kostenstelle 0412 im Jahr 1972.', 'wrong-year')
+        self.add('archiv-wf', 'Kostenstelle 412 im Jahr 1965.', 'lost-zero')
+        self.add('archiv-wf', 'Gebäude 12/1 im Jahr 1961.', 'other-building')
+        self.add('archiv-wf', 'Kostenstelle 999. Vorrat 0412 im Jahr 1965.', 'split')
+        self.apply('archiv-wf')
+        for query, expected in (('Kostenstelle 0412 1965', cost), ('Gebäude 12 1961', building)):
+            for graph in (None, self.policy):
+                with self.subTest(query=query, graph=bool(graph)), override_settings(ARCHIVE_GRAPH=graph):
+                    trace = qs.research(search.topic(query), es.Corpus(self.store), search.NAMES)
+                    self.assertEqual([hit['key'] for hit in trace['direct']], [expected[2]])
+                    self.assertFalse(trace['trace'][0]['accepted'])
+                    self.assertEqual(trace['trace'][1]['accepted'], trace['direct'])
+
     def test_builds_and_controls(self):
         source = self.add('archiv-wf', 'Prüffeld, KSt 0412', 'R1')
         target = self.add(comparison.BRIGADE, PAGE, 'diary')

@@ -25,6 +25,100 @@ class GraphComparisonTests(TestCase):
         self.assertTrue(list(search.scopes(text, ['4711'], [], 'Zeichnung')))
         self.assertFalse(list(search.scopes('Zeichnung Nr. Ende.', ['Ende'], [], 'Zeichnung')))
 
+    def numeric_search(self, query, rows, *, first=False, resolve=None):
+        search = self.comparison.search
+        calls = []
+
+        def candidates(expression, *, limit, exclude):
+            calls.append(expression)
+            if not first and expression == query:
+                return []
+            return [row for row in rows if not exclude(row)][:limit]
+
+        topic = dict(id='numeric', query=query, kind='text', seeds=[])
+        result = search.run_topic(topic, search=candidates, identity=lambda row: row['key'],
+                                  hops=0, resolve=resolve)
+        self.assertEqual(result['topic'], topic)
+        self.assertTrue(all(step['anchor'] == query for step in result['trace']))
+        return calls, result['direct']
+
+    @staticmethod
+    def passage(text, key='a', page=None):
+        payload = dict(metadata={'year': 1961})
+        if page:
+            payload['page_key'] = page
+        return dict(unit='wf-sender', kind='passage', key=key, revision_hash='a' * 64,
+                    payload=payload, text=text)
+
+    def test_numeric_directory_retry_keeps_identifier_and_year(self):
+        for label, alias, number, year in (('Kostenstelle', 'KSt.', '0412', '1965'),
+                                          ('KSt.', 'Kostenstelle', '682', '1961'),
+                                          ('Gebäude', 'Geb.', '12', '1961')):
+            query = f'{label} {number} {year}'
+            with self.subTest(query=query):
+                bad = [f'{label} unbekannt', f'{label} 987 im Jahr {year}',
+                       f'{label} {number} im Jahr 1984', f'{label} {number}',
+                       f'{alias} {number}8 im Jahr {year}', f'{label} {number}/1 im Jahr {year}',
+                       f'{label} {number}a im Jahr {year}', f'{label} {number} im Jahr {year}/62',
+                       f'{label} {number} im Jahr {year} und 1972',
+                       f'{label} {number} bis 999 im Jahr {year}',
+                       f'{label} {number} im Jahr {year}‑62',
+                       f'{label} {number} fertigte {year} Geräte',
+                       f'{label} {number} gewährte Rabatt ab {year} Stück',
+                       f'{label} {number}, Inventar Nr. {year}',
+                       f'{label} {number}. Getrennt im Jahr {year}.']
+                text = f'Vorher. {alias} {number} im Jahr {year}. Danach.'
+                calls, hits = self.numeric_search(query, [self.passage(t, str(i)) for i, t in enumerate(bad)]
+                                                 + [self.passage(text)])
+                self.assertGreater(len(calls), 1)
+                self.assertTrue(all(number in c for c in calls))
+                self.assertEqual([h['key'] for h in hits], ['a'])
+                self.assertEqual(hits[0]['match'], f'{alias} {number}')
+                self.assertEqual(text[slice(*hits[0]['scope_span'])], f'{alias} {number} im Jahr {year}')
+
+    def test_numeric_first_pass_checks_current_passage(self):
+        q = 'Was geschah in der Kostenstelle 682 1961?'
+        rows = [self.passage('Kostenstelle 987. Im Jahr 1961 wurden 682 Geräte geprüft.', 'wrong'),
+                self.passage('Kostenstelle 682 im Jahr 1961.', 'changed'),
+                self.passage('Kostenstelle 682, Durchwahl 4711, im Jahr 1961.', 'ok'),
+                self.passage('Kostenstelle 682 wurde im Mai 1961 eröffnet.', 'month')]
+
+        def resolve(row):
+            if row['key'] == 'changed':
+                return dict(row, text='Kostenstelle 682 im Jahr 1969.', correction='r1')
+            return row
+
+        _, hits = self.numeric_search(q, rows, first=True, resolve=resolve)
+        self.assertEqual([h['key'] for h in hits], ['ok', 'month'])
+        _, exact = self.numeric_search('Kostenstelle 682 1961', [self.passage('Kostenstelle 682 1961.')],
+                                       first=True)
+        self.assertEqual(len(exact), 1)
+        for text in ('Kostenstelle 1961', 'KSt. 1961, Telefon 1961', 'KSt. 1961, KSt. 1961'):
+            self.assertFalse(self.numeric_search('Kostenstelle 1961 1961', [self.passage(text)], first=True)[1])
+
+    def test_numeric_issue_date_and_quick_retry(self):
+        search = self.comparison.search
+        query = 'Kostenstelle 534 1974'
+        rows = [self.passage('Kostenstelle 534', 'missing'),
+                self.passage('Kostenstelle 534', 'wrong', 'WFS-1975-99-p099'),
+                self.passage('Kostenstelle 534 im Jahr 1975', 'conflict', 'WFS-1974-99-p099'),
+                self.passage('Kostenstelle 534', 'ok', 'WFS-1974-99-p099')]
+        _, hits = self.numeric_search(query, rows)
+        self.assertEqual([h['key'] for h in hits], ['ok'])
+        with patch.object(search.wf_directory, 'snapshot', return_value=({}, {})):
+            self.assertIsNone(search.retry_empty_page(query, ''))
+        long_form = 'Was geschah in der Kostenstelle 534 1974'
+        with patch.object(search.wf_directory, 'snapshot', return_value=({}, {})), \
+             patch.object(search.caption_review, 'configured_store', return_value=None), \
+             patch.object(search.evidence_search.Corpus, 'question_candidates', return_value=[]):
+            retry = search.retry_empty_page(long_form + '?', '')
+            self.assertEqual(retry['topic']['query'], long_form)
+            self.assertEqual(retry['budget']['hops'], 0)
+            self.assertTrue(retry['trace'])
+            self.assertTrue(all('534' in step['query'] for step in retry['trace']))
+        self.assertEqual(search.question_terms('EF 89', {}), (['EF 89'], []))
+        self.assertEqual(search.fallbacks('Kostenstelle 682', [], ['Kostenstelle']), [])
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()

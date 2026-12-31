@@ -292,7 +292,7 @@ class GraphSearch:
             strong, words = ([], []) if linked else (self.strong, self.words)
             if not linked and parent['anchor'] != self.query:
                 strong, words = [parent['anchor']], []
-            for scope, match in q.scopes(row['text'], strong, words, lead):
+            for scope, match in q.scopes(row['text'], strong, words, lead, row=row):
                 if list(match) != target['span']:
                     continue
                 context = parent['context']
