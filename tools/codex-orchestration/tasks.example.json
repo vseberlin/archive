@@ -1,0 +1,7 @@
+{
+  "host": "hetzner",
+  "role": "scout",
+  "base": "6997efb099c6c6e41352ca35a09af58749b3de59",
+  "prompt": "Trace the dated search path from question parsing through stored facts to retrieval. Identify repeated extraction or constraint loss with file:line citations. No edits. Return up to five findings; distinguish confirmed from suspected.",
+  "timeout": 300
+}

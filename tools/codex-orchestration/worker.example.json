@@ -1,0 +1,53 @@
+{
+  "host": "hetzner",
+  "root": "~/archive-jobs",
+  "repo": "~/archive-worker-repo",
+  "instructions": "~/archive-orchestration/AGENTS.worker.md",
+  "codex": "codex",
+  "models": {
+    "scout": [
+      "gpt-6-luna",
+      "low"
+    ],
+    "reviewer": [
+      "gpt-6.2-sol",
+      "medium"
+    ],
+    "developer": [
+      "gpt-6.2-sol",
+      "medium"
+    ]
+  },
+  "soft_tokens": {
+    "scout": 20000,
+    "reviewer": 45000,
+    "developer": 60000
+  },
+  "recipes": {
+    "compile": [
+      "python3",
+      "-m",
+      "compileall",
+      "-q",
+      "src/archive_research"
+    ],
+    "search-map": [
+      "rg",
+      "-n",
+      "--max-count",
+      "8",
+      "def .*search",
+      "src/archive_research/web/research"
+    ],
+    "unittest-assessment": [
+      "python3",
+      "-m",
+      "unittest",
+      "discover",
+      "-s",
+      "tests",
+      "-p",
+      "test_assessment_io.py"
+    ]
+  }
+}
