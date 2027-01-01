@@ -5,6 +5,18 @@ engine. Use a disposable build of the application for each change. Experimental
 routes, fixtures, and measurements stay outside the wheel and portable package.
 Never point a trial at the staff environment, socket, writable journals or backups.
 
+## 1 January 2027
+
+The [dated search trial](../docs/archive-search-validation-2027-01-01.md)
+includes the full [experimental patch](dated-ingestion.patch) based on
+`fe69f89`. Check it with `git apply --check --whitespace=error experiments/dated-ingestion.patch`
+in a disposable source copy. Keep G0 as the reference.
+
+The [passage review report](../docs/archive-passage-review-2027-01-01.md)
+describes the private input contract, offline packaging and synthetic tests.
+The [publication review](../docs/archive-publication-review-2027-01-01.md)
+records which changes reached main and which remain experiments.
+
 ## Reconstruct the 25 December builds
 
 The [peer review](../docs/archive-search-review-2026-12-26.md) lists the eight

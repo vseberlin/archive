@@ -260,6 +260,16 @@ remote force push or extra merge commit is made. The recovery tag stays local.
 Verify clean status and equal local/remote heads afterward. Normal `sync` still
 refuses divergence; this command is only for reviewed, identical API publication.
 
+If main advanced after publication, inspect the intervening commits first.
+For an explicitly reviewed recovery, append `--expected-tip FULL_CURRENT_SHA`
+to the alignment command. Keep `--published-head` at the earlier publication.
+The guard requires the pinned tip to be a strict descendant and both identical
+commits to have the single parent recorded in the receipt. The index must match
+HEAD. This mode preserves unstaged and untracked files and moves the branch only
+to the identical commit. Verify the recovery tag and preserve local work before
+running a separate clean `sync`. Check the resulting tip against the reviewed SHA
+because sync fetches again.
+
 These checks protect project commands and normal hooks, not arbitrary shell or
 API operations. Git in a third-party checkout cannot infer an intended archive
 operation. Raw reset/clean, disabled hooks, edited policy and direct API calls can

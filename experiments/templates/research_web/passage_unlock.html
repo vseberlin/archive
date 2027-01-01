@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="de">
+<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Geschützte Textprüfung</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f3ef;color:#162f32;font:17px/1.5 system-ui}
+main{width:min(92%,28rem);margin:12vh auto 0;background:white;border:1px solid #becac9;border-radius:16px;padding:clamp(20px,5vw,36px)}
+small{font-size:.77rem;letter-spacing:.11em;font-weight:650;color:#22645e}
+h1{font-size:1.55rem;line-height:1.22;margin:.6rem 0 1rem}
+p{margin:.65rem 0 1.4rem}
+label{display:block;font-weight:600}
+input,button{width:100%;padding:13px;font:inherit;border:1px solid #789793;border-radius:8px;margin:.45rem 0}
+input{background:#fff;color:#162f32;min-width:0}
+button{color:white;background:#125951;border-color:#125951;cursor:pointer;font-weight:600}
+:focus-visible{outline:3px solid #cb6400;outline-offset:3px}
+#note{color:#8e301b;font-size:.95rem;margin-bottom:0}
+#note:empty{display:none}
+</style>
+</head>
+<body>
+<main>
+<small>INDUSTRIESALON · INTERN</small>
+<h1>Geschützte Textprüfung</h1>
+<p>Geben Sie den Schlüssel ein oder wählen Sie die lokale Schlüsseldatei. Alles bleibt auf diesem Gerät.</p>
+<form id="unlock" autocomplete="off">
+<label for="code">Schlüssel</label>
+<input id="code" type="password" spellcheck="false" autocapitalize="off" autocomplete="off" enterkeyhint="go" required>
+<label for="keyfile">Oder Schlüsseldatei auswählen</label><input id="keyfile" type="file" accept=".key"><button type="submit">Öffnen</button>
+<p id="note" role="alert"></p>
+</form>
+<noscript>Bitte JavaScript aktivieren.</noscript>
+</main>
+<script type="application/octet-stream" id="sealed">@@SEALED@@</script>
+<script>
+(() => {
+  const box = document.getElementById('code');
+  const note = document.getElementById('note');
+  const form = document.getElementById('unlock');
+  document.getElementById('keyfile').onchange=async e=>{
+    const f=e.target.files[0];if(!f)return;
+    try{if(f.size>1000)throw Error();box.value=(await f.text()).trim();form.requestSubmit()}catch{note.textContent='Datei nicht lesbar.'}finally{e.target.value=''}
+  };
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const raw = box.value.trim();
+    box.value = '';
+    if (!/^[0-9a-f]{32}$/i.test(raw)) {
+      note.textContent = 'Bitte alle 32 Zeichen des Schlüssels einfügen.';
+      box.focus();
+      return;
+    }
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try {
+      const rawData=atob(document.getElementById('sealed').textContent), sealed=new Uint8Array(rawData.length);
+      for(let i=0;i<rawData.length;i++)sealed[i]=rawData.charCodeAt(i);
+      const key = await crypto.subtle.importKey('raw', Uint8Array.from(raw.match(/../g), v => parseInt(v,16)), 'AES-GCM', false, ['decrypt']);
+      const plain = await crypto.subtle.decrypt({name:'AES-GCM', iv:sealed.slice(0,12)}, key, sealed.slice(12));
+      const html = new TextDecoder('utf-8', {fatal:true}).decode(plain);
+      document.open();
+      document.write(html);
+      document.close();
+    } catch {
+      note.textContent = 'Öffnen fehlgeschlagen. Bitte prüfen Sie den Schlüssel.';
+      button.disabled = false;
+      box.focus();
+    }
+  });
+})();
+</script>
+</body></html>

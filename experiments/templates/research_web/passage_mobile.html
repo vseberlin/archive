@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
+<title>Textprüfung · Industriesalon</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f3ed;color:#153637;font:16px/1.45 system-ui;overflow-wrap:anywhere}main,header,footer{max-width:44rem;margin:auto;padding:12px 16px}
+header{padding-top:18px}main{padding-top:0}h1{font-size:1.55rem;letter-spacing:-.03em;line-height:1.2;margin:.2rem 0}h2{font-size:1.05rem;margin:.5rem 0}p{margin:.5rem 0}.eyebrow{font-size:12px;letter-spacing:.11em;font-weight:750;color:#28665e}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.spread{justify-content:space-between}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stack{display:grid;gap:8px}.paper{background:white;border:1px solid #d5dad3;border-radius:16px;padding:14px;margin-bottom:12px}summary{cursor:pointer;min-height:44px;padding:10px 0;color:#155d56;font-weight:630}details{margin:.3rem 0}
+progress{display:block;width:100%;height:8px;margin:.6rem 0;accent-color:#12756b}button,select,input,textarea,.btn{font:inherit;min-height:46px;padding:9px 11px;background:#fff;color:#154e4b;border:1px solid #93ada7;border-radius:10px;max-width:100%;min-width:0}button,.btn{cursor:pointer;font-weight:620;touch-action:manipulation;text-align:center}button:disabled{opacity:.45}input,textarea,select{width:100%;display:block}button:focus-visible,summary:focus-visible,:focus-visible{outline:3px solid #bb5700;outline-offset:2px}.primary,button[aria-pressed=true]{background:#105e57;color:white;border-color:#105e57}.small,small{font-size:14px;color:#496563}.warn{color:#982a10;font-weight:620}.warn:empty,[hidden]{display:none!important}
+#text{white-space:pre-wrap;font:1.17rem/1.72 Georgia,serif;cursor:pointer;margin:.7rem 0;user-select:none;-webkit-user-select:none}#text span{padding:4px 0;border-radius:3px}#text .tag{background:#d9efe8;box-shadow:inset 0 -2px #348273}#text .sel{background:#ffdf89;box-shadow:inset 0 -2px #bc7915}
+#pick{padding:10px;background:#fff5da;border-radius:12px}#pick strong{display:block;max-height:6rem;overflow:auto}.grow{flex:1}.token{border-top:1px solid #d7dfdc;padding:8px 0}.minor{font-size:.89rem}footer{background:#f4f3ed;position:sticky;bottom:0;padding:9px 12px calc(10px + env(safe-area-inset-bottom));border-top:1px solid #cad5cf}footer button{padding:8px 12px}#saved{font-size:13px}#jump{max-width:8rem}#backup{display:block}#file{font-size:14px}#note{resize:vertical}label{display:block}#message{margin:0}b{font-weight:680}
+</style></head>
+<body><header><div class="row spread"><span class="eyebrow">INDUSTRIESALON · ARCHIV</span><span id="saved" role="status">Öffne …</span></div>
+<div class="row spread"><h1>Textprüfung</h1><b id="progress"></b></div><progress id="bar" value="0" max="38"></progress>
+<div class="row spread" id="nav" hidden><select id="jump" aria-label="Textstelle wählen"></select><button id="open" class="minor">Nächste offene</button></div>
+<div id="warning" class="warn" role="alert"></div></header>
+<main id="work" hidden>
+<section class="paper">
+<div class="eyebrow" id="group"></div><h2 id="source"></h2>
+<p id="text" aria-label="Originaltext"></p>
+<details><summary>Quellennachweis</summary><div id="origin" class="small"></div></details>
+<p class="small">Ein Wort antippen, für eine Wortgruppe danach das letzte Wort. Nur markieren, was hier steht. OCR-Fehler im Original belassen.</p>
+<div id="pick" hidden class="stack"><strong id="chosen"></strong>
+<div class="row"><button id="cancel" class="minor">Auswahl lösen</button><button id="edit" class="minor">Grenzen</button></div>
+<div id="limits" class="grid" hidden><label>Von Zeichen<input type="number" min="1" id="start"></label><label>Bis Zeichen<input type="number" min="1" id="end"></label></div>
+<label>Lesart<input id="norm" autocomplete="off" spellcheck="false"></label><div class="grid" id="types"></div>
+<button id="support" hidden>Als Beleg für Verbindung</button></div>
+<div id="mentions"></div><div id="links"></div>
+<details id="rel" hidden><summary>Verbindung hinzufügen</summary><div class="stack">
+<label>Von<select id="from"></select></label><label>Beziehung<input id="verb" placeholder="z. B. arbeitet in" autocomplete="off"></label>
+<label>Zu<select id="to"></select></label><label>Zeitbezug<select id="date"></select></label>
+<div class="small" id="proof"></div><button id="link" class="primary">Verbindung übernehmen</button></div></details>
+</section>
+<section class="paper"><h2>Was lässt sich belegen?</h2>
+<div class="grid" id="states"><button data-s="facts">Mit Angaben</button><button data-s="no_facts">Keine Angaben</button><button data-s="ambiguous">Mehrdeutig</button><button data-s="missing">Text fehlt</button></div>
+<p class="small" id="hint"></p><label for="note">Notiz</label><textarea rows="2" id="note" spellcheck="false" autocomplete="off" placeholder="Bei Unklarheit oder fehlendem Text kurz begründen"></textarea>
+</section>
+<details class="paper"><summary>Hilfe und Sicherung</summary>
+<p>Markiere Personen, Orte, Daten, Kennungen und weitere belegte Angaben. Korrigiere bei Bedarf die Lesart. Verbinde markierte Angaben nur bei klarem Zusammenhang. Ohne verwertbare Angaben genügt „Keine Angaben“.</p>
+<p>Mit „Geprüft“ bestätigst du eine Stelle. Pfeile blättern auch ohne Bestätigung. Änderungen öffnen sie erneut. Die Zeit zählt nur bei sichtbarer Seite.</p>
+<p>Die Antworten bleiben verschlüsselt in diesem Browser. Vor dem Löschen von Browserdaten oder einem Gerätewechsel die Sicherung herunterladen. Kein automatischer Versand.</p>
+<button id="backup">Sicherung herunterladen</button><label>Sicherung laden<input id="file" type="file"></label><button id="lock">Sperren</button></details>
+</main>
+<footer hidden id="bottom"><p id="message" role="alert" class="warn"></p><div class="row"><button id="prev" aria-label="Zurück">←</button><button class="primary grow" id="done">Geprüft &amp; weiter</button><button id="next" aria-label="Weiter">→</button></div></footer>
+<script type="application/json" id="data">@@INPUT@@</script>
+<script>
+'use strict';
+(async()=>{
+const $=id=>document.getElementById(id), data=JSON.parse($('data').textContent);$('data').remove();
+const {rows,version}=data, N=rows.length, name='Bench03A-'+version, enc=new TextEncoder(), bytes=s=>Uint8Array.from(atob(s),x=>x.charCodeAt(0));
+const key=await crypto.subtle.importKey('raw',bytes(data.secret),'AES-GCM',false,['encrypt','decrypt']);delete data.secret;
+const labels={person:'Person',place:'Ort / Gebäude',date:'Datum',organization:'Organisation',identifier:'Kennung',activity:'Tätigkeit',quantity:'Menge',object:'Objekt',other:'Sonstiges'};
+const groups={directories:'Verzeichnis',captions_catalogues:'Bildtext / Katalog',newspaper_ocr:'Zeitung · OCR',reports_diaries:'Bericht / Tagebuch'};
+let ready=false,pos=0, answers=rows.map(r=>({binding:r.binding,status:null,mentions:[],relations:[],notes:'',minutes:0,done:false})), pending=Promise.resolve(), last=null, failure=false, locked=false;
+$('text').addEventListener('click',()=>{if(range&&$('pick').getBoundingClientRect().top>innerHeight-115)say('Auswahl aktiv. Weiter unten die Art wählen.');else say('')});
+let anchor=null,range=null,support=null, tick=0;
+const a=()=>answers[pos], src=()=>rows[pos], chars=()=>Array.from(src().text), surface=span=>chars().slice(...span).join(''), say=t=>$('message').textContent=t;
+const now=()=>document.hidden?0:performance.now();
+function clock(){if(tick)a().minutes+=Math.max(0,performance.now()-tick)/60000;tick=now()}
+function validAnswer(v,i){
+ const letters=Array.from(rows[i].text),m=v.mentions,r=v.relations;
+ const bound=x=>Array.isArray(x.span)&&x.span.length===2&&x.span.every(Number.isInteger)&&x.span[0]>=0&&x.span[0]<x.span[1]&&x.span[1]<=letters.length&&letters.slice(...x.span).join('')===x.surface&&x.surface.trim();
+ const text=x=>typeof x==='string'&&x.trim().length>0;
+ const index=k=>Number.isInteger(k)&&k>=0&&k<m.length;
+ return v.binding===rows[i].binding && typeof v.done==='boolean' && Number.isFinite(v.minutes)&&v.minutes>=0&&typeof v.notes==='string'
+ && [null,'facts','no_facts','missing','ambiguous'].includes(v.status)
+ && Array.isArray(m)&&m.every(x=>bound(x)&&text(x.normalized)&&Object.hasOwn(labels,x.type))
+ && Array.isArray(r)&&r.every(l=>index(l.from)&&index(l.to)&&l.from!==l.to&&text(l.type)&&l.from_role===m[l.from].type&&l.to_role===m[l.to].type
+ &&(l.date_mention===null||(index(l.date_mention)&&m[l.date_mention].type==='date'))&&Array.isArray(l.support)&&l.support.length>0&&l.support.every(bound))
+ &&(v.status==='facts'||!m.length)&&(!v.done||(v.status!==null&&(v.status!=='facts'||m.length>0)&&(!['missing','ambiguous'].includes(v.status)||text(v.notes))));
+}
+async function decode(raw){
+ const b=bytes(raw), json=await crypto.subtle.decrypt({name:'AES-GCM',iv:b.slice(0,12),additionalData:enc.encode(name)},key,b.slice(12));
+ const obj=JSON.parse(new TextDecoder().decode(json));
+ if(obj.version!==version||obj.answers.length!==N||!obj.answers.every(validAnswer)||!Number.isInteger(obj.pos)||!rows[obj.pos])throw Error();
+ return obj;
+}
+function save(){
+ if(!ready||locked)return pending;
+ clock();$('saved').textContent='Speichere …';
+ const plain=enc.encode(JSON.stringify({version,answers,pos}));
+ pending=pending.then(async()=>{
+  if(locked)throw Error();
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const body=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(name)},key,plain));
+  const all=new Uint8Array(12+body.length);all.set(iv);all.set(body,12);
+  let str='';for(let i=0;i<all.length;i+=16000)str+=String.fromCharCode(...all.slice(i,i+16000));
+  const cipher=btoa(str);
+  await navigator.locks.request(name,()=>{
+    if(locked||localStorage.getItem(name)!==last){locked=true;throw Error()}
+    localStorage.setItem(name,cipher);last=cipher;
+  });failure=false;$('saved').textContent='Lokal gesichert';$('warning').textContent='';
+ }).catch(()=>{failure=true;$('saved').textContent='Nicht gesichert';$('warning').textContent=locked?'Stand in einem anderen Tab geändert. Seite neu öffnen.':'Speichern fehlgeschlagen. Browser-Speicher prüfen.'});
+ return pending;
+}
+function button(t,f){const b=document.createElement('button');b.type='button';b.textContent=t;b.onclick=f;return b}
+function progress(){
+ const done=answers.filter(x=>x.done).length;$('bar').value=done;$('progress').textContent=done+' / '+N+' geprüft';
+ $('jump').replaceChildren(...answers.map((r,i)=>new Option((r.done?'✓ ':'')+(i+1)+' / '+N,i)));$('jump').value=pos;
+ $('prev').disabled=!pos;$('next').disabled=pos===N-1;$('done').textContent=done===N?'Sichern':a().done?'Weiter':'Geprüft & weiter';
+}
+function changed(){a().done=false;say('');progress();save()}
+function mark(){
+ for(const n of $('text').children){
+  const hit=([i,j])=>i<Number(n.dataset.j)&&j>Number(n.dataset.i);
+  n.classList.toggle('sel',Boolean(range&&hit(range)));
+  n.classList.toggle('tag',a().mentions.some(m=>hit(m.span)));
+ }
+ $('pick').hidden=!range;
+ if(range){$('chosen').textContent=surface(range);$('norm').value=surface(range);$('start').value=range[0]+1;$('end').value=range[1]}
+ $('support').hidden=a().mentions.length<2;
+}
+function clear(){say('');range=anchor=null;$('limits').hidden=true;mark()}
+function words(){
+ $('text').replaceChildren();let i=0;
+ for(const m of src().text.matchAll(/\s+|[^\s]+/gu)){
+  const w=m[0],j=i+Array.from(w).length;
+  if(!w.trim())$('text').append(w);
+  else{
+   const node=document.createElement('span');node.dataset.i=i;node.dataset.j=j;node.textContent=w;
+   const lo=i+(w.match(/^[„“«"(\[]+/u)?.[0].length||0),hi=j-(w.match(/[”»"’),;:!?\].]+$/u)?.[0].length||0);
+   const p=lo<hi?[lo,hi]:[i,j];
+   node.onclick=()=>{if(!anchor){anchor=p;range=p}else{range=[Math.min(anchor[0],p[0]),Math.max(anchor[1],p[1])];anchor=null}mark()};
+   $('text').append(node);
+  }i=j;
+ }
+}
+$('cancel').onclick=clear;$('edit').onclick=()=>{$('limits').hidden=!$('limits').hidden};
+for(const id of ['start','end'])$(id).onchange=()=>{
+ const i=Number($('start').value)-1,j=Number($('end').value);
+ if(Number.isInteger(i)&&Number.isInteger(j)&&i>=0&&j<=chars().length&&i<j&&surface([i,j]).trim()){range=[i,j];anchor=null}mark();
+};
+function status(){
+ for(const b of $('states').children)b.setAttribute('aria-pressed',String(b.dataset.s===a().status));
+ $('hint').textContent=a().mentions.length?'„Mit Angaben“ ist ausgewählt. Weitere Angaben oder Beziehungen ergänzen und bestätigen.':'Bei „Mit Angaben“ mindestens eine Textstelle markieren.';
+}
+function list(){
+ const m=a().mentions;
+ $('mentions').replaceChildren();$('links').replaceChildren();
+ function line(id,t,remove){
+  const wrap=document.createElement('div'),label=document.createElement('span');label.className='grow';wrap.className='row token';label.textContent=t;
+  const b=button('Entfernen',remove);b.className='minor';wrap.append(label,b);$(id).append(wrap);
+ }
+ m.forEach((v,i)=>line('mentions',labels[v.type]+' · '+v.normalized,()=>{
+  const r=a().relations;if(r.some(l=>[l.from,l.to,l.date_mention].includes(i))&&!confirm('Auch die zugehörigen Verbindungen entfernen?'))return;
+  a().relations=r.filter(l=>![l.from,l.to,l.date_mention].includes(i));
+  for(const l of a().relations)for(const k of ['from','to','date_mention'])if(l[k]>i)l[k]--;
+  m.splice(i,1);if(!m.length)a().status=null;support=null;changed();list();
+ }));
+ a().relations.forEach((l,i)=>line('links',m[l.from].normalized+' → '+l.type+' → '+m[l.to].normalized+(l.date_mention==null?'':' · '+m[l.date_mention].normalized),()=>{a().relations.splice(i,1);changed();list()}));
+ for(const k of ['from','to','date'])$(k).replaceChildren();
+ $('date').add(new Option('Kein Zeitbezug',''));
+ m.forEach((v,i)=>{for(const k of ['from','to','date'])if(k!=='date'||v.type==='date')$(k).add(new Option((i+1)+' · '+v.normalized,i))});
+ $('to').selectedIndex=m.length>1?1:0;$('rel').hidden=m.length<2;$('proof').textContent=support?'Beleg · '+surface(support):'Beleg ist der Abschnitt zwischen den Angaben einschließlich beider Enden. Alternativ oben eigenen Beleg auswählen.';
+ mark();status();
+}
+for(const [type,title] of Object.entries(labels))$('types').append(button(title,()=>{
+ const normalized=$('norm').value.trim();if(!range||!normalized)return say('Lesart angeben.');
+ if(a().mentions.some(m=>m.span.join()===range.join()&&m.type===type))return say('Schon markiert.');
+ a().mentions.push({span:range,surface:surface(range),normalized,type});a().status='facts';clear();list();changed();
+}));
+$('support').onclick=()=>{support=range;clear();list();$('rel').open=true};
+$('link').onclick=()=>{
+ const from=Number($('from').value),to=Number($('to').value),type=$('verb').value.trim(),m=a().mentions;
+ if(from===to||!type)return say('Zwei verschiedene Angaben und die Beziehung wählen.');
+ const span=support||[Math.min(m[from].span[0],m[to].span[0]),Math.max(m[from].span[1],m[to].span[1])];
+ a().relations.push({type,from,to,from_role:m[from].type,to_role:m[to].type,date_mention:$('date').value===''?null:Number($('date').value),support:[{span,surface:surface(span)}]});
+ support=null;$('verb').value='';$('rel').open=false;list();changed();
+};
+for(const b of $('states').children)b.onclick=()=>{
+ if(b.dataset.s!=='facts'&&a().mentions.length)return say('Zuerst Markierungen entfernen oder „Mit Angaben“ beibehalten.');
+ a().status=b.dataset.s;status();changed();
+};
+$('note').oninput=()=>{a().notes=$('note').value;changed()};
+function show(){
+ clear();support=null;$('rel').open=false;$('verb').value='';$('note').value=a().notes;say('');
+ $('group').textContent=groups[src().group];$('source').textContent=src().unit+(src().page?' · Seite '+src().page:'');
+ $('origin').textContent=src().id+' · '+src().file+' · Zeichen '+(src().span[0]+1)+'–'+src().span[1];
+ words();list();progress();window.scrollTo(0,0);
+}
+function move(i){
+ if(!ready||locked||i<0||i>=N)return;
+ if((range||support||$('verb').value.trim())&&!confirm('Noch nicht übernommene Auswahl verwerfen?')){$('jump').value=pos;return}
+ clock();pos=i;show();save();
+}
+function nextOpen(){for(let i=1;i<=N;i++){const n=(pos+i)%N;if(!answers[n].done)return move(n)}say('Alle Stellen geprüft. Bitte Sicherung herunterladen.')}
+$('jump').onchange=()=>move(Number($('jump').value));$('prev').onclick=()=>move(pos-1);$('next').onclick=()=>move(pos+1);$('open').onclick=nextOpen;
+$('done').onclick=async()=>{
+ if(!ready||locked)return;
+ if(answers.every(x=>x.done))return $('backup').click();
+ if(range||support||$('verb').value.trim())return say('Offene Auswahl übernehmen oder lösen.');
+ if(!a().status)return say('Bitte eine Entscheidung auswählen.');
+ if(a().status==='facts'&&!a().mentions.length)return say('Mindestens eine Angabe im Text antippen und einordnen.');
+ if(['ambiguous','missing'].includes(a().status)&&!a().notes.trim())return say('Bitte kurz in der Notiz begründen.');
+ $('done').disabled=true;const original=pos;a().done=true;progress();await save();$('done').disabled=false;if(!failure&&pos===original&&a().done)nextOpen();
+};
+$('backup').onclick=async()=>{
+ await save();if(failure)return;
+ const b=document.createElement('a');b.href=URL.createObjectURL(new Blob([last],{type:'application/octet-stream'}));b.download='Archiv-38-'+Date.now()+'.iss';b.click();setTimeout(()=>URL.revokeObjectURL(b.href),30000);
+};
+$('file').onchange=async e=>{
+ const f=e.target.files[0];if(!f)return;
+ try{if(f.size>4000000)throw Error();const v=await decode(await f.text());
+ if(!confirm('Den Stand dieses Browsers durch diese Sicherung ersetzen?'))return;
+ answers=v.answers;pos=v.pos;tick=now();show();await save()}catch{say('Sicherung ungültig oder andere Stichprobe.')}finally{e.target.value=''}
+};
+$('lock').onclick=async()=>{await save();if(!failure)location.reload()};
+if(!navigator.locks){$('warning').textContent='Bitte in einer aktuellen Version von Chrome öffnen.';return}
+try{last=localStorage.getItem(name);if(last!==null){const v=await decode(last);answers=v.answers;pos=v.pos}}
+catch{$('warning').textContent='Lokale Sicherung nicht lesbar. Keine Daten überschrieben.';return}
+ready=true;$('nav').hidden=$('bottom').hidden=$('work').hidden=false;tick=now();show();$('saved').textContent=last?'Lokal gesichert':'Nur auf diesem Gerät';
+document.addEventListener('visibilitychange',()=>{if(document.hidden){clock();tick=0}else tick=now()});
+window.addEventListener('storage',e=>{if(e.key===name&&e.newValue!==last){locked=true;failure=true;$('warning').textContent='Anderer Tab aktiv. Bitte neu öffnen.';$('work').inert=true;$('done').disabled=true}});
+})();
+</script></body></html>

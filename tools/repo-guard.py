@@ -192,15 +192,27 @@ class Guard:
         else:
             self.files()
 
-    def align_publication(self, receipt_path, published_head):
+    def alignment_state(self, historical):
+        if not historical:
+            self.clean()
+            return
+        # A historical alignment moves only a ref between identical trees.
+        # Leave unstaged work in place. A later sync still requires clean files.
+        require(not self.git('diff', '--cached', '--ita-visible-in-index', '--name-only', '-z', 'HEAD'),
+                'Historical alignment requires an unchanged index.')
+
+    def align_publication(self, receipt_path, published_head, expected_tip=None):
         """Adopt an identical API publication, retaining local history atomically."""
-        self.clean()
+        historical = expected_tip is not None
+        remote_tip = expected_tip if historical else published_head
+        self.alignment_state(historical)
         receipt = json.loads(Path(receipt_path).read_text())
         require(isinstance(receipt, dict), 'Expected a publish-check receipt.')
         require(receipt.get('root') == str(self.root) and receipt.get('branch') == self.branch and
                 receipt.get('remote') == 'origin' and receipt.get('destination') == 'refs/heads/main',
                 'Publication receipt belongs to another checkout or destination.')
-        for oid in (receipt.get('head'), receipt.get('tree'), receipt.get('expected_remote_head'), published_head):
+        for oid in (receipt.get('head'), receipt.get('tree'), receipt.get('expected_remote_head'),
+                    published_head, remote_tip):
             require(isinstance(oid, str) and len(oid) == 40 and all(c in '0123456789abcdef' for c in oid),
                     'Publication requires full hexadecimal object IDs.')
         head = self.git('rev-parse', 'HEAD').strip()
@@ -208,8 +220,16 @@ class Guard:
                 'Local HEAD changed since publication review.')
         self.files(head)
         self.fetch()
-        require(self.git('rev-parse', 'origin/main').strip() == published_head,
+        require(self.git('rev-parse', 'origin/main').strip() == remote_tip,
                 'Remote HEAD changed; inspect before alignment.')
+        if historical:
+            require(remote_tip != published_head and head != published_head and
+                    self.run('merge-base', '--is-ancestor', published_head, remote_tip).returncode == 0,
+                    'Expected an earlier publication on the reviewed remote history.')
+            for commit in (head, published_head):
+                require(self.git('show', '-s', '--format=%P', commit).strip() == receipt['expected_remote_head'],
+                        'Historical publications must share the single reviewed parent.')
+            self.files(remote_tip)
         self.files(published_head)
         require(self.git('rev-parse', published_head + '^{tree}').strip() == receipt['tree'],
                 'Published tree differs from the reviewed local tree.')
@@ -219,9 +239,9 @@ class Guard:
         backup = 'refs/tags/local-before-publication/' + head
         existing = self.git('rev-parse', '--verify', '--quiet', backup, optional=True).strip()
         require(not existing or existing == head, 'Local recovery tag already names different history.')
-        self.clean()
+        self.alignment_state(historical)
         transaction = ('start\n' + ('verify ' + backup + ' ' + head if existing else 'create ' + backup + ' ' + head) +
-                       '\nverify refs/remotes/origin/main ' + published_head +
+                       '\nverify refs/remotes/origin/main ' + remote_tip +
                        '\nupdate refs/heads/' + self.branch + ' ' + published_head + ' ' + head + '\nprepare\ncommit\n')
         require(self.run('update-ref', '--stdin', '-m', 'Align verified API publication; retain local history',
                          input=transaction).returncode == 0,
@@ -239,6 +259,7 @@ def main():
     align = commands.add_parser('align-publication', help='Explicitly align an identical API publication, retaining local history')
     align.add_argument('--receipt', required=True)
     align.add_argument('--published-head', required=True)
+    align.add_argument('--expected-tip', help='Pin a reviewed descendant for an earlier identical publication')
     hook = commands.add_parser('_hook')
     hook.add_argument('name', choices=HOOKS)
     hook.add_argument('arguments', nargs='*')
@@ -262,7 +283,7 @@ def main():
         guard.files()
         require(guard.run('commit', '-m', args.message, capture=False).returncode == 0, 'Commit failed.')
     elif args.command == 'align-publication':
-        guard.align_publication(args.receipt, args.published_head)
+        guard.align_publication(args.receipt, args.published_head, args.expected_tip)
     elif args.command == 'sync':
         guard.clean()
         guard.fetch()

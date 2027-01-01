@@ -1,0 +1,1638 @@
+--- a/benchmarks/graph_comparison.py
++++ b/benchmarks/graph_comparison.py
+@@ -48,6 +48,9 @@
+         require(card['evidence'] == proof and proof['key'] not in blocked and 'score' in proof and
+                 target and html.unescape(target[1]) == card['hit']['url'] and
+                 proof['text'] in html.unescape(article.partition('</article>')[0]), 'Different rendered evidence')
++        note = search.year_note(proof)
++        require(article.count('<p class="rs-year">') == bool(note)
++                and (not note or f'<p class="rs-year"><strong>{note}</strong></p>' in article), 'Different rendered year')
+         parents = [hits.get(e['key']) for e in step['path'][:-1]] if step else []
+         rendered = [html.unescape(url) for url in re.findall(r'<a href="([^"]+)">', prefix)]
+         require(prefix.count('<a ') == len(parents) and None not in parents and card.get('parents', []) == parents
+@@ -170,6 +173,37 @@
+     return trace['direct'] + [item['path'][-1] for item in trace['additional']]
+
+
++def evidence_delta(original, trace):
++    """Match card roles and complete citation chains before comparing order."""
++    def cards(t):
++        result = {}
++        query = t.get('topic', {}).get('query','')
++        numbered, rest = search._numbered_terms(query)
++        dated = numbered and re.search(r'(?<!\w)[12]\d{3}(?!\w)', rest)
++        for hit in t['direct']:
++            role = 'context' if not search.as_asked(hit) else 'direct'
++            if dated and not hit.get('year'):
++                role = 'unclassified'
++            result[(role, hit['key'])] = hit
++        for step in t['additional']:
++            path = step['path']
++            role = step.get('scope', 'followup')
++            chain = tuple((h['key'], h.get('revision'), h.get('correction'),
++                           baseline._digest(h.get('citation')), tuple(h.get('scope_span', ())))
++                          for h in path)
++            key = (role, chain, path[-1]['key'])
++            require(key not in result, 'Duplicate path in trace')
++            result[key] = step
++        return result
++    old, new = cards(original), cards(trace)
++    return dict(added=[k[-1] for k in new if k not in old],
++                lost=[k[-1] for k in old if k not in new],
++                reordered=[k for k in old if k in new] != [k for k in new if k in old],
++                changed=[k[-1] for k in old if k in new and old[k] != new[k]],
++                paths_changed=original['additional'] != trace['additional'],
++                lookups_changed=original['trace'] != trace['trace'])
++
++
+ def compare(g0, full, incremental, *, frozen_replay):
+     """Compare one triplet. Evidence changes are leads pending human verification."""
+     frozen = _frozen(frozen_replay)
+@@ -187,14 +221,7 @@
+                     f'First G1 mismatch at {key} in {field}')
+         original = g0['traces'][key]
+         if original != trace:
+-            before, after = _ordered(original), _ordered(trace)
+-            old, new = ([item['key'] for item in rows] for rows in (before, after))
+-            changes[key] = dict(added=[k for k in new if k not in old],
+-                                lost=[k for k in old if k not in new],
+-                                reordered=[k for k in old if k in new] != [k for k in new if k in old],
+-                                changed=[k for k in old if k in new and before[old.index(k)] != after[new.index(k)]],
+-                                paths_changed=original['additional'] != trace['additional'],
+-                                lookups_changed=original['trace'] != trace['trace'])
++            changes[key] = evidence_delta(original, trace)
+     imports = {r['pins']['comparison']['mode']:r['pins']['panel'].get('changed_imports', [])
+                for r in (g0,full,incremental)}
+     return dict(identical_g1=95, unreviewed_deltas=changes, changed_imports=imports)
+--- a/src/archive_research/web/ingest/graph_policy.py
++++ b/src/archive_research/web/ingest/graph_policy.py
+@@ -264,6 +264,110 @@
+         self.current = {}
+         super().__init__(resolve=self.resolve_field, copied=policy.copied, reviewed=policy.reviewed)
+
++    def backfill(self, cursor):
++        """Backfill eligible legacy or stale date observations in the import transaction."""
++        from django.conf import settings
++        from ..research import dated_observations as dates
++        if getattr(settings, 'ARCHIVE_DATED_POLICY', None) is self.policy:
++            # The record delta already covers source and parent changes. Also handle
++            # enabling dates, missing facts, extractor changes and renewed field grants.
++            targets = []
++            cursor.execute("""SELECT unit,record_key FROM pg_temp.workbench_stage
++                              WHERE kind<>'extract.directory_candidate' AND search_text<>''""")
++            for unit, key in cursor.fetchall():
++                if (unit,key) not in self.policy.masters:
++                    continue
++                grant = self.policy.grants.get((unit, key, ANALYSIS)) or {}
++                revision = grant.get('revision')
++                grants = [self.policy.grant(unit, key, p, revision) for p in (STAFF, ANALYSIS)]
++                if (all(grants) and grant.get('binding') and grants[0].get('binding') == grant['binding']
++                        and set(grants[0]['fields']).intersection(grant['fields'],
++                            ('search_text','cleaned_paddle','current_reading'))):
++                    targets.append((unit, key, revision, _digest(grants)))
++            if targets:
++                cursor.execute("""INSERT INTO pg_temp.graph_delta
++                    SELECT r.unit,r.kind,r.record_key FROM pg_temp.workbench_stage r
++                    JOIN unnest(%s::text[],%s::text[],%s::text[],%s::text[]) AS t(u,k,rev,decisions)
++                      ON (r.unit,r.record_key,r.content_sha256)=(t.u,t.k,t.rev)
++                    WHERE r.kind<>'extract.directory_candidate' AND NOT EXISTS (
++                        SELECT 1 FROM workbench.graph_fact f
++                        WHERE (f.unit,f.kind,f.record_key,f.revision)=(r.unit,r.kind,r.record_key,r.content_sha256)
++                          AND f.citation->>'relation'='dated_observation'
++                          AND f.citation->>'version'=%s AND f.citation->>'decisions'=t.decisions)
++                    ON CONFLICT DO NOTHING""", [*[list(x) for x in zip(*targets)], dates.VERSION])
++                return cursor.rowcount
++        return 0
++
++    def _import_facts(self, record):
++        from django.conf import settings
++        from ..research import dated_observations as dates
++        yield from super()._import_facts(record)
++        if getattr(settings, 'ARCHIVE_DATED_POLICY', None) is not self.policy:
++            return
++        for field in self.fields(record):
++            if field['field'] not in ('search_text','cleaned_paddle','current_reading') or 'reading' in field:
++                continue
++            events = list(dates.extract(field['text']))
++            # Empty observations distinguish completed analysis from missing coverage.
++            citation = dict(relation='dated_observation', version=dates.VERSION, events=events,
++                            issue=field.get('year') if field.get('page_key') else None,
++                            field=field['field'], source_sha=field['source_sha'], page=field.get('page'),
++                            box=field.get('box'), binding=field_binding(field), decisions=field['decisions'])
++            yield _digest([dates.VERSION, field['key']]), _digest(citation), citation, field
++
++    def observations(self, row):
++        return self.observation_batch([row])[0]
++
++    def observation_batch(self, rows):
++        """Check proof and current grants together for one bounded ranking batch."""
++        from ..research import dated_observations as dates
++        requested = {(r['unit'], r['kind'], r['key'], r['revision_hash'],
++                      _digest([dates.VERSION, r['key']])) for r in rows if r}
++        if not requested:
++            return [None] * len(rows)
++        facts = {}
++        verified = {}
++        with connections['workbench'].cursor() as cur:
++            cur.execute("""SELECT f.unit,f.kind,f.record_key,f.proof,f.citation::text
++                FROM workbench.graph_fact f
++                JOIN unnest(%s::text[],%s::text[],%s::text[],%s::text[],%s::text[])
++                  AS t(u,k,id,rev,b)
++                  ON (f.unit,f.kind,f.record_key,f.revision,f.bucket)=(t.u,t.k,t.id,t.rev,t.b)""",
++                [list(column) for column in zip(*requested)])
++            for unit, kind, key, proof, raw in cur.fetchall():
++                facts.setdefault((unit, kind, key), []).append((proof, raw))
++            if facts:
++                records = self._records(cur, '(unit,kind,record_key) IN (SELECT * FROM '
++                    'unnest(%s::text[],%s::text[],%s::text[]))',
++                    [list(column) for column in zip(*facts)])
++                for record in records:
++                    matches = facts[record[:3]]
++                    if len(matches) != 1:
++                        continue
++                    proof, raw = matches[0]
++                    citation = json.loads(raw)
++                    if _digest(citation) != proof or citation.get('version') != dates.VERSION:
++                        continue
++                    for field in self.fields(record):
++                        if (field_binding(field) == citation['binding']
++                                and field['decisions'] == citation['decisions']):
++                            verified[record[:4]] = field['text'], citation['events']
++                            break
++
++        def events_for(row):
++            if not row:
++                return
++            match = verified.get((row['unit'], row['kind'], row['key'], row['revision_hash']))
++            if not match or match[0] != row['text']:
++                return
++            for event in match[1]:
++                for name in ('actor','predicate','activity_date','quantity','product'):
++                    part = event[name]
++                    if part and row['text'][slice(*part['span'])] != part['surface']:
++                        return
++            return match[1]
++        return [events_for(row) for row in rows]
++
+     def convert_reviews(self, cursor, identities):
+         """Rekey a detached ledger against the original bound facts before renewal.
+
+--- a/src/archive_research/web/ingest/import_graph.py
++++ b/src/archive_research/web/ingest/import_graph.py
+@@ -153,6 +153,9 @@
+                 field = {k:v for k,v in field.items() if k!='mixed'}
+             yield field
+
++    def _import_facts(self, record):
++        yield from self._facts(record)
++
+     def _facts(self, record):
+         for field in self.fields(record):
+             for clue, span in directory_evidence.occurrences(field):
+@@ -179,6 +182,9 @@
+                    [sorted(historical.TEXT_KINDS),*args])
+         return cursor.fetchall()
+
++    def backfill(self, cursor):
++        return 0
++
+     def finish(self,cursor,expected):
+         cursor.execute('SELECT count(*) FROM pg_temp.graph_delta')
+         if cursor.fetchone()[0]!=expected:
+@@ -186,6 +192,10 @@
+         cursor.execute("SELECT to_regclass('pg_temp.graph_initial')")
+         first=cursor.fetchone()[0] is not None
+         if first:
++            # The legacy graph initializes all text. Date extraction is limited
++            # to this import's staged delta or the explicit rebind identities.
++            cursor.execute('SELECT unit,kind,record_key FROM pg_temp.graph_delta')
++            requested=set(cursor.fetchall())
+             cursor.execute('INSERT INTO graph_delta SELECT * FROM graph_initial ON CONFLICT DO NOTHING')
+             cursor.execute('DROP TABLE pg_temp.graph_initial')
+         # A changed or withdrawn parent invalidates its dependent facts even if
+@@ -237,7 +247,8 @@
+                         deps.append((u,data['object_key'],k,key))
+                 if 'source_revision' in data:
+                     deps.append((u,_key(u,'permission.staff_metadata',key),k,key))
+-                for bucket,proof,citation,_ in self._facts(record):
++                emit = self._facts if first and (u,k,key) not in requested else self._import_facts
++                for bucket,proof,citation,_ in emit(record):
+                     facts.append((u,k,key,rev,bucket,proof,json.dumps(citation,allow_nan=False)))
+             if deps:
+                 cursor.executemany('INSERT INTO workbench.graph_dependency VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING',deps)
+--- a/src/archive_research/web/ingest/postgres_projection.py
++++ b/src/archive_research/web/ingest/postgres_projection.py
+@@ -314,7 +314,7 @@
+                               SELECT 1 FROM workbench.record r
+                               WHERE (r.unit,r.kind,r.record_key) = (s.unit,s.kind,s.record_key))""")
+         if graph is not None:
+-            report['graph'] = graph.finish(cursor, added + updated + deleted)
++            report['graph'] = graph.finish(cursor, added + updated + deleted + graph.backfill(cursor))
+         for unit in available:
+             cursor.execute('SELECT source_counts::text FROM workbench.unit_import WHERE unit=%s', [unit])
+             previous = cursor.fetchone()
+--- /dev/null
++++ b/src/archive_research/web/research/dated_observations.py
+@@ -0,0 +1,111 @@
++"""Import-time German date observations with original character offsets."""
++from datetime import date
++import re
++from . import directory_evidence as de
++
++VERSION = 'de-source-date-3'
++MONTHS = 'Januar Februar März April Mai Juni Juli August September Oktober November Dezember'.split()
++MONTH = {name.casefold(): i for i, name in enumerate(MONTHS, 1)}
++MONTH.update({name[:3].casefold(): i for i, name in enumerate(MONTHS, 1)})
++MONTH.update(febr=2, sept=9, mrz=3)
++MONTH_PATTERN = '|'.join(sorted(MONTH, key=len, reverse=True))
++DATE = re.compile(rf'(?<!\w)(?:(?:(\d{{1,2}})\.\s*)?({MONTH_PATTERN}\.?|\d{{1,2}}[./])\s*)?'
++                  r'((?:18|19|20)\d{2})(?!\w|[.,]\d)',re.I)
++NUMBER = re.compile(r'\b(?:(?:Akten|Geschäfts|Kenn|Prüf)zeichen|Vorgang|Referenz|Registriernummer|Inventar|Telefon|Durchwahl|Raum|Nr\.?|Nummer|Typ|Plan|Modell|Seite|Blatt|insgesamt|rund|etwa|jährlich)\s*[:#-]?\s*$',re.I)
++YEARLY = re.compile(r'\b(?:pro|je|jedes)\s+Jahr\s*$',re.I)
++CUE = re.compile(r'\b(?:seit|Anfang|Ende|im Jahr[e]?|Stand|Sommer|Herbst|Winter|Frühjahr)\s*$',re.I)
++RANGE = re.compile(rf'\b\d{{4}}\s*(?:[{de.DASH}/]|bis\b)\s*\d+',re.I)
++AMOUNT = re.compile(r'\b(\d+)\s+([A-ZÄÖÜ][\w-]*|kg|mm|km|cm|m²|kWh)\b')
++PRODUCTION = re.compile(r'\b(?:produzierte[n]?|fertigte[n]?|stellte[n]?)\b',re.I)
++UNCERTAIN = re.compile(r'\b(?:nicht|kein\w*|möglicherweise|vermutlich|vielleicht|wohl|angeblich)\b|\?',re.I)
++
++ADJECTIVE_QUANTITY = re.compile(r'\s+(?:[a-zäöüß-]+(?:e|en|er|es|em)\s+){1,3}[A-ZÄÖÜ][\w-]*\b')
++SUBJECT = re.compile(r'(?:,\s*|\b(?:und|aber|während|doch|weil|als)\s+)(?:der|die|das|ein\w*)\s+\w+',re.I)
++BARE_DATE = re.compile(r'\b(?:wurde[n]?|war(?:en)?|ist|seit|bis|ab|um|von|im|für|aus|gegen|Anfang|Ende|Stand)\s*$',re.I)
++VERB = re.compile(r'\s+(?:wurde[n]?|war(?:en)?|ist|stand|begann|erfolgte|[a-zäöüß-]+(?:t|te|ten|en))\b')
++
++def linked(prose, actor, date_span):
++    """Treat a new subject between an actor and a date as a boundary."""
++    lo, hi=sorted((actor[0],date_span[0]))
++    bridge=prose[lo:hi]
++    if SUBJECT.search(bridge) or re.search(
++            r'\b(?:den|die|das|der|dem|des|ein\w*)\s+(?:im|am|seit|ab|vom|zum)\s*$',bridge,re.I):
++        return False
++    if ',' in bridge:
++        # Keep a bare date apposition, not another clause.
++        before,after=bridge.split(',',1)
++        if before.strip() or after.strip().lower() not in ('','im','am','stand','seit','im jahr'):
++            return False
++    return True
++
++def part(text, span, value):
++    return dict(span=list(span), surface=text[slice(*span)], value=value)
++
++def extract(text):
++    """Emit one scoped observation per numbered mention. Ambiguity stays explicit."""
++    from . import question_search as q
++    seen=set()
++    for kind,pattern in q._ASKED.items():
++        for anchor in pattern.finditer(text):
++            number=anchor[1] or anchor[2]
++            label=('Kostenstelle ' if kind=='kst' else 'Gebäude ')+number
++            if label in seen:
++                continue
++            seen.add(label)
++            for (start,end),match in q.scopes(text,[label],[]):
++                clause=text[start:end]
++                def span(m,group=0):
++                    return start+m.start(group),start+m.end(group)
++                dates=[]
++                masked=list(clause)
++                claims=[]
++                for p in q._ASKED.values():
++                    for m in p.finditer(clause):
++                        claims.append(m.span())
++                        masked[m.start():m.end()]=' '*len(m[0])
++                prose=''.join(masked)
++                ambiguous=len(claims)!=1 or bool(RANGE.search(prose))
++                quantities=[]
++                for m in DATE.finditer(prose):
++                    day,month,year=m.groups()
++                    left=prose[:m.start()]
++                    if not month and (NUMBER.search(left) or YEARLY.search(left)):
++                        continue
++                    if not linked(prose, (match[0]-start, match[1]-start), m.span()):
++                        ambiguous=True
++                        continue
++                    if not month and not CUE.search(left):
++                        right=prose[m.end():]
++                        if AMOUNT.match(prose,m.start()) or ADJECTIVE_QUANTITY.match(right):
++                            continue
++                        if not (BARE_DATE.search(left) or VERB.match(right) or not left.strip(' ,(')):
++                            ambiguous=True
++                            continue
++                    if not month and re.match(r'\s*%',prose[m.end():]):
++                        continue
++                    try:
++                        value=year
++                        if month:
++                            mo=month.rstrip('./').casefold()
++                            n=int(mo) if mo.isdigit() else MONTH[mo]
++                            valid=date(int(year),n,int(day) if day else 1)
++                            value=valid.isoformat()[:10 if day else 7]
++                    except (ValueError, KeyError):
++                        ambiguous=True
++                        continue
++                    dates.append(dict(part(text,span(m),value),precision='day' if day else 'month' if month else 'year'))
++                ambiguous |= len({x['value'] for x in dates})>1
++                predicate=PRODUCTION.search(prose)
++                for m in AMOUNT.finditer(prose):
++                    if any(d['span'][0]<=span(m,1)[0]<d['span'][1] for d in dates):
++                        continue
++                    quantities.append(m)
++                quantity=quantities[0] if predicate and len(quantities)==1 and quantities[0].start()>predicate.end() else None
++                uncertain=bool(UNCERTAIN.search(clause))
++                yield dict(scope=[start,end],actor=part(text,match,[kind,number]),
++                           predicate=part(text,span(predicate),'production') if predicate and quantity and not ambiguous else None,
++                           quantity=part(text,span(quantity,1),int(quantity[1])) if quantity else None,
++                           per_year=bool(quantity and YEARLY.search(prose[:quantity.start()])),
++                           product=part(text,span(quantity,2),quantity[2]) if quantity else None,
++                           activity_date=dates[0] if dates and not ambiguous and not uncertain else None,
++                           ambiguous=ambiguous,uncertain=uncertain,review='unreviewed')
+--- a/src/archive_research/web/research/directory_evidence.py
++++ b/src/archive_research/web/research/directory_evidence.py
+@@ -5,9 +5,25 @@
+ from .wf_graph import DirectoryGraph, FIELDS, _term, _valid_box
+
+
++DASH = r'\u00ad\u2010-\u2015\u2212\-'
++# A longer code, subdivision, decimal or range is a different identifier. A dash
++# before a whole word is punctuation, as in "Geb. 12 – Montagehalle".
++NUMBER_END = (rf'(?!\w|[.,]\d|[^\S\r\n]+bis[^\S\r\n]+\d|[/{DASH}]\w|'
++              rf'[^\S\r\n]*[/{DASH}][^\S\r\n]*(?:\d|(?:(?-i:[A-ZÄÖÜ]{{1,2}})|\w)\b))')
++LABELS = dict(kst=r'(?:Kostenstellen?|KSt\.?)', building=r'(?:Gebäudes?|Geb\.)')
++_GAP = r'(?:[ \t\u00a0]*:)?[ \t\u00a0]*(?:-?Nr\.?[ \t\u00a0]*)?'
++_SEPARATOR = r'(?:\s+|\s*,\s*)(?:(?:im\s+Jahre?|in|aus)\s+)?\(?'
+ QUESTION = re.compile(r'(?:Was (?:geschah|passierte) (?:im|in der) )?'
+-                      r'(Gebäude|Geb\.|KSt\.?|Kostenstelle)\s+([\w-]{1,16})\s+([12][0-9]{3})\??', re.I)
+-CODE = re.compile(r'\b(?:KSt\.?|Kostenstelle)[ \t]+([0-9]{2,12})(?![\w/\u00ad\u2010-\u2015\u2212-]|\.\d)', re.I)
++                      r'(Gebäude|Geb\.|KSt\.?|Kostenstelle)(?:\s*:\s*|\s+|(?<=\.))(?:Nr\.\s*|Nr\s+)?'
++                      r'([\w-]{1,16})' + _SEPARATOR + r'([12][0-9]{3})\)?\??', re.I)
++CODE = re.compile(rf"\b{LABELS['kst']}{_GAP}([0-9]{{2,12}})" + NUMBER_END, re.I)
++
++
++def labelled(kind, number):
++    """Match one labelled number as printed, including its leading zeroes."""
++    # After a line break the number may belong to the next column or sentence.
++    return re.compile(rf'\b{LABELS[kind]}(?:{_GAP}{number}{NUMBER_END}|'
++                      rf'[ \t]*\n[ \t]*{number}{NUMBER_END}(?![ \t]+(?-i:[A-ZÄÖÜ])))', re.I)
+
+
+ def question(text):
+--- a/src/archive_research/web/research/evidence_search.py
++++ b/src/archive_research/web/research/evidence_search.py
+@@ -211,14 +211,19 @@
+                 if resolved and resolved.get('correction') and not exclude(raw):
+                     yield raw
+
+-    def question_candidates(self, query, *, limit, exclude):
++    def question_candidates(self, query, *, limit, exclude, date_order=None):
+         """Question screening never reads TRAFO word coordinates."""
+-        return self.search(query, limit=limit, exclude=exclude, _question=True)
+-
+-    def search(self, query, *, limit, exclude, forms=None, _question=False):
++        return self.search(query, limit=limit, exclude=exclude, _question=True, date_order=date_order)
++
++    def search(self, query, *, limit, exclude, forms=None, _question=False, date_order=None):
+         """Apply one eligibility budget to corrected-only and indexed candidates."""
+         self.passages.clear()
+         literal, additional = self._correction_keys(query, forms)
++        # Dated corrections enter the same ranked stream, including corrected-only rows.
++        dated_keys = ()
++        if date_order:
++            dated_keys = tuple(dict.fromkeys((*literal, *additional)))
++            literal, additional = {}, {}
+         hits = list(islice(self._corrections(literal, exclude), limit))
+         if len(hits) == limit:
+             return hits
+@@ -228,12 +233,18 @@
+             # A caption already in the index keeps its position among the
+             # other readings of its page. Always screen it with current text.
+             additional.pop(row['key'], None)
++            if row.pop('correction_only', False):
++                current = self.resolve(row)
++                if not current or not current.get('correction'):
++                    return True
+             return (row['kind'] not in DOCUMENTS or row['key'] in corrected
+                     or (historical.staff_only(row) and not (_question and getattr(self, '_mixed_graph', None) and self.resolve(row)))
+                     or exclude(row))
+
+         scope = (self.unit,) if self.unit else ()
+         options = {'prepare': self.prepare} if self.store else {}
++        if date_order:
++            options['date_order'] = (*date_order, dated_keys)
+         if _question and ' OR ' in query:
+             options['defer_readings'] = True
+         hits.extend(archive_search.text_hits(query, *scope, limit=limit - len(hits), exclude=skipped, **options))
+--- a/src/archive_research/web/research/graph_search.py
++++ b/src/archive_research/web/research/graph_search.py
+@@ -206,7 +206,9 @@
+         return row and historical.staff_only(row) and getattr(self.corpus, '_mixed_graph', None) is not None
+
+     def remember(self, row, evidence):
+-        self.seen[row['key']] = row
++        # Listed without the asked year, a page is context. A link may still reach it.
++        if q.as_asked(evidence):
++            self.seen[row['key']] = row
+         if 'observation' in evidence:
+             self.regions[row['key']] = evidence['source']
+         if self.publish:
+--- a/src/archive_research/web/research/question_search.py
++++ b/src/archive_research/web/research/question_search.py
+@@ -19,6 +19,14 @@
+ POSTFIX_GROUP = re.compile(r'\b([A-ZÄÖÜ][a-zäöüß]+)-([A-ZÄÖÜ][a-zäöüß]+)-(Gruppe|Brigade|Kollektiv)\b')
+ ORDINAL_DOT = re.compile(r'\b(?:\d{1,2}|[IVXLCDM]+)\.(?=\s+[A-ZÄÖÜ])')
+ NUMBER_DOT = re.compile(r'\bNr\.(?=[ \t]+\d)', re.I)
++YEAR = r'(?:1[89]|20)\d\d'
++STATED_YEAR = re.compile(rf'(?<!\w){YEAR}(?!\w|[.,]\d)')
++# A period inside "15. Mai 1961" or "Okt. 1961" does not end a sentence.
++DATE_DOT = re.compile(rf'\b(?:\d{{1,2}}\.(?=\s?(?:Jan|Feb|März|Apr|Mai|Jun|Jul|Aug|Sep|Okt|Nov|Dez|\d{{1,2}}\.\s?\d))|'
++                      rf'(?:Jan|Febr?|Apr|Aug|Sept?|Okt|Nov|Dez|(?<=\d\.\s)\d{{1,2}})\.(?=\s?{YEAR}))')
++# Best first. Only pages dated as asked may start a follow-up search.
++YEAR_ORDER = ('text', 'issue', 'undated', 'other')
++AS_ASKED = YEAR_ORDER[:2]
+ BOUNDARY = re.compile(r'[.!?][“”»"’«)]*(?:\s+|$)|[;\n]')
+ STOP = frozenset('der die das den dem des ein eine einer eines einem einen und oder '
+                  'mit auf aus für von vom im in ist sind war waren zu zum zur bei '
+@@ -76,52 +84,88 @@
+         yield match.span(), f'{match[3]} {match[1]} {match[2]}'
+
+
+-def _numbered(query):
+-    clue = directory_evidence.question(query)
+-    if clue and re.fullmatch('[0-9]+', clue[1]):
+-        return clue
+-
+-
+-def _identifier(clue):
+-    kind, number, _ = clue
+-    label = r'(?:Kostenstelle|KSt\.?)' if kind == 'kst' else r'(?:Gebäude|Geb\.)'
+-    # Keep printed zeroes. A longer code, subdivision or range is a different identifier.
+-    return re.compile(r'\b' + label + r'[ \t]+' + number +
+-                      r'(?!\w|[.,]\d|[ \t]+bis\s+\d|[ \t]*[/\u00ad\u2010-\u2015\u2212-][ \t]*\w)', re.I)
+-
+-
+-def _year_matches(passage, identifier, year, row):
+-    # The issue page is bound to the current source by the search projection.
+-    # Neither a generic metadata year nor a four-digit code dates a passage.
+-    issue = None
++from . import dated_observations
++
++_NUMBER = r'(\d{1,12}(?:/\d{1,3})?[a-z]?)'
++_ASKED = {kind: directory_evidence.labelled(kind, _NUMBER) for kind in directory_evidence.LABELS}
++_CLUE = re.compile(rf'(Kostenstelle|Gebäude) {_NUMBER}(?: ({YEAR}))?', re.I)
++# Anything else after a label, such as a range, is kept as written.
++_OTHER_NUMBER = re.compile(r'\b(?:Kostenstellen?|KSt\.?|Gebäudes?|Geb\.)\s*(?:Nr\.?\s*)?\d[^\s,;?!()]*', re.I)
++
++
++def _numbered(term):
++    """Read back the constraint written by _numbered_terms."""
++    if match := _CLUE.fullmatch(term):
++        kind = 'kst' if match[1][0] in 'Kk' else 'building'
++        return kind, match[2], match[3] and int(match[3])
++
++
++def _numbered_terms(query):
++    """Return each labelled number with the question's year, and the other text."""
++    text = re.sub(rf'(?<=\d)[,/](?={YEAR}(?!\d))', ' ', query)
++    terms = []
++    for kind, pattern in _ASKED.items():
++        terms.extend((m.start(), ('Kostenstelle ' if kind == 'kst' else 'Gebäude ') + (m[1] or m[2]))
++                     for m in pattern.finditer(text))
++        text = pattern.sub(lambda m: ' ' * len(m[0]), text)
++    others = [(m.start(), m[0].rstrip('.')) for m in _OTHER_NUMBER.finditer(text)]
++    text = _OTHER_NUMBER.sub(lambda m: ' ' * len(m[0]), text)
++    if terms:
++        years = re.findall(rf'(?<!\w){YEAR}(?!\w)', text)
++        # Several years form no single constraint. The number still applies.
++        if len(set(years)) == 1:
++            terms = [(start, f'{term} {years[0]}') for start, term in terms]
++    return [term for _, term in sorted(terms + others)], text
++
++
++def _strong_pattern(term):
++    clue = _numbered(term)
++    return directory_evidence.labelled(*clue[:2]) if clue else _pattern(term)
++
++
++def _year_basis(passage, identifiers, year, row, scope=None):
++    """Say where the asked year comes from. This labels and orders, it does not prove a date.
++
++    A four-digit quantity can pass as a year here. The reader sees the passage.
++    An issue year dates the mention, not the activity. Metadata years are ignored.
++    """
++    if row and '_observations' in row:
++        events = row['_observations']
++        if events is None:
++            return 'undated'
++        local = [event for event in events if event['scope'] == list(scope)
++                 and all(p.fullmatch(event['actor']['surface']) for p in identifiers)]
++        if len(local) != 1 or local[0]['ambiguous'] or local[0]['uncertain']:
++            return 'undated'
++        activity = local[0]['activity_date']
++        if activity:
++            return 'text' if int(activity['value'][:4]) == year else 'other'
++        passage = ''
++    for pattern in identifiers:
++        passage = pattern.sub(' ', passage)
++    years = {int(y) for y in STATED_YEAR.findall(passage)}
++    if years:
++        return 'text' if year in years else 'other'
+     if row and row['kind'] == 'passage' and archive_search.catalogue(row['unit']) == 'issue':
+         page = row['payload'].get('page_key')
+         if isinstance(page, str) and re.fullmatch(r'WFS-\d{4}-\d+-p\d+', page):
+-            issue = wf_directory.year_of(page)
+-    if issue is not None and issue != year:
+-        return False
+-    text = identifier.sub(' ', passage)
+-    text = re.sub(r'\b(?:Kostenstelle|Kst\.?|Durchwahl|Gebäude|Geb\.|Bau|Telefon|Tel\.?|Nr\.?|Nummer)'
+-                  r'\s*:?\s*\d{4}\b', ' ', text, flags=re.I)
+-    if re.search(r'\b[12]\d{3}\s*(?:[\u2010-\u2015\u2212/-]|bis\b)\s*\d', text, re.I):
+-        return False
+-    years = re.findall(r'(?<![\w/\u2010-\u2015\u2212-])([12]\d{3})(?!\w)', text)
+-    if any(int(y) != year for y in years):
+-        return False
+-    # A quantity such as "1961 Geräte" alone cannot establish the date.
+-    if issue == year or text.strip() == str(year):
+-        return True
+-    dated = re.search(r'\b(?:Jahr(?:e|es)?|Anfang|Ende|Januar|Februar|März|April|Mai|Juni|Juli|'
+-                      rf'August|September|Oktober|November|Dezember)\s+{year}\b', text, re.I)
+-    # "ab 1961 Stück" is a quantity. Require a clause boundary for ambiguous prepositions.
+-    return bool(dated or re.search(rf'\b(?:seit|ab|bis|im)\s+{year}(?=\s*(?:$|[,:)]))', text, re.I))
++            return 'issue' if wf_directory.year_of(page) == year else 'other'
++    return 'undated'
+
+
+ def question_terms(query, names):
+     """Keep names/codes whole and choose meaningful independent word anchors."""
+-    if _numbered(query):
++    numbered, rest = _numbered_terms(query)
++    if numbered and re.search(r'(?<!\w)[12]\d{3}(?!\w)', rest) and not any(
++            _numbered(term) and _numbered(term)[2] for term in numbered):
++        # Unsupported dates and ranges must never become unqualified matches.
+         return [query], []
+-    return _literal_terms(query, names)
++    if not numbered:
++        return _literal_terms(query, names)
++    if directory_evidence.question(query) or not rest.strip(' ,?!.()'):
++        return numbered, []
++    strong, words = _literal_terms(rest.strip(), names)
++    return list(dict.fromkeys([*numbered, *strong])), [w for w in words if w.casefold() not in ('jahr', 'jahre')]
+
+
+ def _literal_terms(query, names):
+@@ -145,15 +189,19 @@
+
+ def fallbacks(query, strong, words):
+     """Spend at most two retries. The longest word can be missing in OCR."""
+-    if clue := _numbered(query):
+-        kind, number, _ = clue
+-        labels = ('Kostenstelle', 'KSt.') if kind == 'kst' else ('Gebäude', 'Geb.')
+-        # Publication year can come from the issue page. Screening still requires it.
+-        return [' OR '.join(f'{label} {number}' for label in labels)]
+-    if len(query.split()) <= 2:
++    if len(query.split()) <= 2 and not any(map(_numbered, strong)):
+         return []
+     if strong:
+-        alternatives = [f'"{term}"' for term in strong]
++        alternatives = []
++        for term in strong:
++            if clue := _numbered(term):
++                kind, number, _ = clue
++                label, short = ('Kostenstelle', 'KSt.') if kind == 'kst' else ('Gebäude', 'Geb.')
++                # The index keeps "KSt.682" and "Nr.682" as single words. The year
++                # can come from the issue page, so only screening requires it.
++                alternatives.append(f'{label} {number} OR {short} {number} OR {short}{number} OR {label} Nr.{number}')
++            else:
++                alternatives.append(f'"{term}"')
+     elif words:
+         # Try the original pair first. The last query also tests other pairs
+         # of distinctive terms in one indexed OR, with the same scope check.
+@@ -216,13 +264,17 @@
+     question anchors independent of the shared lead. A direct search can use
+     a distinctive code/name alone or two meaningful words in one passage.
+     """
+-    clue = _numbered(strong[0]) if len(strong) == 1 else None
+-    patterns = [_identifier(clue)] if clue else [_pattern(term) for term in strong]
++    patterns = [_strong_pattern(term) for term in strong]
++    clues = [(pattern, clue[2]) for pattern, term in zip(patterns, strong) if (clue := _numbered(term))]
+     word_patterns = [_word_pattern(word) for word in words]
+     # Mask punctuation only in the boundary map. All spans address the original.
+     boundaries = NUMBER_DOT.sub('Nr ', text)
+-    if clue:
+-        boundaries = re.sub(r'\b(?:KSt|Geb)\.(?=[ \t]+\d)', lambda m: m[0][:-1] + ' ', boundaries, flags=re.I)
++    if clues:
++        boundaries = DATE_DOT.sub(lambda m: m[0][:-1] + ' ', boundaries)
++        for pattern, _ in clues:
++            for found in pattern.finditer(text):
++                start, end = found.span()
++                boundaries = boundaries[:start] + re.sub(r'[.\n]', ' ', found[0]) + boundaries[end:]
+     named_group = any(GROUP_NAME.fullmatch(term) for term in strong)
+     if named_group:
+         boundaries = ORDINAL_DOT.sub(lambda m: m[0][:-1] + ' ', boundaries)
+@@ -243,13 +295,19 @@
+                              if (found := regex.search(passage))}
+             if patterns and not all(regex.search(passage) for regex in patterns):
+                 continue
+-            if clue:
++            if clues:
++                # Direct results are labelled and ordered by year. A follow-up
++                # has no such label, so it must be dated as asked.
+                 outside = _pattern(lead).sub(' ', passage) if lead else passage
+-                if not patterns[0].search(outside) or not _year_matches(outside, patterns[0], clue[2], row):
++                identifiers = [identifier for identifier, _ in clues]
++                if not all(identifier.search(outside) for identifier in identifiers):
++                    continue
++                if lead and any(year and _year_basis(outside, identifiers, year, row, (start, end)) not in AS_ASKED
++                                for _, year in clues):
+                     continue
+             if not strong and len(set(matched_words.values())) < min(2, len(words)):
+                 continue
+-            if (lead and len(strong) == 1 and not clue and not named_group
++            if (lead and len(strong) == 1 and not clues and not named_group
+                     and not anchored(text, match, strong[0], boundaries=boundaries)):
+                 continue
+             if lead and named_group and strong != [lead]:
+@@ -278,14 +336,15 @@
+                    r'[A-ZÄÖÜ][a-zäöüß]+-[A-ZÄÖÜ][a-zäöüß]+-(?:Gruppe|Brigade|Kollektiv))\b')
+
+
+-def _evidence(row, identity, scope, match):
++def _evidence(row, identity, scope, match, *, year=None):
+     text = row['text']
+     start, end = text_evidence.excerpt_span(text, scope)
+     return dict(key=row['key'], unit=row['unit'], kind=row['kind'], score=row.get('score'),
+                 revision=row['revision_hash'], correction=row.get('correction', ''),
+                 source=json.loads(json.dumps(identity)), span=[start, end], scope_span=list(scope),
+                 text=text[start:end], match_span=list(match), match=text[slice(*match)],
+-                **({'citation':row['graph_citation']} if 'graph_citation' in row else {}))
++                **({'citation':row['graph_citation']} if 'graph_citation' in row else {}),
++                **({'year': year} if year else {}))
+
+
+ def _scope_text(evidence):
+@@ -298,11 +357,9 @@
+ def _shared_context(text, lead, strong, words):
+     """Return original question terms supported independently of the lead."""
+     outside = _pattern(lead).sub(lambda match: ' ' * len(match[0]), text)
+-    if len(strong) == 1 and (clue := _numbered(strong[0])):
+-        return set(strong) if _identifier(clue).search(outside) else set()
+     if strong:
+         # A complete identifier, group or name can establish identity.
+-        return set(strong) if all(_pattern(term).search(outside) for term in strong) else set()
++        return set(strong) if all(_strong_pattern(term).search(outside) for term in strong) else set()
+     # Distinct spellings that match a single inflected word count only once.
+     matches = {}
+     for word in words:
+@@ -394,7 +451,7 @@
+ def run_topic(topic, *, search=None, resolve=None, exclude=None, names=None,
+               identity=None, replay=None, alternatives_only=False, hops=HOPS, on_direct_batch=None,
+               supplements=(), blocked=None, on_evidence=None, graph_accept=None, on_followup_batch=None,
+-              graph_path=None, observe_graph=None):
++              graph_path=None, observe_graph=None, dated_reader=None):
+     """Run one sanitized question and optionally verify an earlier complete trace.
+
+     ``search`` implements text_hits(query, limit=..., exclude=...). ``resolve``
+@@ -430,6 +487,16 @@
+     names = names or {}
+     seeds = set(topic['seeds'])
+     strong, words = question_terms(query, names)
++    clues = [(_strong_pattern(term), clue[2]) for term in strong if (clue := _numbered(term))]
++    identifiers = [pattern for pattern, _ in clues]
++    asked_year = next((year for _, year in clues if year), None)
++    if dated_reader and asked_year:
++        reader = dated_reader()
++        raw_resolve = resolve
++        def resolve(raw):
++            row = raw_resolve(raw)
++            if row:
++                return dict(row, _observations=reader.observations(row))
+     question_people = {_phrase_key(name) for _, name in _full_names(query, names)}
+     if not strong and not words:
+         words = [query]
+@@ -437,10 +504,15 @@
+     trace = []
+
+     def collect(expression, anchor, lead=None, *, parents=(), hop=0, limit=PARENT_LIMIT, lookup=None,
+-                linked=None):
++                linked=None, dated=None):
+         # Count each distinct indexed candidate once, before the result limit.
+         # The second pass below can see cleaned OCR or a substituted excerpt.
+         decisions = {}
++
++        def dated_bases(row):
++            return [(YEAR_ORDER.index(_year_basis(row['text'][slice(*bind[0])], identifiers,
++                                                  asked_year, row, bind[0])), bind)
++                    for bind in scopes(row['text'], strong, words)]
+
+         def candidate(raw):
+             # Directory candidates stay out of G0. Only an exact, current,
+@@ -471,6 +543,19 @@
+             if lookup:
+                 evidence = lookup.bind(row, leaf)
+                 return (leaf, evidence, row, 0) if evidence else 'outside_question'
++            if dated:
++                # Take the best dated of several mentions in the same source.
++                bases = dated_bases(row)
++                if not bases:
++                    return 'outside_question'
++                order, bind = min(bases)
++                basis = YEAR_ORDER[order]
++                if basis not in dated:
++                    return 'other_date'
++                year = dict(asked=asked_year, basis=basis)
++                if dated_reader and row.get('_observations') is None:
++                    year['coverage'] = 'unavailable'
++                return leaf, _evidence(row, leaf, *bind, year=year), row, 0
+             # One ranked lookup can have several independent parent witnesses.
+             # Keep each parent's anchors and passage checks together. Reserve
+             # the source only after finding a complete qualifying witness.
+@@ -552,13 +637,29 @@
+         elif linked:
+             retrieve = linked.search(parents)
+             retrieve = observe_graph(retrieve) if observe_graph else retrieve
+-        rows = retrieve(expression, limit=CANDIDATES_PER_LOOKUP, exclude=skipped)
++        priority = {}
++        if dated_reader and dated:
++            def validated_order(batch):
++                rows = [raw_resolve(dict(raw)) for raw in batch]
++                for row, events in zip(rows, reader.observation_batch(rows)):
++                    if events is None:
++                        yield YEAR_ORDER.index('undated')
++                    else:
++                        yield min((order for order, _ in dated_bases(dict(row, _observations=events))),
++                                  default=YEAR_ORDER.index('undated'))
++            priority['date_order'] = (validated_order, dated_observations.VERSION)
++        rows = retrieve(expression, limit=CANDIDATES_PER_LOOKUP, exclude=skipped, **priority)
+         accepted, witnesses, display = [], [], []
+-        for raw in rows[:CANDIDATES_PER_LOOKUP]:
+-            found = candidate(raw)
+-            if not isinstance(found, str):
++        screened = (candidate(raw) for raw in rows[:CANDIDATES_PER_LOOKUP])
++        if dated:
++            screened = sorted((found for found in screened if not isinstance(found, str)),
++                              key=lambda found: YEAR_ORDER.index(found[1]['year']['basis']))
++        for found in screened:
++            if not isinstance(found, str) and found[0] not in seen:
+                 leaf, evidence, resolved, index = found
+-                seen.add(leaf)
++                # A checked route may still reach a page listed without the asked year.
++                if as_asked(evidence):
++                    seen.add(leaf)
+                 if on_evidence is not None:
+                     on_evidence(resolved, evidence)
+                 accepted.append(evidence)
+@@ -577,6 +678,8 @@
+             step['parents'] = [parent['path'] for parent in parents]
+             step['accepted_parent_indexes'] = witnesses
+         trace.append(step)
++        if dated:
++            step['dated'] = list(dated)
+         if linked:
+             step['relation'] = 'approved_link'
+         if lookup:
+@@ -588,17 +691,30 @@
+         return list(zip(accepted, witnesses))
+
+     # Fallback hits must not mutate the record of the first lookup.
+-    direct = [] if alternatives_only else [evidence for evidence, _ in collect(query, query, limit=DIRECT_LIMIT)]
++    alternatives = fallbacks(query, strong, words)[:DIRECT_LOOKUPS - 1]
++    if asked_year:
++        # The number is always required. The year only decides the order, so
++        # screen the same lookup twice and fill the list from the best dated.
++        lookups = [(query, ('text',)), (alternatives[0], AS_ASKED), (alternatives[0], YEAR_ORDER[2:])]
++    else:
++        lookups = [(query, None), *((expression, None) for expression in alternatives)]
+     # Multi-term historical questions may have no exact indexed AND match.
+     # Use up to two explicitly recorded fallback lookups, retaining the same
+     # question evidence checks and aggregate direct-source budget.
+-    for expression in fallbacks(query, strong, words)[:DIRECT_LOOKUPS - 1]:
++    direct = []
++    lookups = lookups[1 if alternatives_only else 0:]
++    if dated_reader and asked_year:
++        # Rank the literal and exact-identifier fallback together before screening.
++        expression = alternatives[0] if alternatives_only else query + ' OR ' + alternatives[0]
++        lookups = [(expression, YEAR_ORDER)]
++    for expression, wanted in lookups:
+         if len(direct) == DIRECT_LIMIT:
+             break
+-        direct.extend(evidence for evidence, _ in collect(expression, query, limit=DIRECT_LIMIT - len(direct)))
++        direct.extend(evidence for evidence, _ in collect(expression, query, limit=DIRECT_LIMIT - len(direct),
++                                                          dated=wanted))
+     used_terms = [_phrase_key(term) for term in [query, *strong, *words]]
+     group_context = bool(words) and any(GROUP_NAME.fullmatch(term) for term in strong)
+-    frontier = [(query, [evidence], used_terms, []) for evidence in direct[:PARENT_LIMIT]]
++    frontier = [(query, [evidence], used_terms, []) for evidence in direct if as_asked(evidence)][:PARENT_LIMIT]
+     additional = []
+     searched = set()
+     spent = Counter()
+@@ -847,8 +963,25 @@
+     search = corpus.question_candidates
+     if observe:
+         search = observe(search)
++    from django.conf import settings
++    policy = getattr(settings, 'ARCHIVE_DATED_POLICY', None) if settings.configured else None
++    if policy:
++        options['dated_reader'] = lambda: policy(corpus)
+     return run_topic(topic, search=search, names=names, resolve=corpus.resolve,
+                      identity=corpus.identity, exclude=exclude, **options)
++
++
++def as_asked(evidence):
++    return 'year' not in evidence or evidence['year']['basis'] in AS_ASKED
++
++
++def year_note(evidence):
++    if year := evidence.get('year'):
++        if year.get('coverage') == 'unavailable':
++            return 'Datumsprüfung nicht verfügbar'
++        return {'text': f"Jahr {year['asked']} im Text", 'issue': f"Jahr {year['asked']} nur aus der Ausgabe",
++                'undated': 'Ohne Jahresangabe', 'other': f"Anderes Jahr als {year['asked']}"}[year['basis']]
++    return ''
+
+
+ def retry_empty_page(query, unit, *, on_direct_batch=None, observe=None):
+@@ -875,8 +1008,8 @@
+     def present(batch):
+         # A cancelled lookup must not publish half a batch. Finish screening
+         # and formatting all its rows before exposing any of them to the view.
+-        rendered = [archive_search.describe(row, evidence['match'], focus=evidence['scope_span'])
+-                    for row, evidence in batch]
++        rendered = [dict(archive_search.describe(row, evidence['match'], focus=evidence['scope_span']),
++                         year_note=year_note(evidence)) for row, evidence in batch]
+         hits.extend(rendered)
+
+     retry_empty_page(query, unit, on_direct_batch=present)
+--- a/src/archive_research/web/search/archive_search.py
++++ b/src/archive_research/web/search/archive_search.py
+@@ -238,7 +238,7 @@
+     return sql, [value for clause in clauses for value in clause]
+
+
+-def _ranked_text_rows(term, unit, resources, *, prefix=False, passages_only=False, defer_readings=False):
++def _ranked_text_rows(term, unit, resources, *, prefix=False, passages_only=False, defer_readings=False, date_order=None):
+     terms, params = _terms(term, prefix)
+     kinds = "kind='passage' AND " if passages_only else ''
+     score = "ts_rank_cd(search_vector,q,32)"
+@@ -284,25 +284,81 @@
+                        AND current_setting('transaction_isolation') IN ('repeatable read','serializable')"""
+         payload = f"""(CASE WHEN {condition} THEN r.payload - 'value' ELSE r.payload END)::text AS payload,
+                       ({condition}) AS deferred_geometry"""
++    # The observation only orders hits. The caller still rechecks scope, grants,
++    # revision, corrected text and exact spans before accepting any evidence.
++    tier = ''
++    hit_tier = ''
++    extra = ''
++    correction_flag = ''
++    parameters = params + [unit, unit]
++    if date_order:
++        validated_order, version, corrections = date_order
++        # The same eligible documents used by the correction resolver, within unit.
++        scan = f"""WITH indexed AS ({scan}), offered AS (
++            SELECT *, false AS correction_only FROM indexed
++            UNION ALL
++            SELECT unit,kind,record_key,{_TEXT_ID},0::real,true
++            FROM workbench.record
++            WHERE record_key=ANY(%s::text[]) AND (%s='' OR unit=%s) AND {historical.TEXT_SQL}
++            AND NOT EXISTS (SELECT 1 FROM indexed i WHERE i.record_key=workbench.record.record_key)
++        )
++        SELECT * FROM offered"""
++        parameters += [list(corrections),unit,unit]
++        # Filter by revision and version only to locate observations. A stored
++        # actor, date or issue can never assign priority without the shared
++        # current-field, Master, proof, correction, grant and span checks.
++        potential = search._rows('workbench', f"""
++            WITH offered_hits AS ({scan})
++            SELECT r.unit,r.kind,r.record_key AS key,r.search_text AS text,
++                   r.payload::text,r.content_sha256 AS revision_hash
++            FROM offered_hits o JOIN workbench.record r USING(unit,kind,record_key)
++            WHERE EXISTS (SELECT 1 FROM workbench.graph_fact f
++              WHERE (f.unit,f.kind,f.record_key,f.revision)=(r.unit,r.kind,r.record_key,r.content_sha256)
++                AND f.citation->>'relation'='dated_observation' AND f.citation->>'version'=%s)
++            """, parameters+[version], resources=resources)
++        ranks = []
++        batch = []
++        def rank_batch():
++            for raw, rank in zip(batch, validated_order(batch), strict=True):
++                if rank != 2:
++                    ranks.append((raw['unit'],raw['kind'],raw['key'],raw['revision_hash'],rank))
++
++        for raw in potential:
++            if raw['kind']=='extract.paddle':
++                raw['text'] = _clean_paddle(raw)
++            batch.append(raw)
++            if len(batch) == 128:
++                rank_batch()
++                batch.clear()
++        if batch:
++            rank_batch()
++        scan = f"""WITH offered_hits AS ({scan})
++            SELECT o.*, COALESCE(t.priority,2) AS priority FROM offered_hits o
++            JOIN workbench.record rec USING(unit,kind,record_key)
++            LEFT JOIN unnest(%s::text[],%s::text[],%s::text[],%s::text[],%s::integer[])
++                AS t(u,k,id,rev,priority)
++              ON (o.unit,o.kind,o.record_key,rec.content_sha256)=(t.u,t.k,t.id,t.rev)"""
++        parameters += [[entry[i] for entry in ranks] for i in range(5)]
++        tier, hit_tier = 'priority, ', 'hit.priority, '
++        extra, correction_flag = ', priority, correction_only', ', hit.correction_only'
+     order = f"""distinct_hits AS (
+-            SELECT DISTINCT ON (unit,identity) unit,kind,record_key,score
+-            FROM ranked ORDER BY unit,identity,score DESC,record_key
++            SELECT DISTINCT ON (unit,identity) unit,kind,record_key,score{extra}
++            FROM ranked ORDER BY unit,identity,{tier}score DESC,record_key
+         ), chosen AS (
+-            SELECT *, row_number() OVER (PARTITION BY unit ORDER BY score DESC,record_key) AS n
++            SELECT *, row_number() OVER (PARTITION BY unit ORDER BY {tier}score DESC,record_key) AS n
+             FROM distinct_hits
+         )
+         SELECT r.unit, r.kind, r.record_key AS key, r.search_text AS text, {payload},
+-               r.content_sha256 AS revision_hash, hit.score
+-        FROM (SELECT * FROM chosen ORDER BY n, score DESC, unit, record_key) AS hit
++               r.content_sha256 AS revision_hash, hit.score{correction_flag}
++        FROM (SELECT * FROM chosen ORDER BY {tier}n, score DESC, unit, record_key) AS hit
+         CROSS JOIN LATERAL (
+           SELECT * FROM workbench.record WHERE (unit,kind,record_key)=(hit.unit,hit.kind,hit.record_key) LIMIT 1
+-        ) AS r ORDER BY hit.n, hit.score DESC, hit.unit, hit.record_key
++        ) AS r ORDER BY {hit_tier}hit.n, hit.score DESC, hit.unit, hit.record_key
+     """
+-    parameters = params + [unit, unit]
+     # One websearch disjunction can match many thousands of pages. Fetch
+     # scores incrementally, before deduplication forces a blocking sort.
+     # Multi-pattern codes need the existing per-record MAX first.
+-    if not group and not prefix and re.search(r'(?i)\bOR\b', term):
++    if not date_order and not group and not prefix and re.search(r'(?i)\bOR\b', term):
+         return search._rows('workbench', order, parameters, resources=resources, score_scan=scan)
+     return search._rows('workbench', f'WITH ranked AS ({scan}), ' + order, parameters, resources=resources)
+
+@@ -445,14 +501,19 @@
+         yield from selected
+
+
++def _clean_paddle(row):
++    parts = row['payload']['content']['record'].get('candidates', [])
++    return '\n'.join(part['text'] for part in parts if part.get('text') and not page_readings.anomaly(part['text']))
++
++
+ def text_hits(query, unit='', limit=40, *, word_part=False, passages_only=False, exclude=None,
+-              prepare=None, defer_readings=False):
++              prepare=None, defer_readings=False, date_order=None):
+     """Rank across units. Only distinct, usable evidence counts toward the limit."""
+     with ExitStack() as resources:
+-        return _text_hits(query, unit, limit, word_part, passages_only, exclude, prepare, resources, defer_readings)
+-
+-
+-def _text_hits(query, unit, limit, word_part, passages_only, exclude, prepare, resources, defer_readings=False):
++        return _text_hits(query, unit, limit, word_part, passages_only, exclude, prepare, resources, defer_readings, date_order)
++
++
++def _text_hits(query, unit, limit, word_part, passages_only, exclude, prepare, resources, defer_readings=False, date_order=None):
+     if limit <= 0 or not query.strip():
+         return []
+     if passages_only and (unit != 'wf-sender' or word_part):
+@@ -471,6 +532,8 @@
+         rows = _word_part_rows(query, unit, resources)
+     else:
+         options = {'defer_readings': True} if defer_readings and ' OR ' in term else {}
++        if date_order:
++            options['date_order'] = date_order
+         rows = _ranked_text_rows(term, unit, resources, passages_only=passages_only, **options)
+     if not passages_only and (identifier or pattern):
+         exact = search._rows('workbench', f"""
+@@ -511,9 +574,7 @@
+         identity = row['payload']['prior_record'] if row['kind'] == 'extract.ocr_excerpt' else row['key']
+         if row['kind'] == 'extract.paddle':
+             # Model messages remain available in the raw extract and at review.
+-            parts = row['payload']['content']['record'].get('candidates', [])
+-            selected = [part['text'] for part in parts if part.get('text') and not page_readings.anomaly(part['text'])]
+-            cleaned = '\n'.join(selected)
++            cleaned = _clean_paddle(row)
+             if not cleaned.strip() or (query.casefold() in row['text'].casefold()
+                                        and query.casefold() not in cleaned.casefold()):
+                 continue
+--- a/src/archive_research/web/templates/research_web/research_hit.html
++++ b/src/archive_research/web/templates/research_web/research_hit.html
+@@ -2,6 +2,7 @@
+   <small>{{ hit.unit_label|default:hit.unit }} · {{ hit.label }}{% if hit.payload.method %} · {{ hit.payload.method }}{% endif %}</small>
+   <h3><a href="{{ hit.url }}">{{ hit.title }}{% if hit.page %} · Blatt {{ hit.page }}{% endif %}</a></h3>
+   {% if hit.filename and hit.title != hit.filename and hit.kind != 'catalogue.objects' %}<small>{{ hit.filename }}</small>{% endif %}
++  {% if hit.year_note %}<p class="rs-year"><strong>{{ hit.year_note }}</strong></p>{% endif %}
+   {% if hit.photo_thumb %}
+     <a href="{% url 'intake' %}?item={{ hit.key|urlencode:'' }}"><img loading="lazy" src="{{ hit.photo_thumb }}" alt="{{ hit.title }} in der Werkbank öffnen" style="max-width:100%;max-height:160px"></a>
+   {% endif %}
+--- a/src/archive_research/web/ui/archive_view.py
++++ b/src/archive_research/web/ui/archive_view.py
+@@ -240,6 +240,7 @@
+     def remember(row, evidence):
+         hit = search.describe(dict(row), evidence['match'], focus=evidence['scope_span'])
+         hit['display_snippet'] = evidence['text']
++        hit['year_note'] = question_search.year_note(evidence)
+         cards[evidence['key']] = dict(hit=hit, evidence=evidence)
+
+     def finished(batch):
+--- a/tests/test_g1_directory.py
++++ b/tests/test_g1_directory.py
+@@ -36,14 +36,14 @@
+     resolve = policy.StaffTests.resolve
+     native = policy.StaffTests.native
+
+-    def staff_and_replay(self, root, enabled=True):
++    def staff_and_replay(self, root, enabled=True, query=QUERY):
+         self.conn.close()
+         handler = PrivateResponseMiddleware(resolve(reverse('archive_research')).func)
+         with override_settings(ARCHIVE_GRAPH=self.policy if enabled else None), \
+              patch.object(archive_view.caption_review, 'configured_store', side_effect=lambda: ReviewStore(root)), \
+              patch.object(archive_view.wf_directory, 'snapshot', return_value=({}, search.NAMES)), \
+              patch.object(archive_view, 'render', wraps=archive_view.render) as rendered:
+-            params = dict(q=QUERY, scope='full', question_id='Q19')
++            params = dict(q=query, scope='full', question_id='Q19')
+             request = RequestFactory().get(reverse('archive_research'), params, HTTP_HOST='localhost')
+             request.user = User(username='sandbox', is_staff=True)
+             start = time.monotonic()
+@@ -61,11 +61,12 @@
+                 cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+                 cur.execute(qs.FULL_TIMEOUT_SQL)
+                 start = time.monotonic()
+-                expected = checks.measured_question(search.topic(QUERY), es.Corpus(ReviewStore(root)), search.NAMES, [])
++                expected = checks.measured_question(search.topic(query), es.Corpus(ReviewStore(root)), search.NAMES, [])
+                 print('Directory enabled, hits, staff ms, replay ms', enabled, len(actual['additional']),
+                       round(staff_ms, 1), round((time.monotonic()-start)*1000, 1), flush=True)
+             self.assertEqual(actual, expected)
+-            self.assertFalse(actual['direct'])
++            if query == QUERY:
++                self.assertFalse(actual['direct'])
+             return actual, html
+
+     def directory_row(self, label, dept, kst, year, building, top):
+@@ -136,6 +137,15 @@
+                     self.assertNotIn('Messplatz M7', html)
+
+             check(True)
++            # The report is listed without a stated year. The checked route still
++            # explains it, and each card says where its year comes from.
++            query = 'Kostenstelle 0412 1965'
++            for enabled in (False, True):
++                live, html = self.staff_and_replay(root, enabled, query)
++                self.assertEqual([(hit['key'], hit['year']['basis']) for hit in live['direct']], [(page[2], 'undated')])
++                self.assertEqual(html.count('<strong>Ohne Jahresangabe</strong>'), 1)
++                self.assertEqual([[item['key'] for item in step['path']] for step in live['additional']],
++                                 [[r1[2]], [r1[2], page[2]]] if enabled else [])
+             self.add(comparison.BRIGADE, PAGE, 'diary', metadata=dict(year=1972))
+             self.rebuild()
+             check(False)
+@@ -202,18 +212,51 @@
+     def test_numeric_question_retries_on_exact_label_and_number(self):
+         cost = self.add('archiv-wf', 'KSt. 0412 im Jahr 1965.', 'cost')
+         building = self.add('archiv-wf', 'Geb. 12 im Jahr 1961.', 'building')
+-        self.add('archiv-wf', 'Kostenstelle 0412 im Jahr 1972.', 'wrong-year')
++        other = self.add('archiv-wf', 'Kostenstelle 0412 im Jahr 1972.', 'wrong-year')
+         self.add('archiv-wf', 'Kostenstelle 412 im Jahr 1965.', 'lost-zero')
+         self.add('archiv-wf', 'Gebäude 12/1 im Jahr 1961.', 'other-building')
+         self.add('archiv-wf', 'Kostenstelle 999. Vorrat 0412 im Jahr 1965.', 'split')
+         self.apply('archiv-wf')
+-        for query, expected in (('Kostenstelle 0412 1965', cost), ('Gebäude 12 1961', building)):
++        for query, expected in (('Kostenstelle 0412 1965', [cost, other]), ('Gebäude 12 1961', [building])):
+             for graph in (None, self.policy):
+                 with self.subTest(query=query, graph=bool(graph)), override_settings(ARCHIVE_GRAPH=graph):
+                     trace = qs.research(search.topic(query), es.Corpus(self.store), search.NAMES)
+-                    self.assertEqual([hit['key'] for hit in trace['direct']], [expected[2]])
++                    self.assertEqual([hit['key'] for hit in trace['direct']], [e[2] for e in expected])
+                     self.assertFalse(trace['trace'][0]['accepted'])
+-                    self.assertEqual(trace['trace'][1]['accepted'], trace['direct'])
++                    self.assertEqual(trace['trace'][1]['accepted'], trace['direct'][:1])
++                    self.assertEqual(trace['trace'][2]['accepted'], trace['direct'][1:])
++
++    def test_every_form_of_the_question_puts_the_asked_year_first(self):
++        texts = dict(text=('1961 wurde die Kostenstelle 682 gegründet', 'In der Kostenstelle 682 wurde 1961 neu gebaut',
++                           'Am 15.05.1961 übernahm die KSt.682 die Montage', 'Kostenstelle Nr.682 begann am 15. Mai 1961',
++                           'Die Kostenstelle 682 arbeitet seit 1961 hier',
++                           'Die KSt. 682 fertigte im Mai 1961 insgesamt 1500 Geräte'),
++                     undated=('Die Kostenstelle 682 zog um',), other=('Die Kostenstelle 682 im Jahr 1972',))
++        expected = {self.add('archiv-wf', text, f'{basis}-{n}')[2]: basis
++                    for basis, group in texts.items() for n, text in enumerate(group)}
++        for n, text in enumerate(('Die Kostenstelle 999 im Jahr 1961', 'Jede Kostenstelle plant das Jahr',
++                                  'Die Kostenstelle 0682 im Jahr 1961')):
++            self.add('archiv-wf', text, f'wrong-{n}')
++        self.apply('archiv-wf')
++        for query in ('Kostenstelle 682 1961', 'Kostenstelle 682, 1961', 'Kostenstelle 682 im Jahr 1961',
++                      'Was geschah in der Kostenstelle 682 im Jahr 1961?'):
++            with self.subTest(query=query):
++                trace = qs.research(search.topic(query), es.Corpus(self.store), search.NAMES)
++                self.assertEqual({hit['key']: hit['year']['basis'] for hit in trace['direct']}, expected)
++                self.assertEqual([hit['year']['basis'] for hit in trace['direct']], ['text'] * 6 + ['undated', 'other'])
++                self.assertLessEqual(len([s for s in trace['trace'] if not s['hop']]), qs.DIRECT_LOOKUPS)
++
++    def test_full_page_of_dated_results_precedes_better_ranked_other_years(self):
++        # The other years rank first in the index and would fill the page.
++        for n in range(45):
++            self.add('archiv-wf', 'Kostenstelle 682 ' * 5 + f'im Jahr 1972 Blatt {n}', f'other-{n}')
++        dated = {self.add('archiv-wf', f'Bericht {n} zur Lage: im Mai 1961 zog die KSt. 682 um', f'dated-{n}')[2]
++                 for n in range(3)}
++        self.apply('archiv-wf')
++        trace = qs.research(search.topic('Kostenstelle 682 1961'), es.Corpus(self.store), search.NAMES)
++        self.assertEqual(len(trace['direct']), qs.DIRECT_LIMIT)
++        self.assertEqual({hit['key'] for hit in trace['direct'][:3]}, dated)
++        self.assertEqual({hit['year']['basis'] for hit in trace['direct'][3:]}, {'other'})
+
+     def test_builds_and_controls(self):
+         source = self.add('archiv-wf', 'Prüffeld, KSt 0412', 'R1')
+@@ -225,6 +268,8 @@
+         self.add('aeb', 'Prüffeld, KSt 412. Falsch.', 'short')
+         self.add('aeb', 'Prüffeld, KSt 0412-A. Anderes.', 'variant')
+         self.add('aeb', 'Prüffeld, KSt 0412–A. Anderes.', 'dash')
++        for n, code in enumerate(('0412 - A', '0412 / 1', '0412 bis 0414', '0412,1')):
++            self.add('aeb', f'Prüffeld, KSt {code}. Anderes.', f'boundary-{n}')
+         self.add('aeb', 'Anderes Prüffeld, KSt 0412. Anderes.', 'suffix')
+         # A complete page of ineligible neighbours must not hide a later hit.
+         for n in range(129):
+@@ -290,3 +335,275 @@
+         self.assertEqual(full, replay())
+         self.assertEqual(self.apply(comparison.BRIGADE)['graph']['written'], 0)
+         self.assertEqual(full, replay())
++
++INPUTS=[['Gebäude 12 1961', 'Gebäude 12 wurde im Mai 1961 eröffnet.'], ['Gebäude 12 1961', 'Gebäude 12 wurde am 15. Mai 1961 eröffnet.'], ['Gebäude 12 1961', 'Am 15. Mai 1961 wurde Gebäude 12 eröffnet.'], ['Gebäude 12 1961', 'Gebäude 12 wurde am 15.05.1961 eröffnet.'], ['Gebäude 12 1961', 'Gebäude 12 fertigte im Mai 1961 insgesamt 1500 Geräte.'], ['Gebäude 12 1961', 'Gebäude 12 fertigte im Mai 1961 insgesamt 50 Geräte.'], ['Kostenstelle 682 1961', 'Die Kostenstelle 682 produzierte im Mai 1961 insgesamt 1500 Geräte.'], ['Gebäude 12 1961', '1961 wurde Gebäude 12 eröffnet.'], ['Gebäude 12 1961', 'Gebäude 12 wurde 1961 eröffnet.'], ['Gebäude 12 1961', 'Seit 1961 steht Gebäude 12.'], ['Gebäude 12 1961', 'Geb. 12 im Jahr 1961.'], ['Kostenstelle 682 1961', 'KSt. 682 stellte im Mai 1961 insgesamt 50 Geräte her.'], ['Kostenstelle 682 1961', 'Die Kostenstelle 682 produzierte pro Jahr 1961 Geräte.'], ['Kostenstelle 682 1961', 'Die Kostenstelle 682 lieferte 1961 Stück.'], ['Gebäude 12 1961', 'Gebäude 12 gewährt Rabatt ab 1961 Stück.'], ['Gebäude 12 1961', 'Gebäude 12 befindet sich neben der Kostenstelle 1961.'], ['Gebäude 12 1961', 'Gebäude 12, Telefon 1961.'], ['Gebäude 12 1961', 'Gebäude 12, Inventar Nr. 1961.'], ['Gebäude 12 1961', 'Gebäude 12 im Jahr 1962.'], ['Gebäude 12 1961', 'Gebäude 12 wird am 15. Mai 1962 eröffnet.'], ['Kostenstelle 682 1961', 'Die Kostenstelle 682 produzierte im Mai 1962 insgesamt 1961 Geräte.'], ['Kostenstelle 682 1961', 'Die Kostenstelle 682 stellte im Jahr 1960 genau 1961 Geräte her.'], ['Gebäude 12 1961', 'Gebäude 12 wurde im Mai eröffnet.'], ['Gebäude 12 1961', 'Im Gebäude 12 steht die Maschine mit der Nummer 1961.'], ['Kostenstelle 0412 1965', 'Kostenstelle unbekannt'], ['Kostenstelle 0412 1965', 'Kostenstelle 987 im Jahr 1965'], ['Kostenstelle 0412 1965', 'Kostenstelle 0412 im Jahr 1984'], ['Kostenstelle 0412 1965', 'Kostenstelle 0412'], ['Kostenstelle 0412 1965', 'KSt. 04128 im Jahr 1965'], ['Kostenstelle 0412 1965', 'Kostenstelle 0412/1 im Jahr 1965'], ['Kostenstelle 0412 1965', 'Kostenstelle 0412a im Jahr 1965'], ['Kostenstelle 0412 1965', 'Kostenstelle 0412 im Jahr 1965/62'], ['Kostenstelle 0412 1965', 'Kostenstelle 0412 im Jahr 1965 und 1972'], ['Kostenstelle 0412 1965', 'Kostenstelle 0412 bis 999 im Jahr 1965'], ['Kostenstelle 0412 1965', 'Kostenstelle 0412 im Jahr 1965‑62'], ['Kostenstelle 0412 1965', 'Kostenstelle 0412 fertigte 1965 Geräte'], ['Kostenstelle 0412 1965', 'Kostenstelle 0412 gewährte Rabatt ab 1965 Stück'], ['Kostenstelle 0412 1965', 'Kostenstelle 0412, Inventar Nr. 1965'], ['Kostenstelle 0412 1965', 'Kostenstelle 0412. Getrennt im Jahr 1965.'], ['Kostenstelle 0412 1965', 'Vorher. KSt. 0412 im Jahr 1965. Danach.'], ['KSt. 682 1961', 'KSt. unbekannt'], ['KSt. 682 1961', 'KSt. 987 im Jahr 1961'], ['KSt. 682 1961', 'KSt. 682 im Jahr 1984'], ['KSt. 682 1961', 'KSt. 682'], ['KSt. 682 1961', 'Kostenstelle 6828 im Jahr 1961'], ['KSt. 682 1961', 'KSt. 682/1 im Jahr 1961'], ['KSt. 682 1961', 'KSt. 682a im Jahr 1961'], ['KSt. 682 1961', 'KSt. 682 im Jahr 1961/62'], ['KSt. 682 1961', 'KSt. 682 im Jahr 1961 und 1972'], ['KSt. 682 1961', 'KSt. 682 bis 999 im Jahr 1961'], ['KSt. 682 1961', 'KSt. 682 im Jahr 1961‑62'], ['KSt. 682 1961', 'KSt. 682 fertigte 1961 Geräte'], ['KSt. 682 1961', 'KSt. 682 gewährte Rabatt ab 1961 Stück'], ['KSt. 682 1961', 'KSt. 682, Inventar Nr. 1961'], ['KSt. 682 1961', 'KSt. 682. Getrennt im Jahr 1961.'], ['KSt. 682 1961', 'Vorher. Kostenstelle 682 im Jahr 1961. Danach.'], ['Gebäude 12 1961', 'Gebäude unbekannt'], ['Gebäude 12 1961', 'Gebäude 987 im Jahr 1961'], ['Gebäude 12 1961', 'Gebäude 12 im Jahr 1984'], ['Gebäude 12 1961', 'Gebäude 12'], ['Gebäude 12 1961', 'Geb. 128 im Jahr 1961'], ['Gebäude 12 1961', 'Gebäude 12/1 im Jahr 1961'], ['Gebäude 12 1961', 'Gebäude 12a im Jahr 1961'], ['Gebäude 12 1961', 'Gebäude 12 im Jahr 1961/62'], ['Gebäude 12 1961', 'Gebäude 12 im Jahr 1961 und 1972'], ['Gebäude 12 1961', 'Gebäude 12 bis 999 im Jahr 1961'], ['Gebäude 12 1961', 'Gebäude 12 im Jahr 1961‑62'], ['Gebäude 12 1961', 'Gebäude 12 fertigte 1961 Geräte'], ['Gebäude 12 1961', 'Gebäude 12 gewährte Rabatt ab 1961 Stück'], ['Gebäude 12 1961', 'Gebäude 12, Inventar Nr. 1961'], ['Gebäude 12 1961', 'Gebäude 12. Getrennt im Jahr 1961.'], ['Gebäude 12 1961', 'Vorher. Geb. 12 im Jahr 1961. Danach.'], ['Gebäude 12 1964', 'Gebäude 12 wurde am 3. Oktober 1964 abgenommen.'], ['Gebäude 12 1964', 'Die Bauarbeiten an Gebäude 12 begannen am 02.03.1964.'], ['Gebäude 12 1964', 'Gebäude 12 wurde im März 1964 für 2500 Beschäftigte eröffnet.'], ['Gebäude 12 1964', 'Gebäude 12 wurde 1964 erweitert.'], ['Gebäude 12 1964', 'Seit 1964 ist Gebäude 12 in Betrieb.'], ['Gebäude 12 1964', 'Der erste Spatenstich für Gebäude 12 erfolgte Ende 1964.'], ['Gebäude 12 1964', 'Gebäude 12 wurde im Okt. 1964 eröffnet.'], ['Gebäude 12 1964', 'Am 4. April 1964 besichtigten 1800 Gäste Gebäude 12.'], ['Gebäude 12 1964', 'Gebäude 12 produzierte im März 1963 insgesamt 1964 Geräte.'], ['Gebäude 12 1964', 'Gebäude 12 lieferte pro Jahr 1964 Stück.'], ['Gebäude 12 1964', 'Gebäude 12 verzeichnete 1964 Besucher.'], ['Gebäude 12 1964', 'Gebäude 12, Durchwahl 1964.'], ['Gebäude 12 1964', 'Gebäude 12 wurde am 3. Oktober 1965 eröffnet.'], ['Gebäude 12 1964', 'Gebäude 12 wurde 1971 abgerissen. Am 5. März 1964 öffnete Gebäude 14.'], ['Gebäude 12 1964', 'Gebäude 12 im März 1964 und 1971.'], ['Gebäude 12 1964', 'Gebäude 12 wurde 1971 eröffnet, Gebäude 14 im März 1964.'], ['Gebäude 12 1961', 'Die Reparatur betraf Gebäude 12. 1961 eröffnete das Werk die Kantine.'], ['Gebäude 12 1961', 'Gebäude 12 wurde am 31.02.1961 eröffnet.'], ['Kostenstelle 0412 1965', 'KSt 0412\xa0/\xa01 im Jahr 1965.'], ['Kostenstelle 0412 1965', 'Prüffeld, KSt.0412 im Jahr 1965.'], ['Kostenstelle 0412 1965 (Bericht 1965)', 'KSt 0412 im Jahr 1975.'], ['Kostenstelle 0412 bis 0414 1965', 'KSt 0412 im Jahr 1975.'], ['Kostenstelle 0412 1799', 'KSt 0412 im Jahr 1975.'], ['Kostenstelle 682 1961', 'Die Kostenstelle 682 produzierte pro  Jahr 1961 Geräte.'], ['Kostenstelle 682, 1961', 'Die Kostenstelle 682 produzierte im Mai 1961 insgesamt 2000 Geräte.'], ['Kostenstelle 682 (1961)', 'Kostenstelle 999 im Jahr 1975.']]
++
++import json
++from contextlib import nullcontext
++
++class IngestionComparison(DirectoryTests):
++    def test_z_staff_and_independent_replay(self):
++        # Expected outcomes are held outside the installation.
++        pilot = hasattr(qs, 'dated_observations')
++        options = dict(ARCHIVE_DATED_POLICY=self.policy) if pilot else {}
++        with tempfile.TemporaryDirectory(dir=Path.cwd()/'scratch') as sd, override_settings(**options):
++            root=Path(sd)
++            self.add(comparison.BRIGADE,'Neutrales Protokoll','neutral')
++            self.apply(comparison.BRIGADE)
++            for i,(query,passage) in enumerate(INPUTS,1):
++                self.data.clear()
++                self.policy.grants.clear()
++                self.policy.masters.clear()
++                self.policy.contexts.clear()
++                key=self.add('archiv-wf',passage,'sample')
++                with transaction.atomic(using=self.alias),self.conn.cursor() as self.cur:
++                    self.native(key)
++                if pilot:
++                    with self.conn.cursor() as cur:
++                        cur.execute("SELECT citation FROM workbench.graph_fact WHERE record_key=%s AND citation->>'relation'='dated_observation'", [key[2]])
++                        facts=[json.loads(c) if isinstance(c,str) else c for c, in cur.fetchall()]
++                    print('FACTS',i,json.dumps(facts,ensure_ascii=False),flush=True)
++                    if i in (7,13):
++                        self.assertEqual(len(facts),1)
++                        event=facts[0]['events'][0]
++                        self.assertEqual(event['activity_date']['value'] if event['activity_date'] else None,'1961-05' if i==7 else None)
++                        self.assertEqual(event['quantity']['value'],1500 if i==7 else 1961)
++                        self.assertEqual(event['per_year'],i==13)
++                        for role in ('actor','predicate','activity_date','quantity','product'):
++                            part=event[role]
++                            if part:
++                                self.assertEqual(passage[slice(*part['span'])],part['surface'])
++                guard=patch.object(qs.dated_observations,'extract',side_effect=AssertionError('unexpected extraction')) if pilot else nullcontext()
++                with guard:
++                    self.apply('archiv-wf')
++                    for enabled in (False,True):
++                        result,html=self.staff_and_replay(root,enabled,query)
++                        self.assertTrue(all(h['key']==key[2] for h in result['direct']))
++                        print('PAIR',json.dumps([i,enabled,result['direct'],result['additional']],ensure_ascii=False),flush=True)
++                    if pilot and i==7:
++                        grant=(key[0],key[2],policy.ANALYSIS)
++                        prior=self.policy.grants.pop(grant)
++                        check,_=self.staff_and_replay(root,False,query)
++                        self.assertFalse(any(qs.as_asked(h) for h in check['direct']))
++                        self.policy.grants[grant]=prior
++                        check,_=self.staff_and_replay(root,False,query)
++                        self.assertEqual(check['direct'][0]['year']['basis'],'text')
++                        with transaction.atomic(using=self.alias),self.conn.cursor() as cur:
++                            cur.execute("DELETE FROM workbench.graph_fact WHERE record_key=%s AND citation->>'relation'='dated_observation'",[key[2]])
++                            self.assertEqual(cur.rowcount,1)
++                        check,_=self.staff_and_replay(root,False,query)
++                        self.assertFalse(any(qs.as_asked(h) for h in check['direct']))
++                        print('WITHDRAW RESTORE ABLATE PASS')
++            self.data.clear()
++            self.policy.grants.clear()
++            self.policy.masters.clear()
++            self.policy.contexts.clear()
++            r=self.directory_row('R1','Prüffeld','0412',1965,'B',.2)
++            p=self.add(comparison.BRIGADE,PAGE,'diary',metadata=dict(year=1965))
++            self.rebuild()
++            for query in (QUERY,'Kostenstelle 0412 1965'):
++                for enabled in (False,True):
++                    result,html=self.staff_and_replay(root,enabled,query)
++                    print('ROUTE',json.dumps([query,enabled,result['direct'],result['additional']],ensure_ascii=False),flush=True)
++                    paths=[a['path'] for a in result['additional'] if a['scope']=='directory_context' and a['hop']==2]
++                    self.assertEqual([[h['key'] for h in path] for path in paths],[[r[2],p[2]]] if enabled else [])
++                    if enabled:
++                        for hit in paths[0]:
++                            self.assertTrue(hit['revision'] and hit['citation']['year']==1965)
++                        self.assertIn('Ort der Tätigkeit ist unbekannt',html)
++
++
++            # One context card plus an independently cited path to the same record.
++            trace0,_=self.staff_and_replay(root,False,'Kostenstelle 0412 1965')
++            trace1,_=self.staff_and_replay(root,True,'Kostenstelle 0412 1965')
++            delta=comparison.evidence_delta(trace0,trace1)
++            self.assertEqual(delta['added'],[r[2],p[2]])
++            self.assertFalse(delta['reordered'] or delta['lost'] or delta['changed'])
++            from copy import deepcopy
++            for field in ('revision','citation'):
++                changed=deepcopy(trace1)
++                changed['additional'][-1]['path'][-1][field]='changed'
++                diff=comparison.evidence_delta(trace1,changed)
++                self.assertEqual((diff['lost'],diff['added']),([p[2]],[p[2]]))
++            print('PATH ROLES PASS',delta)
++            from archive_research.web.search import archive_search
++            from archive_research.web.research import directory_evidence as directory
++            for label in ('KSt.0412','Kostenstelle Nr. 0412','KSt 0412'):
++                self.assertEqual(directory.CODE.findall(label),['0412'])
++                for suffix in ('\u00a0/\u00a01','\u00a0bis\u00a00414',' - A','–A',',1'):
++                    self.assertFalse(directory.CODE.findall(label+suffix))
++
++            # Separate challenges. These never enter the original 88 decisions.
++            for passage in ('Die Kostenstelle 682 produzierte pro Jahr 1961 Geräte.',
++                            'Die Kostenstelle 682 produzierte im Mai 1961 insgesamt 1500 Geräte.',
++                            'Gebäude 12 steht am Kanal, die Kantine öffnete im Mai 1961.',
++                            'Gebäude 12 wurde am 29. Februar 1961 geöffnet.',
++                            'Gebäude 12 wurde im Januar 1961 nicht eröffnet.',
++                            'Gebäude 12 lieferte 1961 neue Geräte.',
++                            'Der Plan für Gebäude 12 nennt den im Mai 1961 eröffneten Speisesaal.',
++                            'Gebäude 12, Aktenzeichen 1961.'):
++                self.data.clear()
++                self.policy.grants.clear()
++                self.policy.masters.clear()
++                self.policy.contexts.clear()
++                key=self.add('archiv-wf',passage,'challenge')
++                with transaction.atomic(using=self.alias),self.conn.cursor() as self.cur:
++                    self.native(key)
++                queries=('Kostenstelle: 682 1961','Kostenstelle 682 1961') if passage.startswith('Die') else ('Gebäude 12 1961',)
++                for query in queries:
++                    with patch.object(qs.dated_observations,'extract',side_effect=AssertionError('unexpected search extraction')):
++                        for enabled in (False,True):
++                            live,html=self.staff_and_replay(root,enabled,query)
++                            basis=[hit.get('year',{}).get('basis','unclassified') for hit in live['direct']]
++                            print('CHALLENGE',json.dumps([query,passage,enabled,basis],ensure_ascii=False),flush=True)
++                            if passage.startswith('Die'):
++                                self.assertEqual(basis,['undated'] if 'pro Jahr' in passage else ['text'])
++                            else:
++                                self.assertEqual(basis,['undated'])
++            print('COLON PASS')
++
++            def reset_data():
++                self.data.clear()
++                self.policy.grants.clear()
++                self.policy.masters.clear()
++                self.policy.contexts.clear()
++            def load_data():
++                with transaction.atomic(using=self.alias),self.conn.cursor() as self.cur:
++                    self.native(*self.data)
++
++            reset_data()
++            key=self.add('archiv-wf','Kostenstelle 682 im Mai 1961.','backfill')
++            blank=self.add('archiv-wf','Unbenanntes Protokoll.','blank')
++            query='Kostenstelle 682 1961'
++            with override_settings(ARCHIVE_DATED_POLICY=None):
++                load_data()
++            def check_date(basis,coverage=None):
++                hit=self.staff_and_replay(root,False,query)[0]['direct'][0]
++                self.assertEqual(hit['year']['basis'],basis)
++                self.assertEqual(hit['year'].get('coverage'),coverage)
++                return hit['revision']
++            check_date('undated','unavailable')
++            def refresh_dates(expected):
++                with patch.object(qs.dated_observations,'extract',wraps=qs.dated_observations.extract) as calls:
++                    result=self.apply('archiv-wf')
++                    self.assertFalse(result['graph']['initial'])
++                    self.assertEqual(calls.call_count,expected)
++            refresh_dates(2)
++            v1=check_date('text')
++            refresh_dates(0)
++            with self.conn.cursor() as cur:
++                cur.execute("DELETE FROM workbench.graph_fact WHERE record_key=%s AND citation->>'relation'='dated_observation'",[key[2]])
++                self.assertEqual(cur.rowcount,1)
++            check_date('undated','unavailable')
++            refresh_dates(1)
++            check_date('text')
++            with patch.object(qs.dated_observations,'VERSION','synthetic-next'):
++                check_date('undated','unavailable')
++                refresh_dates(2)
++                check_date('text')
++                refresh_dates(0)
++            refresh_dates(2)
++            self.add('archiv-wf','Kostenstelle 682 im Juni 1975.','backfill')
++            with patch.object(qs.dated_observations,'extract',wraps=qs.dated_observations.extract) as calls:
++                load_data()
++                self.assertEqual(calls.call_count,2)  # explicit rebind of both records
++            self.assertNotEqual(v1,check_date('other'))
++            refresh_dates(0)
++            print('BACKFILL PASS legacy=2 repeat=0 missing=1 version=2 repeat=0 changed_revision=other')
++            reset_data()
++            local=self.add('archiv-wf','Kostenstelle 682 im Jahr 1975.','local')
++            remote=self.add('brigadebuecher','Kostenstelle 682 im Jahr 1961.','untouched')
++            with override_settings(ARCHIVE_DATED_POLICY=None):
++                load_data()
++            def dated_keys():
++                with self.conn.cursor() as cur:
++                    cur.execute("SELECT record_key FROM workbench.graph_fact WHERE citation->>'relation'='dated_observation' AND record_key=ANY(%s)",[[local[2],remote[2]]])
++                    return {k for k, in cur.fetchall()}
++            self.assertFalse(dated_keys())
++            refresh_dates(1)
++            self.assertEqual(dated_keys(),{local[2]})
++            with transaction.atomic(using=self.alias),self.conn.cursor() as cur:
++                self.graph.rebind(cur,[local])
++            self.assertEqual(dated_keys(),{local[2]})
++            self.apply('brigadebuecher')
++            self.assertEqual(dated_keys(),{local[2],remote[2]})
++            # Remove the second unit from subsequent synthetic trials.
++            reset_data()
++            self.add('brigadebuecher','Neutrales Protokoll','neutral')
++            self.apply('brigadebuecher')
++            print('SCOPE PASS')
++            # Real database ranking, with many weaker sources and a low text score.
++            for n in (39,40,45,127,128,321):
++                for preferred in ('text','undated'):
++                    reset_data()
++                    low='Kostenstelle 682 im Jahr 1972. ' if preferred=='undated' else 'Kostenstelle 682 zog um. '
++                    for j in range(n):
++                        self.add('archiv-wf',low*3,f'a{j:04}')
++                    high='KSt. 682 im Mai 1961.' if preferred=='text' else 'KSt. 682 ist umgezogen.'
++                    winner=self.add('archiv-wf',high,'zz-last')
++                    load_data()
++                    # Show that full-text ranking alone places the target after all distractors.
++                    expr=query+' OR '+qs.fallbacks(query,*qs.question_terms(query,{}))[0]
++                    before=archive_search.text_hits(expr,limit=n+1)
++                    self.assertEqual([x['key'] for x in before].index(winner[2]),n)
++                    reader=type(self.graph)
++                    original_read=reader.observation_batch
++                    reads=[]
++                    batches=[]
++                    def counted(instance,rows):
++                        reads.extend(row['key'] for row in rows if row)
++                        batches.append(len(rows))
++                        return original_read(instance,rows)
++                    with patch.object(qs.dated_observations,'extract',side_effect=AssertionError('search extraction')), patch.object(reader,'observation_batch',counted):
++                        result,html=self.staff_and_replay(root,False,query)
++                    self.assertLessEqual(max(batches),128)
++                    self.assertEqual(len(set(reads)),n+1)
++                    print('BATCH SIZES',n,preferred,len(batches),max(batches))
++                    print('OBSERVATION READS',n,preferred,len(set(reads)),len(reads))
++                    self.assertEqual(result['direct'][0]['key'],winner[2])
++                    self.assertEqual(result['direct'][0]['year']['basis'],preferred)
++                    self.assertEqual(len(result['direct']),10)
++                    self.assertEqual(len(result['trace']),1)
++                    used=result['trace'][0]['examined']
++                    self.assertEqual(used,40)
++                    print('CUTOFF PASS',n,preferred,used,flush=True)
++
++            reset_data()
++            decoys=[self.add('archiv-wf','Kostenstelle 0412A im Jahr 1961. '*3,f'old-{i:02}') for i in range(41)]
++            winner=self.add('archiv-wf','KSt. 0412a im Mai 1961.','zz-still-valid')
++            load_data()
++            query='Kostenstelle 0412A 1961'
++            for u,kind,key in decoys:
++                del self.policy.grants[u,key,policy.ANALYSIS]
++            def ordered(enabled):
++                result,html=self.staff_and_replay(root,enabled,query)
++                self.assertEqual(result['direct'][0]['key'],winner[2])
++                self.assertEqual(result['direct'][0]['year']['basis'],'text')
++                self.assertEqual(result['trace'][0]['examined'],40)
++                self.assertTrue(all(h['year'].get('coverage')=='unavailable' for h in result['direct'][1:]))
++                return result['direct']
++            stale=[ordered(flag) for flag in (False,True)]
++            with self.conn.cursor() as cur:
++                cur.execute("DELETE FROM workbench.graph_fact WHERE record_key=ANY(%s) AND citation->>'relation'='dated_observation'",[[k[2] for k in decoys]])
++                self.assertEqual(cur.rowcount,len(decoys))
++            clean=[ordered(flag) for flag in (False,True)]
++            self.assertEqual(stale,clean)
++            self.assertEqual(stale[0],stale[1])
++            print('REVOKED ORDER PASS 41 suffix=0412a')
++
++
++            # Neither a stale field nor a duplicate proof may become support.
++            current=archive_search.documents([winner[2]])[winner[2]]
++            rows=[current,None,dict(current,revision_hash='a'*64),dict(current,text=current['text']+'!'),current]
++            ok1,none,stale,changed,ok2=self.graph.observation_batch(rows)
++            self.assertTrue(ok1 and ok1==ok2)
++            self.assertEqual([none,stale,changed],[None]*3)
++            with transaction.atomic(using=self.alias),self.conn.cursor() as cur:
++                cur.execute("""INSERT INTO workbench.graph_fact
++                     SELECT unit,kind,record_key,revision,bucket,%s,citation FROM workbench.graph_fact
++                     WHERE record_key=%s AND citation->>'relation'='dated_observation'""",['b'*64,winner[2]])
++                self.assertEqual(cur.rowcount,1)
++                self.assertEqual(self.graph.observation_batch(rows),[None]*5)
++                transaction.set_rollback(True,using=self.alias)
++            self.assertEqual(self.graph.observations(current),ok1)
++            print('BATCH BINDING PASS')
+--- a/tests/test_graph_comparison.py
++++ b/tests/test_graph_comparison.py
+@@ -72,9 +72,13 @@
+                                                  + [self.passage(text)])
+                 self.assertGreater(len(calls), 1)
+                 self.assertTrue(all(number in c for c in calls))
+-                self.assertEqual([h['key'] for h in hits], ['a'])
+-                self.assertEqual(hits[0]['match'], f'{alias} {number}')
+-                self.assertEqual(text[slice(*hits[0]['scope_span'])], f'{alias} {number} im Jahr {year}')
++                # The number always decides. The year only orders the pages that have it.
++                self.assertEqual({h['key'] for h in hits}, {'a', '2', '3', '7', '8', '10', '11', '12', '13', '14'})
++                self.assertEqual([h['year']['basis'] for h in hits], ['text'] * 7 + ['undated'] * 2 + ['other'])
++                self.assertEqual(hits[-1]['key'], '2')
++                hit, = [h for h in hits if h['key'] == 'a']
++                self.assertEqual(hit['match'], f'{alias} {number}')
++                self.assertEqual(text[slice(*hit['scope_span'])], f'{alias} {number} im Jahr {year}')
+
+     def test_numeric_first_pass_checks_current_passage(self):
+         q = 'Was geschah in der Kostenstelle 682 1961?'
+@@ -89,12 +93,15 @@
+             return row
+
+         _, hits = self.numeric_search(q, rows, first=True, resolve=resolve)
+-        self.assertEqual([h['key'] for h in hits], ['ok', 'month'])
++        self.assertEqual([(h['key'], h['year']['basis']) for h in hits],
++                         [('ok', 'text'), ('month', 'text'), ('changed', 'other')])
+         _, exact = self.numeric_search('Kostenstelle 682 1961', [self.passage('Kostenstelle 682 1961.')],
+                                        first=True)
+         self.assertEqual(len(exact), 1)
+-        for text in ('Kostenstelle 1961', 'KSt. 1961, Telefon 1961', 'KSt. 1961, KSt. 1961'):
+-            self.assertFalse(self.numeric_search('Kostenstelle 1961 1961', [self.passage(text)], first=True)[1])
++        # The number itself never counts as the year.
++        for text in ('Kostenstelle 1961', 'KSt. 1961, KSt. 1961'):
++            hit, = self.numeric_search('Kostenstelle 1961 1961', [self.passage(text)], first=True)[1]
++            self.assertEqual(hit['year']['basis'], 'undated')
+
+     def test_numeric_issue_date_and_quick_retry(self):
+         search = self.comparison.search
+@@ -104,7 +111,8 @@
+                 self.passage('Kostenstelle 534 im Jahr 1975', 'conflict', 'WFS-1974-99-p099'),
+                 self.passage('Kostenstelle 534', 'ok', 'WFS-1974-99-p099')]
+         _, hits = self.numeric_search(query, rows)
+-        self.assertEqual([h['key'] for h in hits], ['ok'])
++        self.assertEqual([(h['key'], h['year']['basis']) for h in hits],
++                         [('ok', 'issue'), ('missing', 'undated'), ('wrong', 'other'), ('conflict', 'other')])
+         with patch.object(search.wf_directory, 'snapshot', return_value=({}, {})):
+             self.assertIsNone(search.retry_empty_page(query, ''))
+         long_form = 'Was geschah in der Kostenstelle 534 1974'
+--- a/tests/test_graph_policy.py
++++ b/tests/test_graph_policy.py
+@@ -282,6 +282,16 @@
+         def fresh():
+             self.cur.execute("SELECT to_regclass('workbench.graph_fact')")
+             self.assertIsNone(self.cur.fetchone()[0])
++        for direct in (False,True):
++            with transaction.atomic(using=self.alias),override_settings(ARCHIVE_DATED_POLICY=self.policy):
++                fresh()
++                self.apply(a[0],b[0],enabled=False)
++                result=self.graph.rebind(self.cur,[a]) if direct else self.apply(a[0])['graph']
++                self.assertTrue(result['initial'])
++                self.cur.execute("SELECT record_key FROM workbench.graph_fact WHERE citation->>'relation'='dated_observation'")
++                self.assertEqual(self.cur.fetchall(),[(a[2],)])
++                transaction.set_rollback(True,using=self.alias)
++        print('INITIAL SCOPE PASS')
+         with transaction.atomic(using=self.alias):
+             fresh()
+             self.assertTrue(self.apply(*UNITS14)['graph']['initial'])
+--- /dev/null
++++ b/tests/workbench/test_dated_search.py
+@@ -0,0 +1,150 @@
++"""Building and cost-centre questions: the number decides, the year labels and orders."""
++from unittest.mock import patch
++
++from django.test import SimpleTestCase
++
++from archive_research.web.research import directory_evidence, question_search as search
++
++COST, BUILDING = 'Kostenstelle 682 1961', 'Gebäude 12 1961'
++ISSUE = 'WFS-{}-99-p099'
++
++
++def record(text, issue=None, key='a'):
++    payload = dict(page_key=ISSUE.format(issue)) if issue else {}
++    return dict(unit='wf-sender', kind='passage', key=key, revision_hash='a' * 64, payload=payload, text=text)
++
++
++def ask(query, *rows, **kw):
++    """Every row matches the index. Screening and ordering do the rest."""
++    def candidates(expression, *, limit, exclude):
++        return [row for row in rows if not exclude(row)][:limit]
++    return search.run_topic(dict(id='dated', query=query, kind='text', seeds=[]), search=candidates,
++                            identity=lambda row: row['key'], **dict(dict(hops=0), **kw))
++
++
++class DatedSearchTests(SimpleTestCase):
++    def check(self, query, texts, basis, issue=None):
++        for text in texts:
++            with self.subTest(query=query, text=text, issue=issue):
++                direct = ask(query, record(text, issue))['direct']
++                self.assertEqual([hit['year']['basis'] for hit in direct], [basis] if basis else [])
++
++    def test_ordinary_dates(self):
++        self.check(COST, (
++            '1961 wurde die Kostenstelle 682 gegründet.', 'In der Kostenstelle 682 wurde 1961 neu gebaut.',
++            'Am 15.05.1961 übernahm die Kostenstelle 682 die Montage.', 'Die Kostenstelle 682 begann 5/1961.',
++            'Kostenstelle 682, Stand 1961', 'Kostenstelle 682 von 1959 bis 1961.',
++            'kostenstelle 682 wurde 1961 gegründet'), 'text')
++        self.check(BUILDING, (
++            'Gebäude 12 wurde am 15. Mai 1961 eröffnet.', 'Gebäude 12 wurde am 15. 5. 1961 eröffnet.',
++            'Gebäude 12 (1961) mit Montagehalle.', 'Gebäude 12, Okt. 1961', 'Im Sommer 1961 zog Gebäude 12 um.',
++            'Gebäude 12 fertigte im Mai 1961 insgesamt 1500 Geräte.'), 'text')
++
++    def test_other_years_and_undated_pages_stay_visible_and_labelled(self):
++        self.check(COST, ('Kostenstelle 682 im Jahr 1972.', 'Kostenstelle 682 am 15.05.1972.'), 'other')
++        self.check(COST, ('Kostenstelle 682 zog um.', 'Kostenstelle 682 fertigte 1500 Geräte.',
++                          'Kostenstelle 682 zahlte 1961,50 Mark.', 'Kostenstelle 682. Getrennt im Jahr 1961.'), 'undated')
++        # A known limit of this simple rule: a quantity can look like the asked year.
++        self.check(COST, ('Die Kostenstelle 682 fertigte pro Jahr 1961 Geräte.',), 'text')
++
++    def test_the_text_outranks_the_issue(self):
++        history = ['Die Kostenstelle 682 wurde im Jahr 1961 gegründet.']
++        self.check(COST, history, 'text', 1974)
++        self.check('Kostenstelle 682 1974', history, 'other', 1974)
++        self.check(BUILDING, ['Gebäude 12 wird am 15. Mai 1962 eröffnet.'], 'other', 1961)
++        self.check(COST, ['Vor zehn Jahren begann die Kostenstelle 682.'], 'issue', 1961)
++        self.check(COST, ['Die Kostenstelle 682 zog um.'], 'other', 1962)
++
++    def test_order_limit_and_best_passage(self):
++        rows = [record('Kostenstelle 682 im Jahr 1972.', key=f'other-{n}') for n in range(12)]
++        rows += [record('Kostenstelle 682 zog um.', key='undated'), record('Kostenstelle 682 zog um.', 1961, 'issue'),
++                 record('Kostenstelle 682 im Jahr 1972. Dagegen zog die KSt. 682 im Mai 1961 um.', key='text')]
++        result = ask(COST, *rows)
++        self.assertEqual([hit['key'] for hit in result['direct'][:4]], ['text', 'issue', 'undated', 'other-0'])
++        self.assertEqual(len(result['direct']), search.DIRECT_LIMIT)
++        self.assertLessEqual(len(result['trace']), search.DIRECT_LOOKUPS)
++        self.assertIn('Mai 1961', result['direct'][0]['text'])
++        self.assertEqual([search.year_note(hit) for hit in result['direct'][:4]],
++                         ['Jahr 1961 im Text', 'Jahr 1961 nur aus der Ausgabe', 'Ohne Jahresangabe', 'Anderes Jahr als 1961'])
++
++    def test_only_pages_dated_as_asked_start_a_follow_up(self):
++        start = 'Kostenstelle 682 prüfte im Mai {} die SRS 461.'
++        target = record('Die Kostenstelle 682 lieferte 1961 die SRS 461.', key='target')
++
++        def run(year):
++            def candidates(expression, *, limit, exclude):
++                rows = [target] if 'SRS' in expression else [record(start.format(year), key='start')]
++                return [row for row in rows if not exclude(row)][:limit]
++            return search.run_topic(dict(id='dated', query=COST, kind='text', seeds=[]), search=candidates,
++                                    identity=lambda row: row['key'], hops=1)
++        self.assertEqual([step['path'][-1]['key'] for step in run(1961)['additional']], ['target'])
++        other = run(1972)
++        self.assertEqual([hit['key'] for hit in other['direct']], ['start'])
++        self.assertFalse(other['additional'])
++        target['text'] = 'Die Kostenstelle 682 lieferte 1972 die SRS 461.'
++        self.assertFalse(run(1961)['additional'])
++
++    def test_printed_labels_and_citation_offsets(self):
++        for printed in ('Kostenstelle 682', 'KSt. 682', 'KSt.682', 'KSt: 682', 'Kostenstelle Nr. 682',
++                        'KSt.-Nr. 682', 'KSt.\u00a0682', 'Kostenstelle\n682'):
++            text = f'Vorher. {printed} wurde am 15. Mai 1961 verlegt. Danach.'
++            with self.subTest(printed=printed):
++                hit, = ask(COST, record(text))['direct']
++                self.assertEqual(text[slice(*hit['scope_span'])], f'{printed} wurde am 15. Mai 1961 verlegt')
++                self.assertEqual(text[slice(*hit['match_span'])], printed)
++        self.check(BUILDING, ['Geb. 12 – Montagehalle, im Jahr 1961 errichtet.'], 'text')
++        # The number may belong to a neighbouring column.
++        self.check(COST, ['Kostenstelle\n682 Geräte im Jahr 1961.', 'Kostenstelle 12\n682 Geräte im Jahr 1961.'], None)
++
++    def test_direct_search_and_directory_share_number_boundaries(self):
++        for code, exact in (('0412', True), ('0412-A', False), ('0412–A', False), ('0412 - A', False),
++                            ('0412 / 1', False), ('0412/1', False), ('0412 bis 0414', False), ('0412,1', False),
++                            ('0412.1', False), ('04120', False), ('0412a', False), ('0412 – Montage', True)):
++            text = f'Prüffeld, KSt {code} im Jahr 1965.'
++            with self.subTest(code=code):
++                self.assertEqual(bool(ask('Kostenstelle 0412 1965', record(text))['direct']), exact)
++                self.assertEqual([m[1] for m in directory_evidence.CODE.finditer(text)], ['0412'] if exact else
++                                 ['04120'] if code == '04120' else [])
++        self.check('Kostenstelle 0412 1965', ['KSt 412 im Jahr 1965.'], None)
++
++    def test_question_wording_cannot_drop_the_number_or_year(self):
++        for query in ('Kostenstelle 682 1961', 'Kostenstelle 682, 1961', 'Kostenstelle 682,1961',
++                      'Kostenstelle 682 (1961)', 'Kostenstelle 682 im Jahr 1961', 'Kostenstelle 682 in 1961',
++                      'KSt.682 1961', 'KST 682 1961', 'Kostenstelle Nr. 682 1961',
++                      'Was geschah in der Kostenstelle 682 im Jahr 1961?'):
++            with self.subTest(query=query):
++                self.assertEqual(directory_evidence.question(query), ('kst', '682', 1961))
++                strong, words = search.question_terms(query, {})
++                self.assertEqual((strong, words), (['Kostenstelle 682 1961'], []))
++                retry, = search.fallbacks(query, strong, words)
++                self.assertTrue(all('682' in part for part in retry.split(' OR ')))
++        wrong = record('Kostenstelle 999 im Jahr 1961.')
++        for query in ('Kostenstelle 682 (1961)', 'Was machte die Kostenstelle 682 1961 mit Röhren?',
++                      'Kostenstelle 682 von 1961 bis 1963', 'Kostenstelle 682-684 1961', 'Kostenstelle 682'):
++            with self.subTest(query=query):
++                self.assertFalse(ask(query, wrong)['direct'])
++        both = 'Gebäude 12 und Gebäude 14 1961'
++        self.check(both, ['Gebäude 12 im Jahr 1961.'], None)
++        self.check(both, ['Von Gebäude 12 nach Gebäude 14 im Mai 1961.'], 'text')
++
++    def test_questions_without_a_labelled_number_and_year_are_unchanged(self):
++        for query in ('EF 89', 'Prüfstand', 'Röhrenfertigung im Jahr 1961', 'Prüfung Zeichnung 4711', 'Gebäude B 1965'):
++            with self.subTest(query=query):
++                self.assertEqual(search.question_terms(query, {}), search._literal_terms(query, {}))
++        for query, text in (('EF 89', 'Die EF 89 von 1955.'), ('Kostenstelle 682', 'Die Kostenstelle 682 im Jahr 1972.')):
++            result = ask(query, record(text))
++            self.assertNotIn('year', result['direct'][0])
++            self.assertTrue(all('dated' not in step for step in result['trace']))
++
++    def test_quick_retry_carries_the_label(self):
++        query = 'Was geschah in der Kostenstelle 682 1961'
++        found = record('Die KSt. 682 zog um.', 1961)
++        with patch.object(search.wf_directory, 'snapshot', return_value=({}, {})), \
++             patch.object(search.caption_review, 'configured_store', return_value=None), \
++             patch.object(search.evidence_search.Corpus, 'question_candidates',
++                          lambda self, expression, *, limit, exclude: [r for r in [found] if not exclude(r)][:limit]), \
++             patch.object(search.evidence_search.Corpus, 'resolve', lambda self, row: row), \
++             patch.object(search.evidence_search, 'located', lambda row: row), \
++             patch.object(search.evidence_search.Corpus, 'identity', lambda self, row: row['key']), \
++             patch.object(search.archive_search, 'describe', lambda row, match, focus: dict(key=row['key'])):
++            self.assertEqual(search.related_hits(query, ''), [dict(key='a', year_note='Jahr 1961 nur aus der Ausgabe')])

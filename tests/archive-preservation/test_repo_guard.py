@@ -264,6 +264,68 @@ class RepositoryGuardTests(unittest.TestCase):
         self.git('update-ref', 'refs/heads/main', published, cwd=self.remote)
         return path, receipt, published
 
+    def advance_remote(self, parent):
+        clone = self.base / 'writer'
+        self.git('clone', '--quiet', str(self.remote), str(clone), cwd=self.base)
+        self.assertEqual(self.git('rev-parse', 'HEAD', cwd=clone).stdout.strip(), parent)
+        (clone / 'note.md').write_text('review notes\n')
+        self.git('add', 'note.md', cwd=clone)
+        self.git('-c', 'user.name=Writer', '-c', 'user.email=test@example.invalid',
+                 '-c', 'commit.gpgsign=false', 'commit', '-qm', 'notes', cwd=clone)
+        self.git('push', '--quiet', 'origin', 'main', cwd=clone)
+        return self.git('rev-parse', 'HEAD', cwd=clone).stdout.strip()
+
+    def test_historical_alignment_preserves_edits_and_requires_separate_clean_sync(self):
+        path, receipt, published = self.api_publication()
+        tip = self.advance_remote(published)
+        args = ('align-publication', '--receipt', str(path), '--published-head', published)
+        self.guard(*args, ok=False)
+        f = self.root / 'file.txt'
+        original = f.read_bytes()
+        f.write_bytes(b'pending\n')
+        note = self.root / 'note.md'
+        note.write_bytes(b'local\n')
+        index = (self.root / '.git/index').read_bytes()
+        self.guard(*args, '--expected-tip', tip)
+        self.assertEqual(self.git('rev-parse', 'HEAD').stdout.strip(), published)
+        self.assertEqual(self.git('rev-parse', 'local-before-publication/' + receipt['head']).stdout.strip(),
+                         receipt['head'])
+        self.assertEqual((self.root / '.git/index').read_bytes(), index)
+        self.guard('sync', ok=False)
+        self.guard('publish-check', ok=False)
+        self.assertEqual(f.read_bytes(), b'pending\n')
+        self.assertEqual(note.read_bytes(), b'local\n')
+        f.write_bytes(original)
+        note.unlink()
+        self.guard('sync')
+        self.assertEqual(self.git('rev-parse', 'HEAD').stdout.strip(), tip)
+        self.assertEqual(note.read_text(), 'review notes\n')
+
+    def test_historical_alignment_rejects_stale_tip_wrong_lineage_and_staging(self):
+        path, receipt, published = self.api_publication()
+        tip = self.advance_remote(published)
+        args = ('align-publication', '--receipt', str(path), '--published-head')
+        for sibling, expected in ((published, published), (published, 'bad'),
+                                  (receipt['head'], tip), (tip, tip)):
+            self.guard(*args, sibling, '--expected-tip', expected, ok=False)
+        path.write_text(json.dumps(dict(receipt, expected_remote_head=published)))
+        self.guard(*args, published, '--expected-tip', tip, ok=False)
+        path.write_text(json.dumps(receipt))
+        (self.root / 'pending').write_text('pending')
+        self.git('add', '-N', 'pending')
+        self.guard(*args, published, '--expected-tip', tip, ok=False)
+        self.guard('stage', 'pending')
+        self.guard(*args, published, '--expected-tip', tip, ok=False)
+        self.assertEqual(self.git('rev-parse', 'HEAD').stdout.strip(), receipt['head'])
+        self.assertEqual(self.git('tag', '--list', 'local-before-publication/*').stdout, '')
+
+    def test_historical_alignment_rejects_different_publication_tree(self):
+        path, receipt, published = self.api_publication(different_tree=True)
+        tip = self.advance_remote(published)
+        self.guard('align-publication', '--receipt', str(path), '--published-head', published,
+                   '--expected-tip', tip, ok=False)
+        self.assertEqual(self.git('rev-parse', 'HEAD').stdout.strip(), receipt['head'])
+
     def test_api_alignment_preserves_local_history_and_worktree(self):
         path, receipt, published = self.api_publication()
         before = (self.root / 'file.txt').read_bytes()
